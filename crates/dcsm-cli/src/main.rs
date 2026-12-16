@@ -8,6 +8,8 @@ use dcs_lua::{Key, Value};
 use dcs_miz::Miz;
 use dcs_repo::{LocalState, RepoFiles};
 
+mod git;
+
 #[derive(Parser)]
 #[command(name = "dcsm", version, about = "Git-friendly DCS mission tooling")]
 struct Cli {
@@ -41,6 +43,10 @@ enum Command {
     /// Replaces the repository's data/, files/ and groups/ folders; other files
     /// (README, .git, ...) are not touched. Run it again after saving in the DCS
     /// mission editor: unchanged groups keep identical files.
+    ///
+    /// In a git repository the import is committed, as changes to the commit the
+    /// .miz was built from, and merged into the current branch: changes committed
+    /// after the build (e.g. pulled) are kept, not reverted.
     Import {
         miz: PathBuf,
         repo: PathBuf,
@@ -72,16 +78,18 @@ fn import(miz_path: &Path, root: &Path, force: bool) -> Result<()> {
         );
     }
     let miz = open(miz_path)?;
-    // Importing into an existing repository keeps what the saving machine
-    // could not see (warehouse entries of types it has not installed).
-    let previous = if RepoFiles::is_repo(root) {
-        Some(RepoFiles::load(root)?)
-    } else {
-        None
-    };
-    let (repo, local) = dcs_repo::import(&miz, previous.as_ref())?;
-    repo.save(root)?;
-    local.save(root)?;
+    let mut local = None;
+    let (outcome, repo) = git::import(root, miz_path, |previous| {
+        // `previous` is the state the .miz was built from: importing keeps what
+        // the saving machine could not see (warehouse entries of types it has
+        // not installed).
+        let (repo, state) = dcs_repo::import(&miz, previous)?;
+        local = Some(state);
+        Ok(repo)
+    })?;
+    if let Some(local) = local {
+        local.save(root)?;
+    }
     ensure_git_files(root)?;
     let groups = repo.under("groups").count();
     println!(
@@ -89,6 +97,24 @@ fn import(miz_path: &Path, root: &Path, force: bool) -> Result<()> {
         miz_path.display(),
         root.display()
     );
+    match outcome {
+        git::Imported::Plain => {
+            if !git::is_work_tree(root) {
+                println!(
+                    "hint: put the folder under git (git init, commit) to protect against \
+                     importing a stale .miz"
+                );
+            }
+        }
+        git::Imported::Merged { summary } => println!("git: {summary}"),
+        git::Imported::Conflicts { files } => {
+            bail!(
+                "the import conflicts with newer commits in {}. Resolve the conflicts and \
+                 commit (or `git merge --abort`), then build the .miz again before editing it.",
+                files.join(", ")
+            );
+        }
+    }
     Ok(())
 }
 
@@ -130,6 +156,9 @@ fn build(root: &Path, miz_path: &Path) -> Result<()> {
     let miz = built.miz;
     miz.save(miz_path)
         .with_context(|| format!("writing {}", miz_path.display()))?;
+    if let Some(note) = git::record_build(root, miz_path)? {
+        eprintln!("note: {note}");
+    }
     println!("built {} from {}", miz_path.display(), root.display());
     Ok(())
 }

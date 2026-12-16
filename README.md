@@ -11,7 +11,7 @@ stay compatible with the DCS mission editor (import after editing there).
 | `crates/dcs-lua` | Parser/serializer for the Lua *data* in `.miz` files (never executes code) | working |
 | `crates/dcs-miz` | `.miz` zip container read/write, deterministic output | working |
 | `crates/dcs-model` | Typed mission model with pass-through of unknown fields | groups, units, routes |
-| `crates/dcs-repo` | Git-friendly folder format (one file per group) | working; three-way import planned |
+| `crates/dcs-repo` | Git-friendly folder format (one file per group) | working |
 | `crates/dcs-terrain` | Map projections, heightmap and surface data | planned |
 | `crates/dcsm-cli` | `dcsm` command line tool | working |
 | `apps/editor` | Tauri app (Rust backend, TypeScript + MapLibre + Monaco UI) | planned |
@@ -63,6 +63,26 @@ groups/<side>/<country>/<category>/<name>.lua  one file per group, with its unit
 - Group names that collide on a case-insensitive file system get `~<groupId>` appended.
 - `groupId`/`unitId` are kept (tasks and triggers reference them); the build rejects duplicates.
 - `import` also creates `.gitignore` and `.gitattributes` for the repository if missing.
+
+### Importing a stale `.miz`
+
+A `.miz` is a full snapshot, so a plain import would revert anything committed
+after the `.miz` was built (e.g. pulled changes of a colleague). In a git
+repository dcsm prevents that:
+
+- `build` records the commit the `.miz` was built from, in a local ref
+  `refs/dcsm/<name>-<hash>` per `.miz` path (git does not push these).
+- `import` commits the `.miz` as changes to that commit ("Import <file>"), in a
+  temporary worktree, and merges it into the current branch: a fast-forward if
+  nothing happened in between, otherwise a merge that keeps both sides. Edits of
+  the same values on both sides stop as a normal git merge conflict.
+- The ref then moves to the import commit, so editing and importing the same
+  `.miz` again imports only the new changes.
+- A `.miz` dcsm did not build (or built with uncommitted changes in the
+  repository) is imported as changes to the latest commit, with a note.
+
+So `import` commits; use `git commit --amend` to reword, or `git reset HEAD~` to
+undo it. After a merge, build the `.miz` again to see the merged mission in DCS.
 
 ## Tests
 
