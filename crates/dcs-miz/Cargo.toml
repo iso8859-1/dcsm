@@ -1,0 +1,11 @@
+[package]
+name = "dcs-miz"
+description = "Reading and writing the .miz container (zip of Lua data files and resources)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcs-lua.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

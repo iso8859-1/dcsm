@@ -1,0 +1,9 @@
+[package]
+name = "dcs-terrain"
+description = "DCS map projections and terrain data (heightmap, surface type)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

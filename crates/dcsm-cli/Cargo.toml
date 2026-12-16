@@ -1,0 +1,17 @@
+[package]
+name = "dcsm-cli"
+description = "dcsm - command line tool for git-friendly DCS missions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dcsm"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+dcs-lua.workspace = true
+dcs-miz.workspace = true

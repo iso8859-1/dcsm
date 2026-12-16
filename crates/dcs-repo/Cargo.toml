@@ -1,0 +1,10 @@
+[package]
+name = "dcs-repo"
+description = "Git-friendly folder format for DCS missions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcs-model.workspace = true

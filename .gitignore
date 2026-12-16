@@ -1,0 +1,6 @@
+/target
+# Local test missions (see corpus/README.md) - never committed
+/corpus/*
+!/corpus/README.md
+# Per-user build state (last-build snapshots for three-way import)
+.dcsm/

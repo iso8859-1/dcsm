@@ -1,0 +1,9 @@
+[package]
+name = "dcs-lua"
+description = "Parser and serializer for the Lua data subset used in DCS mission files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

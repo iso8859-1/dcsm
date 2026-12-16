@@ -1,0 +1,10 @@
+[package]
+name = "dcs-model"
+description = "Typed DCS mission model with pass-through of unknown fields"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcs-lua.workspace = true
