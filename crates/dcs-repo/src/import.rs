@@ -29,6 +29,10 @@ pub fn import(miz: &Miz) -> Result<(RepoFiles, LocalState)> {
             continue;
         }
         let mut chunk = miz.parse_lua(name)?;
+        if name == "options" {
+            local.options = Some(chunk);
+            continue;
+        }
         if name == "mission" {
             let mission = chunk
                 .iter_mut()

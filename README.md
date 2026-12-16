@@ -35,11 +35,17 @@ dcsm catalog  <files or dirs...>       every key path in the data, with types an
 ```
 dcsm.lua                                       format version
 data/mission.lua                               mission table without groups and map view
-data/options.lua, data/warehouses.lua, ...     other Lua data of the .miz
+data/warehouses.lua, data/l10n/...            other Lua data of the .miz
 files/...                                      all other .miz entries (theatre, scripts, images), byte for byte
 groups/<side>/<country>/<category>/<name>.lua  one file per group, with its units and route
 .dcsm/view.lua                                 DCS editor map view (per user, git-ignored)
+.dcsm/options.lua                              your own game settings from the .miz (per user, git-ignored)
 ```
+
+- `options` in a `.miz` holds the saving player's game settings (graphics, plugins,
+  player name), not mission data. Settings a mission enforces are in
+  `mission.forcedOptions` and stay in git. A mission built without `options`
+  loads and flies normally in DCS.
 
 - Group order is not stored; the build sorts groups by `groupId`.
 - Group names that collide on a case-insensitive file system get `~<groupId>` appended.

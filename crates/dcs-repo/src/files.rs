@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use dcs_lua::Value;
+use dcs_lua::{Assignment, Value};
 
 use crate::{MANIFEST, Result, invalid};
 
@@ -161,33 +161,64 @@ mod tests {
 }
 
 /// Per-user state that is not part of the shared repository (`.dcsm/`).
+///
+/// Holds what the DCS mission editor writes into every `.miz` but that belongs
+/// to the person saving, not to the mission. Verified in DCS: a mission without
+/// these loads and flies normally.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocalState {
     /// The mission editor's map view (`mission.map`) from the last import.
     pub view: Option<Value>,
+    /// The `options` entry: the saving player's own game settings (graphics,
+    /// controls, plugins, player name). Settings a mission enforces are in
+    /// `mission.forcedOptions` and stay in the repository.
+    pub options: Option<Vec<Assignment>>,
 }
 
 impl LocalState {
     const VIEW: &str = ".dcsm/view.lua";
+    const OPTIONS: &str = ".dcsm/options.lua";
 
     pub fn load(root: &Path) -> Result<LocalState> {
-        let path = root.join(Self::VIEW);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Ok(LocalState::default());
-        };
-        let chunk =
-            dcs_lua::parse_chunk(&text).map_err(|e| invalid(format!("{}:{e}", Self::VIEW)))?;
-        Ok(LocalState {
-            view: chunk.into_iter().find(|(n, _)| n == "map").map(|(_, v)| v),
-        })
+        let view = read_local(root, Self::VIEW)?
+            .and_then(|chunk| chunk.into_iter().find(|(n, _)| n == "map").map(|(_, v)| v));
+        let options = read_local(root, Self::OPTIONS)?;
+        Ok(LocalState { view, options })
     }
 
+    /// Writes the state that is present. Missing parts keep their existing
+    /// files, e.g. importing a `.miz` built without `options` keeps your own.
     pub fn save(&self, root: &Path) -> Result<()> {
         if let Some(view) = &self.view {
-            let path = root.join(Self::VIEW);
-            std::fs::create_dir_all(path.parent().unwrap())?;
-            std::fs::write(path, dcs_lua::write_chunk_repo([("map", view)]))?;
+            write_local(
+                root,
+                Self::VIEW,
+                &dcs_lua::write_chunk_repo([("map", view)]),
+            )?;
+        }
+        if let Some(options) = &self.options {
+            let text = dcs_lua::write_chunk_repo(options.iter().map(|(n, v)| (n.as_str(), v)));
+            write_local(root, Self::OPTIONS, &text)?;
         }
         Ok(())
     }
+}
+
+fn read_local(root: &Path, rel: &str) -> Result<Option<Vec<Assignment>>> {
+    let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
+        return Ok(None);
+    };
+    dcs_lua::parse_chunk(&text)
+        .map(Some)
+        .map_err(|e| invalid(format!("{rel}:{e}")))
+}
+
+fn write_local(root: &Path, rel: &str, text: &str) -> Result<()> {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    std::fs::write(path, text)?;
+    Ok(())
 }

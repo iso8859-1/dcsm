@@ -3,11 +3,12 @@
 //! ```text
 //! dcsm.lua                                  format = 1
 //! data/mission.lua                          mission table without groups and editor view
-//! data/options.lua, data/warehouses.lua,
+//! data/warehouses.lua,
 //! data/l10n/DEFAULT/dictionary.lua, ...     other Lua data entries of the .miz
 //! files/theatre, files/l10n/DEFAULT/*.lua   all other .miz entries, byte for byte
 //! groups/<side>/<country>/<category>/<group name>.lua
 //! .dcsm/view.lua                            editor map view (local, git-ignored)
+//! .dcsm/options.lua                         your own game settings (local, git-ignored)
 //! ```
 //!
 //! All Lua files use the compact repository layout of
@@ -15,7 +16,9 @@
 //!
 //! - One file per group, so concurrent edits to different groups never conflict.
 //! - Group order inside a category is not stored: the build sorts by `groupId`.
-//! - The editor's map view changes on every save and is kept out of git.
+//! - Per-user data the DCS editor writes on every save is kept out of git: the
+//!   map view and the `options` entry (the saving player's game settings;
+//!   mission-enforced settings are `mission.forcedOptions` and stay).
 //! - `groupId`/`unitId` are still stored, because tasks and triggers reference
 //!   them. The build rejects duplicates (e.g. two branches adding groups).
 //!

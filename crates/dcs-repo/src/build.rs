@@ -41,6 +41,12 @@ pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Miz> {
     if !found_mission {
         return Err(invalid("data/mission.lua missing"));
     }
+    // Your own game settings, if you have imported a mission before. Without
+    // them DCS uses each player's own settings (verified: the mission loads
+    // and flies normally).
+    if let Some(options) = &local.options {
+        miz.set_lua("options", options);
+    }
     Ok(miz)
 }
 
