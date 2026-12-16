@@ -102,10 +102,11 @@ reverse engineering them, so dcsm lets DCS itself sample its terrain:
    (`%LOCALAPPDATA%\dcsm\terrain`, compressed grids per map; Caucasus at
    100 m is 44 MB) and deletes the export files.
 3. `dcsm terrain missions Caucasus --step 100` then writes one mission per
-   tile with land at 100 m (400 km tiles, about half a minute each; 50 m gives
-   200 km tiles, 25 m 100 km tiles), plus one mission that runs all tiles one
-   after another (Caucasus at 100 m: 12 tiles, about 7 minutes). Run what you
-   need, and import again: each tile is written when it is finished.
+   tile with land at 100 m (400 km tiles, half a minute to two minutes each;
+   50 m gives 200 km tiles, 25 m 100 km tiles), plus one mission that runs all
+   tiles one after another (at 100 m: Caucasus 12 tiles, Syria 16, GermanyCW
+   12, Afghanistan 30). Run what you need, and import again: each tile is
+   written when it is finished. `--tile <km>` sets another tile size.
 
 Queries use the finest grid at a point. The missions need file access for
 mission scripts: in `<DCS install>\Scripts\MissionScripting.lua` comment out

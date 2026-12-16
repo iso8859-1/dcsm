@@ -35,6 +35,10 @@ enum TerrainCommand {
         /// Grid spacing in metres for the tile missions.
         #[arg(long, default_value_t = 100.0)]
         step: f64,
+        /// Tile size in km (default: depends on --step, a minute or two of
+        /// sampling per tile).
+        #[arg(long)]
+        tile: Option<f64>,
         /// Make the overview mission again.
         #[arg(long)]
         overview: bool,
@@ -76,11 +80,17 @@ pub fn run(args: TerrainArgs) -> Result<()> {
         TerrainCommand::Missions {
             theatre,
             step,
+            tile,
             overview,
             out,
         } => {
             let saved = saved_games(args.saved_games)?;
-            missions(&cache, &saved, &theatre, step, overview, out)
+            let tile = match tile {
+                Some(km) if km * 1000.0 >= step => km * 1000.0,
+                Some(_) => bail!("--tile must be at least one --step"),
+                None => export::tile_size(step),
+            };
+            missions(&cache, &saved, &theatre, step, tile, overview, out)
         }
         TerrainCommand::Import => import(&cache, &saved_games(args.saved_games)?),
         TerrainCommand::Info { theatre } => info(&cache, theatre.as_deref()),
@@ -124,6 +134,7 @@ fn missions(
     saved: &Path,
     theatre: &str,
     step: f64,
+    tile: f64,
     force_overview: bool,
     out: Option<PathBuf>,
 ) -> Result<()> {
@@ -146,7 +157,7 @@ fn missions(
     };
     match terrain.overview() {
         Some(ov) if !force_overview => {
-            let tiles = export::plan_tiles(ov, step);
+            let tiles = export::plan_tiles(ov, step, tile);
             if tiles.is_empty() {
                 bail!("the overview of {theatre} has no land");
             }
@@ -164,7 +175,7 @@ fn missions(
                  A tile takes about {} s, all together about {} min. Run the ones you need, \
                  then `dcsm terrain import`.",
                 tiles.len(),
-                export::tile_size(step) / 1000.0,
+                tile / 1000.0,
                 all.stem,
                 out_dir.display(),
                 (seconds / tiles.len() as f64).round(),

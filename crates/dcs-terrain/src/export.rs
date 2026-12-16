@@ -16,10 +16,11 @@ use crate::{Grid, GridSpec, Result, invalid};
 pub const SCRIPT: &str = include_str!("../lua/export.lua");
 
 /// Samples per second DCS manages (height and surface type), for estimates.
-/// Measured: about 700,000 on Caucasus; estimates use a margin.
-pub const SAMPLES_PER_SECOND: f64 = 500_000.0;
+/// Measured on 400 km tiles at 100 m, sampled in 50 km strips: Syria 460,000,
+/// Afghanistan 380,000, GermanyCW 160,000 (Caucasus over long rows: 300,000).
+pub const SAMPLES_PER_SECOND: f64 = 250_000.0;
 
-/// Largest tile, in samples (about half a minute in DCS, a 64 MB export file).
+/// Largest tile, in samples (half a minute to two minutes in DCS, a 64 MB export file).
 const MAX_TILE_POINTS: usize = 16_100_000;
 
 /// Overview: search range and grids.
@@ -56,7 +57,7 @@ pub struct ExportSpec {
 }
 
 /// Tile size in metres for a resolution: the largest of a few round sizes
-/// that keeps a tile at about half a minute of sampling.
+/// that keeps a tile at a minute or two of sampling.
 pub fn tile_size(step: f64) -> f64 {
     const SIZES_KM: [f64; 10] = [500.0, 400.0, 200.0, 100.0, 50.0, 40.0, 20.0, 10.0, 5.0, 2.0];
     SIZES_KM
@@ -457,13 +458,12 @@ fn area_outline(g: &GridSpec, name: &str) -> Value {
     Value::Table(o)
 }
 
-/// Tiles at `step` covering the land in `overview`, aligned to multiples of
-/// the tile size. A tile is planned if an overview sample in it (edges at its
+/// Tiles of `size` metres at `step` covering the land in `overview`, aligned
+/// to multiples of the tile size (see [`tile_size`] for a default). A tile is planned if an overview sample in it (edges at its
 /// far side excluded) is modelled ground: not water, and not DCS's filler
 /// outside the map ([`Grid::filler_height`]). Neighbouring tiles share their
 /// edge samples.
-pub fn plan_tiles(overview: &Grid, step: f64) -> Vec<GridSpec> {
-    let size = tile_size(step);
+pub fn plan_tiles(overview: &Grid, step: f64, size: f64) -> Vec<GridSpec> {
     let n = (size / step).round() as usize + 1;
     let ov = &overview.spec;
     let filler = overview.filler_height();
@@ -528,7 +528,7 @@ mod tests {
             heights: vec![0.0; 25],
             surface,
         };
-        let tiles = plan_tiles(&ov, 50.0);
+        let tiles = plan_tiles(&ov, 50.0, tile_size(50.0));
         // 200 km tiles: the land point belongs to x = 200..400, z = 0..200 only.
         assert_eq!(tiles.len(), 1);
         assert_eq!(
@@ -562,7 +562,7 @@ mod tests {
             surface: vec![1; 400],
         };
         assert_eq!(ov.filler_height(), Some(5.0));
-        let tiles = plan_tiles(&ov, 50.0);
+        let tiles = plan_tiles(&ov, 50.0, tile_size(50.0));
         assert_eq!(tiles.len(), 1);
         assert_eq!((tiles[0].x0, tiles[0].z0), (600_000.0, 200_000.0));
     }

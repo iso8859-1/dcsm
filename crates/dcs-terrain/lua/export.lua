@@ -117,27 +117,42 @@ end
 -- Progress text of the current job, set by `start_job`.
 local job_label = ''
 
--- A step that samples a grid a few rows per frame; true when finished.
-local function grid_rows(x0, z0, step, nx, nz, label, on_row)
-    local i = 0
-    local per_frame = math.max(1, math.floor((DCSM.budget or 20000) / nz))
+-- A step that samples a grid; true when finished. It works through the grid
+-- in strips about 50 km wide (all rows of a strip, then the next strip):
+-- DCS loads terrain in blocks on demand, and samples close together are many
+-- times faster (Syria: about 19,000 samples/s over long rows, 300,000-600,000
+-- within 50 km). `on_piece(row, first_column, heights, surfaces)` gets each
+-- row piece of a strip (columns counted from 0).
+local function grid_strips(x0, z0, step, nx, nz, label, on_piece)
+    local width = math.max(1, math.min(nz, math.floor((DCSM.strip or 50000) / step)))
+    local j0, i, done, total = 0, 0, 0, nx * nz
     return function()
-        local last = math.min(i + per_frame, nx)
-        for r = i, last - 1 do
-            local x = x0 + r * step
+        local budget = DCSM.budget or 20000
+        while budget > 0 and j0 < nz do
+            local j1 = math.min(j0 + width, nz) - 1
+            local x = x0 + i * step
             local hs, ss = {}, {}
-            for j = 0, nz - 1 do
+            for j = j0, j1 do
                 local p = { x = x, y = z0 + j * step }
-                hs[j + 1] = enc(getHeight(p))
-                ss[j + 1] = getSurfaceType(p)
+                hs[#hs + 1] = enc(getHeight(p))
+                ss[#ss + 1] = getSurfaceType(p)
             end
-            on_row(r, hs, ss)
+            on_piece(i, j0, hs, ss)
+            local n = j1 - j0 + 1
+            budget = budget - n
+            local before = math.floor(done * 10 / total)
+            done = done + n
+            if math.floor(done * 10 / total) > before then
+                -- dcs.log timestamps are real time: a line every 10%.
+                log(string.format('%s%s: %d%% (%d of %d samples)', job_label, label, math.floor(done * 100 / total), done, total))
+            end
+            i = i + 1
+            if i >= nx then i, j0 = 0, j1 + 1 end
         end
-        i = last
-        -- Percent only: mission time runs slower than real time during the
-        -- export, and real time is not available (os stays sanitized).
-        msg(string.format('%s%s: %d%%', job_label, label, math.floor(i * 100 / nx)), 5)
-        return i >= nx
+        -- Percent only on screen: mission time runs slower than real time
+        -- during the export, and real time is not available (os stays sanitized).
+        msg(string.format('%s%s: %d%%', job_label, label, math.floor(done * 100 / total)), 5)
+        return j0 >= nz
     end
 end
 
@@ -154,12 +169,12 @@ local function job_steps(job, out)
         local d = job.discover
         local n = math.floor((d.max - d.min) / d.step) + 1
         local ground, counts = {}, {}
-        run(grid_rows(d.min, d.min, d.step, n, n, 'finding the map area', function(r, hs, ss)
+        run(grid_strips(d.min, d.min, d.step, n, n, 'finding the map area', function(r, j0, hs, ss)
             local x = d.min + r * d.step
             for j, s in ipairs(ss) do
                 if s == LAND or s == ROAD or s == RUNWAY then
                     local h = hs[j]
-                    ground[#ground + 1] = { x, d.min + (j - 1) * d.step, h }
+                    ground[#ground + 1] = { x, d.min + (j0 + j - 1) * d.step, h }
                     counts[h] = (counts[h] or 0) + 1
                 end
             end
@@ -195,9 +210,9 @@ local function job_steps(job, out)
     run(function()
         if not sampler then
             out:write(string.format('grid %s %s %s %d %d\n', ser(grid.step), ser(grid.x0), ser(grid.z0), grid.nx, grid.nz))
-            sampler = grid_rows(grid.x0, grid.z0, grid.step, grid.nx, grid.nz, 'heights', function(r, hs, ss)
-                out:write('h ', r, ' ', table.concat(hs), '\n')
-                out:write('s ', r, ' ', table.concat(ss), '\n')
+            sampler = grid_strips(grid.x0, grid.z0, grid.step, grid.nx, grid.nz, 'heights', function(r, j0, hs, ss)
+                out:write('h ', r, ' ', j0, ' ', table.concat(hs), '\n')
+                out:write('s ', r, ' ', j0, ' ', table.concat(ss), '\n')
             end)
         end
         local finished = sampler()

@@ -79,8 +79,11 @@ pub fn parse(text: &str) -> Result<Export> {
     let mut name = String::new();
     let mut overview = false;
     let mut spec: Option<GridSpec> = None;
-    let mut heights: Vec<Option<Vec<f32>>> = Vec::new();
-    let mut surface: Vec<Option<Vec<u8>>> = Vec::new();
+    // Samples of the grid, and which of them the export has written.
+    let mut heights: Vec<f32> = Vec::new();
+    let mut surface: Vec<u8> = Vec::new();
+    let mut has_h: Vec<bool> = Vec::new();
+    let mut has_s: Vec<bool> = Vec::new();
     let mut airbases = Vec::new();
     let mut done = false;
 
@@ -113,22 +116,41 @@ pub fn parse(text: &str) -> Result<Export> {
                 if s.step <= 0.0 || s.nx == 0 || s.nz == 0 {
                     return Err(invalid(format!("line {n}: empty grid")));
                 }
-                heights = vec![None; s.nx];
-                surface = vec![None; s.nx];
+                heights = vec![0.0; s.points()];
+                surface = vec![0; s.points()];
+                has_h = vec![false; s.points()];
+                has_s = vec![false; s.points()];
                 spec = Some(s);
             }
             "h" | "s" => {
+                // `h <row> [<first column>] <data>`: a whole row, or a piece
+                // of one (exports sample in strips).
                 let s = spec.ok_or_else(|| invalid(format!("line {n}: row before grid")))?;
-                let (row, data) = rest
-                    .split_once(' ')
-                    .ok_or_else(|| invalid(format!("line {n}: missing row data")))?;
+                let f: Vec<&str> = rest.split(' ').collect();
+                let (row, col, data) = match f.as_slice() {
+                    [row, data] => (*row, "0", *data),
+                    [row, col, data] => (*row, *col, *data),
+                    _ => return Err(invalid(format!("line {n}: bad row record"))),
+                };
                 let row: usize = row
                     .parse()
                     .ok()
                     .filter(|&r| r < s.nx)
                     .ok_or_else(|| invalid(format!("line {n}: bad row {row:?}")))?;
+                let col: usize = col
+                    .parse()
+                    .ok()
+                    .filter(|&c| c < s.nz)
+                    .ok_or_else(|| invalid(format!("line {n}: bad column {col:?}")))?;
+                let start = row * s.nz + col;
                 if key == "h" {
-                    heights[row] = Some(decode_heights(data, s.nz, n)?);
+                    let len = data.len() / 3;
+                    if col + len > s.nz {
+                        return Err(invalid(format!("line {n}: row too long")));
+                    }
+                    let values = decode_heights(data, len, n)?;
+                    heights[start..start + len].copy_from_slice(&values);
+                    has_h[start..start + len].fill(true);
                 } else {
                     let codes: Vec<u8> = data
                         .bytes()
@@ -138,14 +160,11 @@ pub fn parse(text: &str) -> Result<Export> {
                                 .ok_or_else(|| invalid(format!("line {n}: bad surface code")))
                         })
                         .collect::<Result<_>>()?;
-                    if codes.len() != s.nz {
-                        return Err(invalid(format!(
-                            "line {n}: {} surface codes, expected {}",
-                            codes.len(),
-                            s.nz
-                        )));
+                    if col + codes.len() > s.nz {
+                        return Err(invalid(format!("line {n}: row too long")));
                     }
-                    surface[row] = Some(codes);
+                    surface[start..start + codes.len()].copy_from_slice(&codes);
+                    has_s[start..start + codes.len()].fill(true);
                 }
             }
             "airbase" => {
@@ -161,25 +180,24 @@ pub fn parse(text: &str) -> Result<Export> {
     }
 
     let theatre = theatre.ok_or_else(|| invalid("no theatre"))?;
+    let sampled = has_h.iter().zip(&has_s).filter(|(h, s)| **h && **s).count();
     if !done {
-        let rows = heights.iter().filter(|r| r.is_some()).count();
         return Err(invalid(format!(
-            "incomplete export ({rows} of {} rows): still running in DCS, or stopped early",
-            heights.len()
+            "incomplete export ({}% sampled): still running in DCS, or stopped early",
+            (sampled * 100).checked_div(heights.len()).unwrap_or(0)
         )));
     }
     let grid = match spec {
         None => None,
         Some(spec) => {
-            let mut h = Vec::with_capacity(spec.points());
-            let mut s = Vec::with_capacity(spec.points());
-            for (i, (hr, sr)) in heights.into_iter().zip(surface).enumerate() {
-                let (Some(hr), Some(sr)) = (hr, sr) else {
-                    return Err(invalid(format!("row {i} is missing")));
-                };
-                h.extend(hr);
-                s.extend(sr);
+            if sampled != spec.points() {
+                return Err(invalid(format!(
+                    "{} of {} samples are missing",
+                    spec.points() - sampled,
+                    spec.points()
+                )));
             }
+            let (h, s) = (heights, surface);
             Some(Grid {
                 spec,
                 heights: h,
@@ -227,6 +245,28 @@ mod tests {
     }
 
     #[test]
+    fn rows_in_pieces() {
+        // Strips of 2 columns, then the last column: as the export writes them.
+        let text = format!(
+            "dcsm-terrain 1\ntheatre Caucasus\nname test\nkind tile\ngrid 100 0 0 2 3\n\
+             h 0 0 {a}\ns 0 0 11\nh 1 0 {b}\ns 1 0 14\n\
+             h 0 2 {c}\ns 0 2 3\nh 1 2 {d}\ns 1 2 5\ndone\n",
+            a = enc(1.0) + &enc(2.0),
+            b = enc(4.0) + &enc(5.0),
+            c = enc(3.0),
+            d = enc(6.0),
+        );
+        let g = parse(&text).unwrap().grid.unwrap();
+        assert_eq!(g.heights, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(g.surface, vec![1, 1, 3, 1, 4, 5]);
+
+        // A missing piece is an error even with `done`.
+        let missing = text.replace(&format!("h 1 2 {}\n", enc(6.0)), "");
+        let err = parse(&missing).unwrap_err().to_string();
+        assert!(err.contains("1 of 6 samples are missing"), "{err}");
+    }
+
+    #[test]
     fn parses_a_complete_export() {
         let e = parse(&sample()).unwrap();
         assert_eq!(e.theatre, "Caucasus");
@@ -254,7 +294,7 @@ mod tests {
         let text = sample();
         let partial = &text[..text.find("h 1").unwrap()];
         let err = parse(partial).unwrap_err().to_string();
-        assert!(err.contains("incomplete export (1 of 2 rows)"), "{err}");
+        assert!(err.contains("incomplete export (50% sampled)"), "{err}");
         let failed = text.replace("done\n", "error no land found\n");
         assert!(
             parse(&failed)
