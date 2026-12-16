@@ -169,6 +169,9 @@ mod tests {
 pub struct LocalState {
     /// The mission editor's map view (`mission.map`) from the last import.
     pub view: Option<Value>,
+    /// `mission.currentKey`: the DCS editor's counter for map drawing objects.
+    /// It grows on every load and save; nothing in the mission refers to it.
+    pub current_key: Option<Value>,
     /// The `options` entry: the saving player's own game settings (graphics,
     /// controls, plugins, player name). Settings a mission enforces are in
     /// `mission.forcedOptions` and stay in the repository.
@@ -176,25 +179,35 @@ pub struct LocalState {
 }
 
 impl LocalState {
-    const VIEW: &str = ".dcsm/view.lua";
+    /// DCS editor state: `map` and `currentKey`.
+    const EDITOR: &str = ".dcsm/editor.lua";
     const OPTIONS: &str = ".dcsm/options.lua";
 
     pub fn load(root: &Path) -> Result<LocalState> {
-        let view = read_local(root, Self::VIEW)?
-            .and_then(|chunk| chunk.into_iter().find(|(n, _)| n == "map").map(|(_, v)| v));
-        let options = read_local(root, Self::OPTIONS)?;
-        Ok(LocalState { view, options })
+        let mut editor = read_local(root, Self::EDITOR)?.unwrap_or_default();
+        let mut take = |name: &str| {
+            let i = editor.iter().position(|(n, _)| n == name)?;
+            Some(editor.remove(i).1)
+        };
+        Ok(LocalState {
+            view: take("map"),
+            current_key: take("currentKey"),
+            options: read_local(root, Self::OPTIONS)?,
+        })
     }
 
     /// Writes the state that is present. Missing parts keep their existing
-    /// files, e.g. importing a `.miz` built without `options` keeps your own.
+    /// values, e.g. importing a `.miz` built without `options` keeps your own.
     pub fn save(&self, root: &Path) -> Result<()> {
-        if let Some(view) = &self.view {
-            write_local(
-                root,
-                Self::VIEW,
-                &dcs_lua::write_chunk_repo([("map", view)]),
-            )?;
+        let existing = LocalState::load(root)?;
+        let view = self.view.as_ref().or(existing.view.as_ref());
+        let current_key = self.current_key.as_ref().or(existing.current_key.as_ref());
+        let editor: Vec<(&str, &Value)> = [("map", view), ("currentKey", current_key)]
+            .into_iter()
+            .filter_map(|(n, v)| Some((n, v?)))
+            .collect();
+        if !editor.is_empty() {
+            write_local(root, Self::EDITOR, &dcs_lua::write_chunk_repo(editor))?;
         }
         if let Some(options) = &self.options {
             let text = dcs_lua::write_chunk_repo(options.iter().map(|(n, v)| (n.as_str(), v)));

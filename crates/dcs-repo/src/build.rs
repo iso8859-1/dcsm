@@ -8,6 +8,10 @@ use crate::files::{LocalState, RepoFiles};
 use crate::names::{collision_key, sanitize};
 use crate::{FORMAT_VERSION, MANIFEST, Result, Slot, invalid};
 
+/// `currentKey` when there is no local one: the value of the DCS editor's own
+/// empty-mission template (`MissionEditor/data/MissionGenerator/FormatTemplates/empty.mt`).
+const DEFAULT_CURRENT_KEY: i64 = 42;
+
 /// Builds a `.miz` from repository files and local state.
 pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Miz> {
     check_manifest(repo)?;
@@ -35,6 +39,12 @@ pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Miz> {
             check_unique_ids(mission)?;
             let view = local.view.clone().unwrap_or_else(|| default_view(mission));
             mission.insert("map", view);
+            // Required: the DCS editor computes `mission.currentKey + 10` on load.
+            let key = local
+                .current_key
+                .clone()
+                .unwrap_or(Value::Int(DEFAULT_CURRENT_KEY));
+            mission.insert("currentKey", key);
         }
         miz.set_lua(entry, &chunk);
     }

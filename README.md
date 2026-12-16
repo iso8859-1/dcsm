@@ -34,11 +34,11 @@ dcsm catalog  <files or dirs...>       every key path in the data, with types an
 
 ```
 dcsm.lua                                       format version
-data/mission.lua                               mission table without groups and map view
+data/mission.lua                               mission table without groups and editor state
 data/warehouses.lua, data/l10n/...            other Lua data of the .miz
 files/...                                      all other .miz entries (theatre, scripts, images), byte for byte
 groups/<side>/<country>/<category>/<name>.lua  one file per group, with its units and route
-.dcsm/view.lua                                 DCS editor map view (per user, git-ignored)
+.dcsm/editor.lua                               DCS editor map view and currentKey (per user, git-ignored)
 .dcsm/options.lua                              your own game settings from the .miz (per user, git-ignored)
 ```
 

@@ -40,6 +40,7 @@ pub fn import(miz: &Miz) -> Result<(RepoFiles, LocalState)> {
                 .and_then(|(_, v)| v.as_table_mut())
                 .ok_or_else(|| invalid("mission: no 'mission' table"))?;
             local.view = mission.remove("map");
+            local.current_key = mission.remove("currentKey");
             for (slot, groups) in extract_groups(mission)? {
                 write_groups(&mut repo, &slot, groups);
             }

@@ -1,4 +1,4 @@
-//! Per-user data (map view, options) stays out of the repository.
+//! Per-user data (map view, currentKey, options) stays out of the repository.
 
 use dcs_miz::Miz;
 use dcs_repo::{LocalState, RepoFiles};
@@ -9,6 +9,7 @@ fn sample_miz() -> Miz {
     let mission = dcs_lua::parse_chunk(
         r#"mission = {
             map = { centerX = 1, centerY = 2, zoom = 3 },
+            currentKey = 30483,
             forcedOptions = { labels = 0 },
             coalition = {},
         }"#,
@@ -32,6 +33,7 @@ fn options_are_local_not_in_repo() {
     let text = repo.text("data/mission.lua").unwrap();
     assert!(text.contains("forcedOptions"), "forced options stay in git");
     assert!(!text.contains("centerX"), "map view is local");
+    assert!(!text.contains("currentKey"), "currentKey is local");
     assert!(local.options.is_some());
 
     // With local state: the .miz is complete again.
@@ -41,10 +43,16 @@ fn options_are_local_not_in_repo() {
         miz.parse_lua("options").unwrap()
     );
 
-    // Fresh clone (no local state): built without options, default view.
+    let mission = built.text("mission").unwrap();
+    assert!(mission.contains("[\"currentKey\"] = 30483,"));
+
+    // Fresh clone (no local state): no options, default view and currentKey
+    // (the DCS editor fails to load a mission without currentKey).
     let built = dcs_repo::build(&repo, &LocalState::default()).unwrap();
     assert!(built.entry("options").is_none());
-    assert!(built.text("mission").unwrap().contains("[\"map\"]"));
+    let mission = built.text("mission").unwrap();
+    assert!(mission.contains("[\"map\"]"));
+    assert!(mission.contains("[\"currentKey\"] = 42,"));
 }
 
 #[test]
@@ -58,9 +66,10 @@ fn local_state_save_and_load() {
     assert_eq!(LocalState::load(&root).unwrap(), local);
     assert_eq!(RepoFiles::load(&root).unwrap(), repo);
 
-    // Saving state without options keeps the existing local options.
+    // Saving partial state keeps the existing values of the missing parts.
     LocalState {
         view: local.view.clone(),
+        current_key: None,
         options: None,
     }
     .save(&root)
