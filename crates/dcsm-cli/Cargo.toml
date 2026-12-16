@@ -15,3 +15,4 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 dcs-lua.workspace = true
 dcs-miz.workspace = true
+dcs-repo.workspace = true

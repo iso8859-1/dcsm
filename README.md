@@ -10,10 +10,10 @@ stay compatible with the DCS mission editor (import after editing there).
 |---|---|---|
 | `crates/dcs-lua` | Parser/serializer for the Lua *data* in `.miz` files (never executes code) | working |
 | `crates/dcs-miz` | `.miz` zip container read/write, deterministic output | working |
-| `crates/dcs-model` | Typed mission model with pass-through of unknown fields | planned |
-| `crates/dcs-repo` | Git-friendly folder format, stable keys, three-way import | planned |
+| `crates/dcs-model` | Typed mission model with pass-through of unknown fields | groups, units, routes |
+| `crates/dcs-repo` | Git-friendly folder format (one file per group) | working; three-way import planned |
 | `crates/dcs-terrain` | Map projections, heightmap and surface data | planned |
-| `crates/dcsm-cli` | `dcsm` command line tool | working (phase-0 commands) |
+| `crates/dcsm-cli` | `dcsm` command line tool | working |
 | `apps/editor` | Tauri app (Rust backend, TypeScript + MapLibre + Monaco UI) | planned |
 | `dcs-scripts` | Lua scripts that run inside DCS to export terrain and unit data | planned |
 | `corpus` | Local test missions (git-ignored) | |
@@ -23,15 +23,28 @@ stay compatible with the DCS mission editor (import after editing there).
 ```
 cargo run --release -p dcsm-cli -- <command>
 
-dcsm inspect  <file.miz>              entries and top-level mission structure
-dcsm check    <files or dirs...>      round-trip check of all Lua data
-dcsm catalog  <files or dirs...>      every key path in the data, with types and counts (TSV)
-dcsm unpack   <file.miz> <dir>        extract, Lua data rewritten in canonical order
-dcsm pack     <dir> <file.miz>        build a .miz from an unpacked folder
+dcsm import   <file.miz> <repo>        .miz -> mission repository (run again after DCS-editor saves)
+dcsm build    <repo> <file.miz>        mission repository -> .miz
+dcsm inspect  <file.miz>               entries and top-level mission structure
+dcsm check    <files or dirs...>       round-trip check of all Lua data
+dcsm catalog  <files or dirs...>       every key path in the data, with types and counts (TSV)
 ```
 
-`unpack`/`pack` are an interim format: diffable, but array indices and
-editor-only data are still in there. The real repo format comes with `dcs-repo`.
+## Mission repository layout
+
+```
+dcsm.lua                                       format version
+data/mission.lua                               mission table without groups and map view
+data/options.lua, data/warehouses.lua, ...     other Lua data of the .miz
+files/...                                      all other .miz entries (theatre, scripts, images), byte for byte
+groups/<side>/<country>/<category>/<name>.lua  one file per group, with its units and route
+.dcsm/view.lua                                 DCS editor map view (per user, git-ignored)
+```
+
+- Group order is not stored; the build sorts groups by `groupId`.
+- Group names that collide on a case-insensitive file system get `~<groupId>` appended.
+- `groupId`/`unitId` are kept (tasks and triggers reference them); the build rejects duplicates.
+- `import` also creates `.gitignore` and `.gitattributes` for the repository if missing.
 
 ## Tests
 
@@ -39,4 +52,5 @@ editor-only data are still in there. The real repo format comes with `dcs-repo`.
 cargo test --workspace
 ```
 
-The corpus test round-trips every `.miz` in `corpus/` (or `$DCSM_CORPUS`).
+The corpus tests round-trip every `.miz` in `corpus/` (or the folders in `$DCSM_CORPUS`,
+a path list), both through the Lua layer and through the repository format.

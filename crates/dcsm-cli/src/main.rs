@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use dcs_lua::{Key, Value};
 use dcs_miz::Miz;
+use dcs_repo::{LocalState, RepoFiles};
 
 #[derive(Parser)]
 #[command(name = "dcsm", version, about = "Git-friendly DCS mission tooling")]
@@ -35,20 +36,21 @@ enum Command {
         paths: Vec<PathBuf>,
     },
 
-    /// Extract a .miz into a folder, rewriting Lua data in canonical order.
+    /// Import a .miz into a mission repository folder (one file per group).
     ///
-    /// An interim format until the real repo format exists: it is diffable, but
-    /// still has array indices and editor-only data.
-    Unpack {
+    /// Replaces the repository's data/, files/ and groups/ folders; other files
+    /// (README, .git, ...) are not touched. Run it again after saving in the DCS
+    /// mission editor: unchanged groups keep identical files.
+    Import {
         miz: PathBuf,
-        dir: PathBuf,
-        /// Replace the contents of a non-empty target folder.
+        repo: PathBuf,
+        /// Allow importing into a non-empty folder that is not a mission repository yet.
         #[arg(long)]
         force: bool,
     },
 
-    /// Build a .miz from a folder created by `unpack`.
-    Pack { dir: PathBuf, miz: PathBuf },
+    /// Build a .miz from a mission repository folder.
+    Build { repo: PathBuf, miz: PathBuf },
 }
 
 fn main() -> Result<()> {
@@ -56,9 +58,69 @@ fn main() -> Result<()> {
         Command::Inspect { miz } => inspect(&miz),
         Command::Check { paths } => check(&collect_miz(&paths)?),
         Command::Catalog { paths } => catalog(&collect_miz(&paths)?),
-        Command::Unpack { miz, dir, force } => unpack(&miz, &dir, force),
-        Command::Pack { dir, miz } => pack(&dir, &miz),
+        Command::Import { miz, repo, force } => import(&miz, &repo, force),
+        Command::Build { repo, miz } => build(&repo, &miz),
     }
+}
+
+fn import(miz_path: &Path, root: &Path, force: bool) -> Result<()> {
+    let is_empty = !root.exists() || std::fs::read_dir(root)?.next().is_none();
+    if !is_empty && !RepoFiles::is_repo(root) && !force {
+        bail!(
+            "{} is not empty and not a mission repository (use --force to import anyway)",
+            root.display()
+        );
+    }
+    let miz = open(miz_path)?;
+    let (repo, local) = dcs_repo::import(&miz)?;
+    repo.save(root)?;
+    local.save(root)?;
+    ensure_git_files(root)?;
+    let groups = repo.under("groups").count();
+    println!(
+        "imported {} into {} ({groups} group files)",
+        miz_path.display(),
+        root.display()
+    );
+    Ok(())
+}
+
+/// Creates git settings for a mission repository, if missing:
+/// - `.gitignore`: keep per-user state (`.dcsm/`) out of git;
+/// - `.gitattributes`: LF line endings for generated files, and no line-ending
+///   conversion for `files/` (resources must stay byte-identical).
+///
+/// Existing files are only extended, never rewritten.
+fn ensure_git_files(root: &Path) -> Result<()> {
+    fn ensure_line(path: &Path, line: &str, present: impl Fn(&str) -> bool) -> Result<()> {
+        let existing = std::fs::read_to_string(path).unwrap_or_default();
+        if !existing.lines().any(|l| present(l.trim())) {
+            let sep = if existing.is_empty() || existing.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            std::fs::write(path, format!("{existing}{sep}{line}\n"))?;
+        }
+        Ok(())
+    }
+    ensure_line(&root.join(".gitignore"), "/.dcsm/", |l| {
+        l.trim_matches('/') == ".dcsm"
+    })?;
+    let attributes = root.join(".gitattributes");
+    ensure_line(&attributes, "* text=auto eol=lf", |l| l.starts_with("* "))?;
+    ensure_line(&attributes, "/files/** -text", |l| l.starts_with("/files/"))?;
+    Ok(())
+}
+
+fn build(root: &Path, miz_path: &Path) -> Result<()> {
+    let repo = RepoFiles::load(root)?;
+    let local = LocalState::load(root)?;
+    let miz = dcs_repo::build(&repo, &local)?;
+    miz.save(miz_path)
+        .with_context(|| format!("writing {}", miz_path.display()))?;
+    println!("built {} from {}", miz_path.display(), root.display());
+    Ok(())
 }
 
 fn open(path: &Path) -> Result<Miz> {
@@ -232,72 +294,4 @@ fn walk_value(
             walk_value(&child, v, stats, seen);
         }
     }
-}
-
-fn unpack(path: &Path, dir: &Path, force: bool) -> Result<()> {
-    let miz = open(path)?;
-    if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
-        if !force {
-            bail!("{} is not empty (use --force to replace it)", dir.display());
-        }
-        std::fs::remove_dir_all(dir)?;
-    }
-    for (name, data) in miz.entries() {
-        if name
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-        {
-            bail!("refusing unsafe entry name '{name}'");
-        }
-        let target = dir.join(name);
-        std::fs::create_dir_all(target.parent().unwrap())?;
-        if dcs_miz::is_lua_data_entry(name) {
-            let chunk = miz.parse_lua(name)?;
-            let text = dcs_lua::write_chunk(chunk.iter().map(|(n, v)| (n.as_str(), v)));
-            std::fs::write(&target, text)?;
-        } else {
-            std::fs::write(&target, data)?;
-        }
-    }
-    println!(
-        "unpacked {} entries to {}",
-        miz.entries().count(),
-        dir.display()
-    );
-    Ok(())
-}
-
-fn pack(dir: &Path, path: &Path) -> Result<()> {
-    fn walk(root: &Path, dir: &Path, miz: &mut Miz) -> Result<()> {
-        for entry in std::fs::read_dir(dir)? {
-            let p = entry?.path();
-            if p.is_dir() {
-                walk(root, &p, miz)?;
-            } else {
-                let rel = p.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
-                miz.set_entry(rel, std::fs::read(&p)?);
-            }
-        }
-        Ok(())
-    }
-    let mut miz = Miz::new();
-    walk(dir, dir, &mut miz)?;
-    if miz.entry("mission").is_none() {
-        bail!("{} has no 'mission' file", dir.display());
-    }
-    for name in miz
-        .lua_data_entries()
-        .map(str::to_owned)
-        .collect::<Vec<_>>()
-    {
-        miz.parse_lua(&name)?; // validate before writing
-    }
-    miz.save(path)
-        .with_context(|| format!("writing {}", path.display()))?;
-    println!(
-        "packed {} entries into {}",
-        miz.entries().count(),
-        path.display()
-    );
-    Ok(())
 }

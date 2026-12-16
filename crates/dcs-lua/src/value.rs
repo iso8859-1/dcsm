@@ -16,6 +16,27 @@ pub enum Value {
 }
 
 impl Value {
+    /// A number value: `Int` if `f` is integral (and exactly representable),
+    /// else `Float`. This matches how the DCS editor writes numbers.
+    pub fn number(f: f64) -> Value {
+        if f.fract() == 0.0 && f.abs() < 9.0e15 && !(f == 0.0 && f.is_sign_negative()) {
+            Value::Int(f as i64)
+        } else {
+            Value::Float(f)
+        }
+    }
+
+    /// Equality as Lua sees it: `1` and `1.0` are the same number.
+    pub fn semantic_eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
+                self.as_f64() == other.as_f64()
+            }
+            (Value::Table(a), Value::Table(b)) => a.semantic_eq(b),
+            (a, b) => a == b,
+        }
+    }
+
     pub fn as_table(&self) -> Option<&Table> {
         match self {
             Value::Table(t) => Some(t),
@@ -171,6 +192,51 @@ impl Table {
     /// Values of the array part `1..=n`, stopping at the first gap.
     pub fn sequence(&self) -> impl Iterator<Item = &Value> {
         (1..).map_while(|i| self.0.get(&Key::Int(i)))
+    }
+
+    /// Builds a table whose keys are `1..=n`.
+    pub fn from_sequence(values: impl IntoIterator<Item = Value>) -> Table {
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (Key::Int(i as i64 + 1), v))
+            .collect()
+    }
+
+    /// See [`Value::semantic_eq`].
+    pub fn semantic_eq(&self, other: &Table) -> bool {
+        self.len() == other.len()
+            && self
+                .iter()
+                .zip(other.iter())
+                .all(|((ka, va), (kb, vb))| ka == kb && va.semantic_eq(vb))
+    }
+
+    /// Path of the first difference (`.key` / `[i]`), or `None` if semantically equal.
+    pub fn first_difference(&self, other: &Table) -> Option<String> {
+        for (k, va) in self {
+            let label = match k {
+                Key::Int(i) => format!("[{i}]"),
+                Key::Str(s) => format!(".{s}"),
+            };
+            match (va, other.0.get(k)) {
+                (_, None) => return Some(format!("{label} (missing on right)")),
+                (Value::Table(a), Some(Value::Table(b))) => {
+                    if let Some(rest) = a.first_difference(b) {
+                        return Some(format!("{label}{rest}"));
+                    }
+                }
+                (a, Some(b)) if !a.semantic_eq(b) => {
+                    return Some(format!("{label}: {a:?} != {b:?}"));
+                }
+                _ => {}
+            }
+        }
+        other
+            .0
+            .keys()
+            .find(|k| !self.0.contains_key(k))
+            .map(|k| format!("{k} (missing on left)"))
     }
 }
 

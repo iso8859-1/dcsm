@@ -20,10 +20,12 @@
 //! gives a canonical order (integer keys ascending, then string keys) for free.
 
 mod parse;
+mod repo_style;
 mod value;
 mod write;
 
 pub use parse::{ParseError, parse_chunk, parse_value};
+pub use repo_style::{is_identifier, write_chunk_repo};
 pub use value::{Key, Table, Value};
 pub use write::{write_chunk, write_value};
 

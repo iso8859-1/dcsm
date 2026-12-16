@@ -1,6 +1,7 @@
 //! Round-trip test against real missions.
 //!
-//! Uses every `.miz` below `$DCSM_CORPUS` (default: `<workspace>/corpus`). Skips
+//! Uses every `.miz` below the folders in `$DCSM_CORPUS` (a path list separated
+//! by `;` on Windows, `:` elsewhere; default: `<workspace>/corpus`). Skips
 //! with a note if there are none. For each Lua data entry it checks
 //! `parse -> write -> parse` gives identical data, and that the whole archive
 //! survives a write/read cycle unchanged.
@@ -10,10 +11,11 @@ use std::path::{Path, PathBuf};
 
 use dcs_miz::Miz;
 
-fn corpus_dir() -> PathBuf {
-    std::env::var_os("DCSM_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus"))
+fn corpus_dirs() -> Vec<PathBuf> {
+    match std::env::var_os("DCSM_CORPUS") {
+        Some(v) => std::env::split_paths(&v).collect(),
+        None => vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus")],
+    }
 }
 
 fn find_miz(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -35,12 +37,13 @@ fn find_miz(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn corpus_round_trip() {
-    let dir = corpus_dir();
     let mut files = Vec::new();
-    find_miz(&dir, &mut files);
+    for dir in corpus_dirs() {
+        find_miz(&dir, &mut files);
+    }
     files.sort();
     if files.is_empty() {
-        eprintln!("no .miz files in {} - corpus test skipped", dir.display());
+        eprintln!("no .miz files in corpus - corpus test skipped");
         return;
     }
 

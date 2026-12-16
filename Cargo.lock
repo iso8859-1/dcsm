@@ -169,6 +169,8 @@ dependencies = [
 name = "dcs-repo"
 version = "0.1.0"
 dependencies = [
+ "dcs-lua",
+ "dcs-miz",
  "dcs-model",
 ]
 
@@ -184,6 +186,7 @@ dependencies = [
  "clap",
  "dcs-lua",
  "dcs-miz",
+ "dcs-repo",
 ]
 
 [[package]]

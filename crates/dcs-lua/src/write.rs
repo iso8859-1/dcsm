@@ -68,7 +68,7 @@ fn write_table(out: &mut String, t: &Table, depth: usize, end_comment: &str) -> 
     Ok(())
 }
 
-fn write_scalar(out: &mut String, value: &Value) -> fmt::Result {
+pub(crate) fn write_scalar(out: &mut String, value: &Value) -> fmt::Result {
     match value {
         Value::Nil => out.push_str("nil"),
         Value::Bool(b) => write!(out, "{b}")?,
