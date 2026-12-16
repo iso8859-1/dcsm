@@ -31,7 +31,7 @@ mod import;
 mod names;
 mod warehouses;
 
-pub use build::build;
+pub use build::{Built, build};
 pub use files::{LocalState, MANAGED_DIRS, RepoFiles};
 pub use import::import;
 

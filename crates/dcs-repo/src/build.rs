@@ -12,8 +12,16 @@ use crate::{FORMAT_VERSION, MANIFEST, Result, Slot, invalid};
 /// empty-mission template (`MissionEditor/data/MissionGenerator/FormatTemplates/empty.mt`).
 const DEFAULT_CURRENT_KEY: i64 = 42;
 
+/// A built mission, with warnings about anything that could not be built exactly.
+#[derive(Debug)]
+pub struct Built {
+    pub miz: Miz,
+    pub warnings: Vec<String>,
+}
+
 /// Builds a `.miz` from repository files and local state.
-pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Miz> {
+pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Built> {
+    let warnings = Vec::new();
     check_manifest(repo)?;
     let mut groups = read_groups(repo)?;
     let mut miz = Miz::new();
@@ -47,7 +55,8 @@ pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Miz> {
             mission.insert("currentKey", key);
         }
         if entry == "warehouses" {
-            crate::warehouses::expand(&mut chunk);
+            crate::warehouses::expand(&mut chunk, local.warehouse_types.as_ref())
+                .map_err(crate::invalid)?;
         }
         miz.set_lua(entry, &chunk);
     }
@@ -60,7 +69,7 @@ pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Miz> {
     if let Some(options) = &local.options {
         miz.set_lua("options", options);
     }
-    Ok(miz)
+    Ok(Built { miz, warnings })
 }
 
 fn parse(repo: &RepoFiles, path: &str) -> Result<Vec<Assignment>> {

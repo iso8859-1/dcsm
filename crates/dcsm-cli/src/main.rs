@@ -72,7 +72,14 @@ fn import(miz_path: &Path, root: &Path, force: bool) -> Result<()> {
         );
     }
     let miz = open(miz_path)?;
-    let (repo, local) = dcs_repo::import(&miz)?;
+    // Importing into an existing repository keeps what the saving machine
+    // could not see (warehouse entries of types it has not installed).
+    let previous = if RepoFiles::is_repo(root) {
+        Some(RepoFiles::load(root)?)
+    } else {
+        None
+    };
+    let (repo, local) = dcs_repo::import(&miz, previous.as_ref())?;
     repo.save(root)?;
     local.save(root)?;
     ensure_git_files(root)?;
@@ -116,7 +123,11 @@ fn ensure_git_files(root: &Path) -> Result<()> {
 fn build(root: &Path, miz_path: &Path) -> Result<()> {
     let repo = RepoFiles::load(root)?;
     let local = LocalState::load(root)?;
-    let miz = dcs_repo::build(&repo, &local)?;
+    let built = dcs_repo::build(&repo, &local)?;
+    for warning in &built.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let miz = built.miz;
     miz.save(miz_path)
         .with_context(|| format!("writing {}", miz_path.display()))?;
     println!("built {} from {}", miz_path.display(), root.display());

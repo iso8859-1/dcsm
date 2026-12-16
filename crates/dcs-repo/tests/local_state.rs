@@ -27,7 +27,7 @@ fn sample_miz() -> Miz {
 #[test]
 fn options_are_local_not_in_repo() {
     let miz = sample_miz();
-    let (repo, local) = dcs_repo::import(&miz).unwrap();
+    let (repo, local) = dcs_repo::import(&miz, None).unwrap();
 
     assert!(repo.get("data/options.lua").is_none());
     let text = repo.text("data/mission.lua").unwrap();
@@ -37,7 +37,7 @@ fn options_are_local_not_in_repo() {
     assert!(local.options.is_some());
 
     // With local state: the .miz is complete again.
-    let built = dcs_repo::build(&repo, &local).unwrap();
+    let built = dcs_repo::build(&repo, &local).unwrap().miz;
     assert_eq!(
         built.parse_lua("options").unwrap(),
         miz.parse_lua("options").unwrap()
@@ -48,7 +48,7 @@ fn options_are_local_not_in_repo() {
 
     // Fresh clone (no local state): no options, default view and currentKey
     // (the DCS editor fails to load a mission without currentKey).
-    let built = dcs_repo::build(&repo, &LocalState::default()).unwrap();
+    let built = dcs_repo::build(&repo, &LocalState::default()).unwrap().miz;
     assert!(built.entry("options").is_none());
     let mission = built.text("mission").unwrap();
     assert!(mission.contains("[\"map\"]"));
@@ -60,7 +60,7 @@ fn local_state_save_and_load() {
     let root = std::env::temp_dir().join(format!("dcsm-local-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
 
-    let (repo, local) = dcs_repo::import(&sample_miz()).unwrap();
+    let (repo, local) = dcs_repo::import(&sample_miz(), None).unwrap();
     repo.save(&root).unwrap();
     local.save(&root).unwrap();
     assert_eq!(LocalState::load(&root).unwrap(), local);
@@ -71,6 +71,7 @@ fn local_state_save_and_load() {
         view: local.view.clone(),
         current_key: None,
         options: None,
+        warehouse_types: None,
     }
     .save(&root)
     .unwrap();

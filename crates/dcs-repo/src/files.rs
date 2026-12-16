@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use dcs_lua::{Assignment, Value};
+use dcs_lua::{Assignment, Table, Value};
 
 use crate::{MANIFEST, Result, invalid};
 
@@ -176,12 +176,17 @@ pub struct LocalState {
     /// controls, plugins, player name). Settings a mission enforces are in
     /// `mission.forcedOptions` and stay in the repository.
     pub options: Option<Vec<Assignment>>,
+    /// Aircraft and weapon types installed on this machine, with their default
+    /// warehouse entries, as seen in the last imported mission. The build uses
+    /// them to expand warehouse lists with limited stock.
+    pub warehouse_types: Option<Table>,
 }
 
 impl LocalState {
     /// DCS editor state: `map` and `currentKey`.
     const EDITOR: &str = ".dcsm/editor.lua";
     const OPTIONS: &str = ".dcsm/options.lua";
+    const WAREHOUSE_TYPES: &str = ".dcsm/warehouse-types.lua";
 
     pub fn load(root: &Path) -> Result<LocalState> {
         let mut editor = read_local(root, Self::EDITOR)?.unwrap_or_default();
@@ -189,10 +194,17 @@ impl LocalState {
             let i = editor.iter().position(|(n, _)| n == name)?;
             Some(editor.remove(i).1)
         };
+        let warehouse_types = read_local(root, Self::WAREHOUSE_TYPES)?
+            .and_then(|chunk| chunk.into_iter().find(|(n, _)| n == "types"))
+            .and_then(|(_, v)| match v {
+                Value::Table(t) => Some(t),
+                _ => None,
+            });
         Ok(LocalState {
             view: take("map"),
             current_key: take("currentKey"),
             options: read_local(root, Self::OPTIONS)?,
+            warehouse_types,
         })
     }
 
@@ -212,6 +224,11 @@ impl LocalState {
         if let Some(options) = &self.options {
             let text = dcs_lua::write_chunk_repo(options.iter().map(|(n, v)| (n.as_str(), v)));
             write_local(root, Self::OPTIONS, &text)?;
+        }
+        if let Some(types) = &self.warehouse_types {
+            let value = Value::Table(types.clone());
+            let text = dcs_lua::write_chunk_repo([("types", &value)]);
+            write_local(root, Self::WAREHOUSE_TYPES, &text)?;
         }
         Ok(())
     }

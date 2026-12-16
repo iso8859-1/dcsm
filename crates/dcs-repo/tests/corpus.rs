@@ -73,6 +73,37 @@ fn normalize_groups(mission: &mut Table) {
     }
 }
 
+/// Sorts every warehouse weapon list by wsType: their order has no meaning
+/// (the DCS editor matches weapons by wsType), and the build sorts them.
+fn normalize_weapons(warehouses: &mut Table) {
+    for group in ["airports", "warehouses"] {
+        let Some(records) = warehouses.get_mut(group).and_then(Value::as_table_mut) else {
+            continue;
+        };
+        for (_, record) in records.iter_mut() {
+            let Some(weapons) = record
+                .as_table_mut()
+                .and_then(|r| r.get_mut("weapons"))
+                .and_then(Value::as_table_mut)
+            else {
+                continue;
+            };
+            if !weapons.is_sequence() {
+                continue;
+            }
+            let mut list: Vec<Value> = weapons.sequence().cloned().collect();
+            list.sort_by_key(|w| {
+                w.as_table()
+                    .and_then(|t| t.get("wsType"))
+                    .and_then(Value::as_table)
+                    .map(|ws| ws.sequence().filter_map(Value::as_i64).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            });
+            *weapons = Table::from_sequence(list);
+        }
+    }
+}
+
 fn compare(original: &Miz, rebuilt: &Miz) -> Result<(), String> {
     let a: Vec<_> = original.entry_names().collect();
     let b: Vec<_> = rebuilt.entry_names().collect();
@@ -98,6 +129,10 @@ fn compare(original: &Miz, rebuilt: &Miz) -> Result<(), String> {
             if name == "mission" {
                 normalize_groups(va.as_table_mut().unwrap());
                 normalize_groups(vb.as_table_mut().unwrap());
+            }
+            if name == "warehouses" {
+                normalize_weapons(va.as_table_mut().unwrap());
+                normalize_weapons(vb.as_table_mut().unwrap());
             }
             let (Value::Table(ta), Value::Table(tb)) = (&va, &vb) else {
                 if !va.semantic_eq(&vb) {
@@ -128,11 +163,16 @@ fn corpus_repo_round_trip() {
     for path in &files {
         let result = (|| -> Result<(), String> {
             let miz = Miz::open(path).map_err(|e| e.to_string())?;
-            let (repo, local) = dcs_repo::import(&miz).map_err(|e| format!("import: {e}"))?;
-            let rebuilt = dcs_repo::build(&repo, &local).map_err(|e| format!("build: {e}"))?;
+            let (repo, local) = dcs_repo::import(&miz, None).map_err(|e| format!("import: {e}"))?;
+            let built = dcs_repo::build(&repo, &local).map_err(|e| format!("build: {e}"))?;
+            if !built.warnings.is_empty() {
+                return Err(format!("build warnings: {:?}", built.warnings));
+            }
+            let rebuilt = built.miz;
             compare(&miz, &rebuilt)?;
             // Importing the rebuilt mission gives byte-identical repository files.
-            let (repo2, _) = dcs_repo::import(&rebuilt).map_err(|e| format!("re-import: {e}"))?;
+            let (repo2, _) =
+                dcs_repo::import(&rebuilt, Some(&repo)).map_err(|e| format!("re-import: {e}"))?;
             if repo2 != repo {
                 let diff = repo
                     .files

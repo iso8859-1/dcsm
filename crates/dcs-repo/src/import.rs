@@ -9,7 +9,11 @@ use crate::names::{collision_key, sanitize};
 use crate::{FORMAT_VERSION, MANIFEST, Result, Slot, invalid};
 
 /// Converts a `.miz` into repository files plus local (git-ignored) state.
-pub fn import(miz: &Miz) -> Result<(RepoFiles, LocalState)> {
+///
+/// `previous` is the repository's current content when importing into an
+/// existing repository. It is used to keep data the saving machine could not
+/// see (warehouse entries for types that are not installed there).
+pub fn import(miz: &Miz, previous: Option<&RepoFiles>) -> Result<(RepoFiles, LocalState)> {
     let mut repo = RepoFiles::default();
     let mut local = LocalState::default();
     repo.insert(
@@ -34,7 +38,11 @@ pub fn import(miz: &Miz) -> Result<(RepoFiles, LocalState)> {
             continue;
         }
         if name == "warehouses" {
-            crate::warehouses::make_sparse(&mut chunk);
+            let previous = previous
+                .and_then(|p| p.get("data/warehouses.lua"))
+                .and_then(|data| std::str::from_utf8(data).ok())
+                .and_then(|text| dcs_lua::parse_chunk(text).ok());
+            local.warehouse_types = crate::warehouses::make_sparse(&mut chunk, previous.as_deref());
         }
         if name == "mission" {
             let mission = chunk

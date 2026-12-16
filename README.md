@@ -49,6 +49,15 @@ groups/<side>/<country>/<category>/<name>.lua  one file per group, with its unit
 - `data/warehouses.lua` is stored sparse: values equal to the DCS editor's default
   warehouse record are left out and written back by the build. Keys an older
   mission did not have are listed in `_absent`, so the round trip stays exact.
+- For warehouses with limited stock, the DCS editor writes an entry for every
+  aircraft and weapon type installed on the saving machine, mods included. The
+  repository keeps only entries that differ from the default (`initialAmount = 100`),
+  marked `_fill = true`; your installed types go to `.dcsm/warehouse-types.lua` on
+  import, and the build re-expands the lists from it. Without that file the build
+  fails rather than write a sparse list: tested in DCS, the game (unlike the editor)
+  gives missing types 0 stock. Importing into an existing repository keeps entries
+  for types the saving machine does not have, so a save without some mod does not
+  lose your settings for it. Weapon lists are sorted by `wsType`.
 
 - Group order is not stored; the build sorts groups by `groupId`.
 - Group names that collide on a case-insensitive file system get `~<groupId>` appended.
