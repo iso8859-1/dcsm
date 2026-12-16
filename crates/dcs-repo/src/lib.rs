@@ -29,6 +29,7 @@ mod build;
 mod files;
 mod import;
 mod names;
+mod warehouses;
 
 pub use build::build;
 pub use files::{LocalState, MANAGED_DIRS, RepoFiles};

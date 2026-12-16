@@ -33,6 +33,9 @@ pub fn import(miz: &Miz) -> Result<(RepoFiles, LocalState)> {
             local.options = Some(chunk);
             continue;
         }
+        if name == "warehouses" {
+            crate::warehouses::make_sparse(&mut chunk);
+        }
         if name == "mission" {
             let mission = chunk
                 .iter_mut()

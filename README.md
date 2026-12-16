@@ -46,6 +46,9 @@ groups/<side>/<country>/<category>/<name>.lua  one file per group, with its unit
   player name), not mission data. Settings a mission enforces are in
   `mission.forcedOptions` and stay in git. A mission built without `options`
   loads and flies normally in DCS.
+- `data/warehouses.lua` is stored sparse: values equal to the DCS editor's default
+  warehouse record are left out and written back by the build. Keys an older
+  mission did not have are listed in `_absent`, so the round trip stays exact.
 
 - Group order is not stored; the build sorts groups by `groupId`.
 - Group names that collide on a case-insensitive file system get `~<groupId>` appended.

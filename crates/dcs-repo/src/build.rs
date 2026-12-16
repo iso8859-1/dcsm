@@ -46,6 +46,9 @@ pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Miz> {
                 .unwrap_or(Value::Int(DEFAULT_CURRENT_KEY));
             mission.insert("currentKey", key);
         }
+        if entry == "warehouses" {
+            crate::warehouses::expand(&mut chunk);
+        }
         miz.set_lua(entry, &chunk);
     }
     if !found_mission {
