@@ -1,0 +1,684 @@
+//! Export missions: ordinary DCS missions that sample terrain data.
+//!
+//! Per map, first an *overview* mission: it finds the map's land area on a
+//! coarse grid, samples it at 1 km and exports the airfields. From the
+//! overview, dcsm plans *tiles* at a finer resolution, only where there is
+//! land; each tile is its own mission, sized to take about a minute or two.
+
+use std::path::Path;
+
+use dcs_lua::{Table, Value};
+use dcs_miz::Miz;
+
+use crate::{Grid, GridSpec, Result, invalid};
+
+/// The mission script (prefixed with a `DCSM` settings table per mission).
+pub const SCRIPT: &str = include_str!("../lua/export.lua");
+
+/// Samples per second DCS manages (height and surface type), for estimates.
+/// Measured: about 700,000 on Caucasus; estimates use a margin.
+pub const SAMPLES_PER_SECOND: f64 = 500_000.0;
+
+/// Largest tile, in samples (about half a minute in DCS, a 64 MB export file).
+const MAX_TILE_POINTS: usize = 16_100_000;
+
+/// Overview: search range and grids.
+const OVERVIEW_STEP: f64 = 1000.0;
+const DISCOVER_STEP: f64 = 10_000.0;
+const DISCOVER_RANGE: f64 = 1_500_000.0;
+const DISCOVER_MARGIN: f64 = 20_000.0;
+
+/// What an export mission samples.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Area {
+    /// Find the land area first (coarse grid over ±range), then sample it.
+    Discover {
+        step: f64,
+        range: f64,
+        margin: f64,
+    },
+    Grid(GridSpec),
+}
+
+/// One export mission.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportSpec {
+    pub theatre: String,
+    /// Shown in DCS, e.g. "Caucasus 100 m x-300 z+600".
+    pub name: String,
+    /// File name without extension, for the mission and the export file.
+    pub stem: String,
+    /// Absolute path the mission writes to.
+    pub out: String,
+    pub step: f64,
+    pub area: Area,
+    pub airbases: bool,
+}
+
+/// Tile size in metres for a resolution: the largest of a few round sizes
+/// that keeps a tile at about half a minute of sampling.
+pub fn tile_size(step: f64) -> f64 {
+    const SIZES_KM: [f64; 10] = [500.0, 400.0, 200.0, 100.0, 50.0, 40.0, 20.0, 10.0, 5.0, 2.0];
+    SIZES_KM
+        .iter()
+        .map(|km| km * 1000.0)
+        .find(|size| {
+            let n = (size / step).round() as usize + 1;
+            n * n <= MAX_TILE_POINTS
+        })
+        .unwrap_or(2000.0)
+}
+
+fn km(v: f64) -> String {
+    let k = (v / 1000.0).round() as i64;
+    if k >= 0 {
+        format!("+{k}")
+    } else {
+        format!("{k}")
+    }
+}
+
+fn step_label(step: f64) -> String {
+    if step >= 1000.0 && step % 1000.0 == 0.0 {
+        format!("{}km", step / 1000.0)
+    } else {
+        format!("{step}m")
+    }
+}
+
+fn out_path(dir: &Path, stem: &str) -> String {
+    dir.join(format!("{stem}.txt"))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+impl ExportSpec {
+    /// The overview of a map: land area at 1 km, and the airfields.
+    pub fn overview(theatre: &str, out_dir: &Path) -> ExportSpec {
+        let stem = format!("{theatre}_overview");
+        ExportSpec {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} overview"),
+            out: out_path(out_dir, &stem),
+            stem,
+            step: OVERVIEW_STEP,
+            area: Area::Discover {
+                step: DISCOVER_STEP,
+                range: DISCOVER_RANGE,
+                margin: DISCOVER_MARGIN,
+            },
+            airbases: true,
+        }
+    }
+
+    /// One tile.
+    pub fn tile(theatre: &str, grid: GridSpec, out_dir: &Path) -> ExportSpec {
+        let label = step_label(grid.step);
+        let place = format!("x{} z{}", km(grid.x0), km(grid.z0));
+        let stem = format!("{theatre}_{label}_{}", place.replace(' ', "_"));
+        ExportSpec {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} {label} {place}"),
+            out: out_path(out_dir, &stem),
+            stem,
+            step: grid.step,
+            area: Area::Grid(grid),
+            airbases: false,
+        }
+    }
+
+    /// Expected run time in seconds, if known (not for a discovering overview).
+    pub fn estimated_seconds(&self) -> Option<f64> {
+        match &self.area {
+            Area::Grid(g) => Some(g.points() as f64 / SAMPLES_PER_SECOND),
+            Area::Discover { .. } => None,
+        }
+    }
+
+    /// The settings of this export, as one entry of the script's `jobs`.
+    fn job_table(&self) -> Table {
+        let mut t = Table::default();
+        t.insert("out", Value::Str(self.out.clone()));
+        t.insert("theatre", Value::Str(self.theatre.clone()));
+        t.insert("name", Value::Str(self.name.clone()));
+        t.insert("step", Value::number(self.step));
+        t.insert("airbases", Value::Bool(self.airbases));
+        match &self.area {
+            Area::Discover {
+                step,
+                range,
+                margin,
+            } => {
+                let mut d = Table::default();
+                d.insert("step", Value::number(*step));
+                d.insert("min", Value::number(-range));
+                d.insert("max", Value::number(*range));
+                d.insert("margin", Value::number(*margin));
+                t.insert("discover", Value::Table(d));
+            }
+            Area::Grid(g) => {
+                t.insert("x0", Value::number(g.x0));
+                t.insert("z0", Value::number(g.z0));
+                t.insert("nx", Value::Int(g.nx as i64));
+                t.insert("nz", Value::Int(g.nz as i64));
+            }
+        }
+        t
+    }
+
+    /// The mission script of a mission with only this export.
+    pub fn script(&self) -> String {
+        ExportMission::single(self.clone()).script()
+    }
+
+    /// A mission with only this export.
+    pub fn mission(&self) -> Result<Miz> {
+        ExportMission::single(self.clone()).mission()
+    }
+}
+
+/// An export mission: one or more exports, run one after another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportMission {
+    pub theatre: String,
+    /// Shown in DCS.
+    pub name: String,
+    /// File name of the mission without extension.
+    pub stem: String,
+    pub jobs: Vec<ExportSpec>,
+}
+
+impl ExportMission {
+    pub fn single(spec: ExportSpec) -> ExportMission {
+        ExportMission {
+            theatre: spec.theatre.clone(),
+            name: spec.name.clone(),
+            stem: spec.stem.clone(),
+            jobs: vec![spec],
+        }
+    }
+
+    /// All tiles of a map in one mission.
+    pub fn all_tiles(theatre: &str, tiles: &[GridSpec], out_dir: &Path) -> ExportMission {
+        let step = tiles.first().map(|t| t.step).unwrap_or(0.0);
+        let label = step_label(step);
+        ExportMission {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} {label} all {} tiles", tiles.len()),
+            stem: format!("{theatre}_{label}_all"),
+            jobs: tiles
+                .iter()
+                .map(|g| ExportSpec::tile(theatre, *g, out_dir))
+                .collect(),
+        }
+    }
+
+    /// Expected run time in seconds, if known (not with a discovering overview).
+    pub fn estimated_seconds(&self) -> Option<f64> {
+        self.jobs.iter().map(ExportSpec::estimated_seconds).sum()
+    }
+
+    /// The mission script with its settings.
+    pub fn script(&self) -> String {
+        let mut t = Table::default();
+        t.insert("name", Value::Str(self.name.clone()));
+        t.insert("budget", Value::Int(20_000));
+        t.insert(
+            "jobs",
+            Value::Table(Table::from_sequence(
+                self.jobs
+                    .iter()
+                    .map(|j| Value::Table(j.job_table()))
+                    .collect::<Vec<_>>(),
+            )),
+        );
+        format!(
+            "-- Generated by dcsm (dcsm terrain missions).\nDCSM = {}\n\n{SCRIPT}",
+            dcs_lua::write_value(&Value::Table(t))
+        )
+    }
+
+    /// The export mission.
+    pub fn mission(&self) -> Result<Miz> {
+        let grids: Vec<GridSpec> = self
+            .jobs
+            .iter()
+            .filter_map(|j| match &j.area {
+                Area::Grid(g) => Some(*g),
+                Area::Discover { .. } => None,
+            })
+            .collect();
+        let (cx, cz) = if grids.is_empty() {
+            (0.0, 0.0)
+        } else {
+            let x0 = grids.iter().map(|g| g.x0).fold(f64::INFINITY, f64::min);
+            let x1 = grids
+                .iter()
+                .map(|g| g.x1())
+                .fold(f64::NEG_INFINITY, f64::max);
+            let z0 = grids.iter().map(|g| g.z0).fold(f64::INFINITY, f64::min);
+            let z1 = grids
+                .iter()
+                .map(|g| g.z1())
+                .fold(f64::NEG_INFINITY, f64::max);
+            ((x0 + x1) / 2.0, (z0 + z1) / 2.0)
+        };
+        let time = match self.estimated_seconds() {
+            Some(s) if s < 90.0 => format!("about {} seconds", (s / 10.0).ceil() * 10.0),
+            Some(s) => format!("about {} minutes", (s / 60.0).ceil()),
+            None => "about 1 to 3 minutes".to_owned(),
+        };
+        let what = match (self.jobs.as_slice(), grids.as_slice()) {
+            ([job], _) if matches!(job.area, Area::Discover { .. }) => {
+                "the land area of the map at 1 km, and the airfields (runways, parking)".to_owned()
+            }
+            (_, [g]) => format!(
+                "heights and surface types every {} m in the area outlined on the map ({} x {} km)",
+                g.step,
+                (g.x1() - g.x0) / 1000.0,
+                (g.z1() - g.z0) / 1000.0
+            ),
+            (_, gs) => format!(
+                "heights and surface types every {} m in the {} tiles outlined on the map, one \
+                 after another (each tile is written as soon as it is finished, so you can \
+                 also stop early and import the finished ones)",
+                gs.first().map(|g| g.step).unwrap_or_default(),
+                gs.len()
+            ),
+        };
+        let description = format!(
+            "dcsm terrain export: samples {what}.\n\nStart the mission and wait for the \
+             'Done' message ({time}), then quit and run: dcsm terrain import\n\n\
+             Needs file access for mission scripts: in <DCS install>/Scripts/MissionScripting.lua \
+             comment out the line sanitizeModule('io')."
+        );
+
+        let mission_text = format!(
+            r#"mission = {{
+    coalition = {{
+        blue = {{ bullseye = {{ x = {cx}, y = {cz} }}, country = {{}}, name = "blue", nav_points = {{}} }},
+        neutrals = {{ bullseye = {{ x = {cx}, y = {cz} }}, country = {{}}, name = "neutrals", nav_points = {{}} }},
+        red = {{ bullseye = {{ x = {cx}, y = {cz} }}, country = {{}}, name = "red", nav_points = {{}} }},
+    }},
+    coalitions = {{ blue = {{ 2 }}, neutrals = {{}}, red = {{ 0 }} }},
+    currentKey = 10,
+    date = {{ Day = 21, Month = 6, Year = 2020 }},
+    descriptionBlueTask = "DictKey_descriptionBlueTask_3",
+    descriptionNeutralsTask = "",
+    descriptionRedTask = "DictKey_descriptionRedTask_4",
+    descriptionText = "DictKey_descriptionText_2",
+    drawings = {{ layers = {{
+        {{ name = "Red", objects = {{}}, visible = true }},
+        {{ name = "Blue", objects = {{}}, visible = true }},
+        {{ name = "Neutral", objects = {{}}, visible = true }},
+        {{ name = "Common", objects = {{}}, visible = true }},
+        {{ name = "Author", objects = {{}}, visible = true }},
+    }} }},
+    failures = {{}},
+    forcedOptions = {{}},
+    goals = {{}},
+    groundControl = {{
+        isPilotControlVehicles = false,
+        passwords = {{ artillery_commander = {{}}, forward_observer = {{}}, instructor = {{}}, observer = {{}} }},
+        roles = {{
+            artillery_commander = {{ blue = 0, name = "ARTILLERY CMD", neutrals = 0, red = 0 }},
+            forward_observer = {{ blue = 0, name = "JTAC", neutrals = 0, red = 0 }},
+            instructor = {{ blue = 0, name = "INSTRUCTOR", neutrals = 0, red = 0 }},
+            observer = {{ blue = 0, name = "OBSERVER", neutrals = 0, red = 0 }},
+        }},
+    }},
+    map = {{ centerX = {cx}, centerY = {cz}, zoom = 1000000 }},
+    maxDictId = 4,
+    pictureFileNameB = {{}},
+    pictureFileNameN = {{}},
+    pictureFileNameR = {{}},
+    requiredModules = {{}},
+    result = {{
+        blue = {{ actions = {{}}, conditions = {{}}, func = {{}} }},
+        offline = {{ actions = {{}}, conditions = {{}}, func = {{}} }},
+        red = {{ actions = {{}}, conditions = {{}}, func = {{}} }},
+        total = 0,
+    }},
+    sortie = "DictKey_sortie_1",
+    start_time = 43200,
+    theatre = "{theatre}",
+    trig = {{
+        actions = {{}}, conditions = {{}}, custom = {{}}, customStartup = {{}},
+        events = {{}}, flag = {{}}, func = {{}}, funcStartup = {{}},
+    }},
+    triggers = {{ zones = {{}} }},
+    trigrules = {{}},
+    version = 23,
+    weather = {{
+        atmosphere_type = 0,
+        clouds = {{ base = 3000, density = 0, iprecptns = 0, thickness = 200 }},
+        cyclones = {{}},
+        dust_density = 0,
+        enable_dust = false,
+        enable_fog = false,
+        fog = {{ thickness = 0, visibility = 0 }},
+        groundTurbulence = 0,
+        halo = {{ preset = "off" }},
+        modifiedTime = false,
+        name = "Summer, clean sky",
+        qnh = 760,
+        season = {{ temperature = 20 }},
+        visibility = {{ distance = 80000 }},
+        wind = {{
+            at2000 = {{ dir = 0, speed = 0 }},
+            at8000 = {{ dir = 0, speed = 0 }},
+            atGround = {{ dir = 0, speed = 0 }},
+        }},
+    }},
+}}"#,
+            theatre = self.theatre,
+        );
+        let mut mission = dcs_lua::parse_chunk(&mission_text)
+            .map_err(|e| invalid(format!("mission template: {e}")))?;
+        let table = mission[0].1.as_table_mut().expect("mission is a table");
+        table.insert("initScript", Value::Str(self.script()));
+        if !grids.is_empty() {
+            let common = table
+                .get_mut("drawings")
+                .and_then(Value::as_table_mut)
+                .and_then(|d| d.get_mut("layers"))
+                .and_then(Value::as_table_mut)
+                .and_then(|l| l.get_mut(4))
+                .and_then(Value::as_table_mut)
+                .and_then(|l| l.get_mut("objects"))
+                .and_then(Value::as_table_mut)
+                .expect("template has the Common layer");
+            for (i, (g, job)) in grids.iter().zip(&self.jobs).enumerate() {
+                common.insert(i as i64 + 1, area_outline(g, &job.name));
+            }
+        }
+
+        let dictionary = dcs_lua::parse_chunk(&format!(
+            "dictionary = {{ DictKey_sortie_1 = {}, DictKey_descriptionText_2 = {}, \
+             DictKey_descriptionBlueTask_3 = \"\", DictKey_descriptionRedTask_4 = \"\" }}",
+            lua_string(&format!("dcsm terrain: {}", self.name)),
+            lua_string(&description),
+        ))
+        .map_err(|e| invalid(format!("dictionary: {e}")))?;
+        let map_resource = dcs_lua::parse_chunk("mapResource = {}").expect("valid Lua");
+        let warehouses = dcs_lua::parse_chunk("warehouses = { airports = {}, warehouses = {} }")
+            .expect("valid Lua");
+
+        let mut miz = Miz::new();
+        miz.set_entry("theatre", self.theatre.as_bytes().to_vec());
+        miz.set_lua("mission", &mission);
+        miz.set_lua("l10n/DEFAULT/dictionary", &dictionary);
+        miz.set_lua("l10n/DEFAULT/mapResource", &map_resource);
+        miz.set_lua("warehouses", &warehouses);
+        Ok(miz)
+    }
+}
+
+fn lua_string(s: &str) -> String {
+    dcs_lua::write_value(&Value::Str(s.to_owned()))
+}
+
+/// A red rectangle around the sampled area, on the F10 map.
+fn area_outline(g: &GridSpec, name: &str) -> Value {
+    let (w, h) = (g.x1() - g.x0, g.z1() - g.z0);
+    let point = |x: f64, y: f64| {
+        let mut p = Table::default();
+        p.insert("x", Value::number(x));
+        p.insert("y", Value::number(y));
+        Value::Table(p)
+    };
+    let mut o = Table::default();
+    o.insert("colorString", Value::Str("0xff0000ff".into()));
+    o.insert("fillColorString", Value::Str("0xff000020".into()));
+    o.insert("layerName", Value::Str("Common".into()));
+    o.insert("mapX", Value::number(g.x0));
+    o.insert("mapY", Value::number(g.z0));
+    o.insert("name", Value::Str(name.to_owned()));
+    o.insert(
+        "points",
+        // As the DCS editor writes free polygons: the first point (the
+        // anchor at mapX/mapY) twice, the other corners, and the first point
+        // again to close it (DCS draws the points as given and does not close
+        // the outline itself).
+        Value::Table(Table::from_sequence(vec![
+            point(0.0, 0.0),
+            point(0.0, 0.0),
+            point(w, 0.0),
+            point(w, h),
+            point(0.0, h),
+            point(0.0, 0.0),
+        ])),
+    );
+    o.insert("polygonMode", Value::Str("free".into()));
+    o.insert("primitiveType", Value::Str("Polygon".into()));
+    o.insert("style", Value::Str("solid".into()));
+    o.insert("thickness", Value::Int(16));
+    o.insert("visible", Value::Bool(true));
+    Value::Table(o)
+}
+
+/// Tiles at `step` covering the land in `overview`, aligned to multiples of
+/// the tile size. A tile is planned if an overview sample in it (edges at its
+/// far side excluded) is modelled ground: not water, and not DCS's filler
+/// outside the map ([`Grid::filler_height`]). Neighbouring tiles share their
+/// edge samples.
+pub fn plan_tiles(overview: &Grid, step: f64) -> Vec<GridSpec> {
+    let size = tile_size(step);
+    let n = (size / step).round() as usize + 1;
+    let ov = &overview.spec;
+    let filler = overview.filler_height();
+    let first_x = (ov.x0 / size).floor() as i64;
+    let last_x = (ov.x1() / size).floor() as i64;
+    let first_z = (ov.z0 / size).floor() as i64;
+    let last_z = (ov.z1() / size).floor() as i64;
+    let mut tiles = Vec::new();
+    for tx in first_x..=last_x {
+        for tz in first_z..=last_z {
+            let (x0, z0) = (tx as f64 * size, tz as f64 * size);
+            let has_land = (0..ov.nx).any(|i| {
+                let x = ov.x0 + i as f64 * ov.step;
+                x >= x0
+                    && x < x0 + size
+                    && (0..ov.nz).any(|j| {
+                        let z = ov.z0 + j as f64 * ov.step;
+                        z >= z0 && z < z0 + size && overview.is_modelled_ground(i, j, filler)
+                    })
+            });
+            if has_land {
+                tiles.push(GridSpec {
+                    x0,
+                    z0,
+                    step,
+                    nx: n,
+                    nz: n,
+                });
+            }
+        }
+    }
+    tiles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_sizes_keep_missions_short() {
+        assert_eq!(tile_size(250.0), 500_000.0);
+        assert_eq!(tile_size(100.0), 400_000.0);
+        assert_eq!(tile_size(50.0), 200_000.0);
+        assert_eq!(tile_size(25.0), 100_000.0);
+        assert_eq!(tile_size(10.0), 40_000.0);
+    }
+
+    #[test]
+    fn tiles_only_where_there_is_land() {
+        // Overview 0..400 km x 0..400 km at 100 km; land only at (300 km, 100 km).
+        let spec = GridSpec {
+            x0: 0.0,
+            z0: 0.0,
+            step: 100_000.0,
+            nx: 5,
+            nz: 5,
+        };
+        let mut surface = vec![3u8; 25];
+        surface[3 * 5 + 1] = 1;
+        let ov = Grid {
+            spec,
+            heights: vec![0.0; 25],
+            surface,
+        };
+        let tiles = plan_tiles(&ov, 50.0);
+        // 200 km tiles: the land point belongs to x = 200..400, z = 0..200 only.
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(
+            tiles[0],
+            GridSpec {
+                x0: 200_000.0,
+                z0: 0.0,
+                step: 50.0,
+                nx: 4001,
+                nz: 4001
+            }
+        );
+    }
+
+    #[test]
+    fn filler_ground_outside_the_map_gets_no_tiles() {
+        // 20 x 20 samples at 50 km: all ground; filler at 5 m except one
+        // modelled sample at (700 km, 300 km).
+        let spec = GridSpec {
+            x0: 0.0,
+            z0: 0.0,
+            step: 50_000.0,
+            nx: 20,
+            nz: 20,
+        };
+        let mut heights = vec![5.0f32; 400];
+        heights[14 * 20 + 6] = 812.5;
+        let ov = Grid {
+            spec,
+            heights,
+            surface: vec![1; 400],
+        };
+        assert_eq!(ov.filler_height(), Some(5.0));
+        let tiles = plan_tiles(&ov, 50.0);
+        assert_eq!(tiles.len(), 1);
+        assert_eq!((tiles[0].x0, tiles[0].z0), (600_000.0, 200_000.0));
+    }
+
+    #[test]
+    fn mission_contains_script_and_settings() {
+        let spec = ExportSpec::tile(
+            "Caucasus",
+            GridSpec {
+                x0: -300_000.0,
+                z0: 600_000.0,
+                step: 100.0,
+                nx: 2001,
+                nz: 2001,
+            },
+            Path::new("C:/Users/x/Saved Games/DCS/dcsm-terrain"),
+        );
+        assert_eq!(spec.name, "Caucasus 100m x-300 z+600");
+        assert_eq!(spec.stem, "Caucasus_100m_x-300_z+600");
+        assert_eq!(
+            spec.out,
+            "C:/Users/x/Saved Games/DCS/dcsm-terrain/Caucasus_100m_x-300_z+600.txt"
+        );
+        let miz = spec.mission().unwrap();
+        assert_eq!(miz.theatre(), Some("Caucasus"));
+        let mission = miz.parse_lua("mission").unwrap();
+        let m = mission[0].1.as_table().unwrap();
+        let script = m.get("initScript").and_then(Value::as_str).unwrap();
+        assert!(script.starts_with("-- Generated by dcsm"));
+        assert!(script.contains("land.getHeight"));
+        // The settings table is plain Lua data.
+        let start = script.find("DCSM = ").unwrap() + "DCSM = ".len();
+        let end = script[start..].find("\n\n").unwrap() + start;
+        let settings = &script[start..end];
+        let settings = dcs_lua::parse_value(settings).unwrap();
+        let s = settings
+            .as_table()
+            .and_then(|t| t.get("jobs")?.as_table()?.get(1)?.as_table())
+            .unwrap();
+        assert_eq!(s.get("nx").and_then(Value::as_i64), Some(2001));
+        assert_eq!(s.get("x0").and_then(Value::as_f64), Some(-300_000.0));
+        assert!(miz.parse_lua("l10n/DEFAULT/dictionary").is_ok());
+        let outline = m
+            .get("drawings")
+            .and_then(|d| {
+                d.as_table()?
+                    .get("layers")?
+                    .as_table()?
+                    .get(4)?
+                    .as_table()?
+                    .get("objects")
+            })
+            .and_then(|o| o.as_table()?.get(1)?.as_table()?.get("points"))
+            .and_then(Value::as_table)
+            .unwrap();
+        assert_eq!(
+            outline.len(),
+            6,
+            "first point twice, three more corners, first point again"
+        );
+    }
+
+    #[test]
+    fn all_tiles_in_one_mission() {
+        let tiles: Vec<GridSpec> = (0..3)
+            .map(|i| GridSpec {
+                x0: -400_000.0,
+                z0: i as f64 * 400_000.0,
+                step: 100.0,
+                nx: 4001,
+                nz: 4001,
+            })
+            .collect();
+        let m = ExportMission::all_tiles("Caucasus", &tiles, Path::new("C:/out"));
+        assert_eq!(m.name, "Caucasus 100m all 3 tiles");
+        assert_eq!(m.stem, "Caucasus_100m_all");
+        assert_eq!(m.jobs[2].out, "C:/out/Caucasus_100m_x-400_z+800.txt");
+        let seconds = m.estimated_seconds().unwrap();
+        assert!((seconds - 3.0 * 4001.0 * 4001.0 / SAMPLES_PER_SECOND).abs() < 1e-6);
+
+        let miz = m.mission().unwrap();
+        let mission = miz.parse_lua("mission").unwrap();
+        let t = mission[0].1.as_table().unwrap();
+        let script = t.get("initScript").and_then(Value::as_str).unwrap();
+        let start = script.find("DCSM = ").unwrap() + "DCSM = ".len();
+        let end = script[start..].find("\n\n").unwrap() + start;
+        let settings = dcs_lua::parse_value(&script[start..end]).unwrap();
+        let jobs = settings
+            .as_table()
+            .unwrap()
+            .get("jobs")
+            .and_then(Value::as_table)
+            .unwrap();
+        assert_eq!(jobs.len(), 3);
+        let outlines = t
+            .get("drawings")
+            .and_then(|d| {
+                d.as_table()?
+                    .get("layers")?
+                    .as_table()?
+                    .get(4)?
+                    .as_table()?
+                    .get("objects")
+            })
+            .and_then(Value::as_table)
+            .unwrap();
+        assert_eq!(outlines.len(), 3, "one outline per tile");
+    }
+
+    #[test]
+    fn overview_discovers_the_map() {
+        let spec = ExportSpec::overview("Syria", Path::new("/tmp/out"));
+        assert!(spec.airbases);
+        assert!(matches!(spec.area, Area::Discover { .. }));
+        let script = spec.script();
+        assert!(script.contains("discover"), "{}", &script[..300]);
+        spec.mission().unwrap();
+    }
+}

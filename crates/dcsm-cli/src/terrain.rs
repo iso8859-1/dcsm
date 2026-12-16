@@ -1,0 +1,282 @@
+//! `dcsm terrain`: export missions, import, queries.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+use dcs_terrain::Terrain;
+use dcs_terrain::cache::Cache;
+use dcs_terrain::export::{self, ExportMission, ExportSpec};
+
+#[derive(Args)]
+pub struct TerrainArgs {
+    #[command(subcommand)]
+    command: TerrainCommand,
+
+    /// The DCS folder in Saved Games (default: Saved Games\DCS, or DCS.openbeta).
+    #[arg(long, global = true)]
+    saved_games: Option<PathBuf>,
+
+    /// The terrain cache (default: %LOCALAPPDATA%\dcsm\terrain).
+    #[arg(long, global = true)]
+    cache: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum TerrainCommand {
+    /// Generate export missions for a map, to run in DCS.
+    ///
+    /// Without terrain data for the map yet, this makes the overview mission
+    /// (land area at 1 km, airfields). With an overview, it makes one mission
+    /// per tile with land at the given resolution.
+    Missions {
+        /// The map (theatre id as in a .miz: Caucasus, Syria, GermanyCW, ...).
+        theatre: String,
+        /// Grid spacing in metres for the tile missions.
+        #[arg(long, default_value_t = 100.0)]
+        step: f64,
+        /// Make the overview mission again.
+        #[arg(long)]
+        overview: bool,
+        /// Where to put the missions (default: Saved Games\DCS\Missions\dcsm-terrain\<map>).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Import finished exports from Saved Games\DCS\dcsm-terrain into the cache.
+    ///
+    /// Imported export files are deleted; incomplete or failed ones are kept
+    /// and reported.
+    Import,
+
+    /// Show the cached terrain data.
+    Info {
+        /// Only this map.
+        theatre: Option<String>,
+    },
+
+    /// Height and surface at a point (DCS coordinates in metres: x north, z east).
+    Height {
+        theatre: String,
+        #[arg(allow_hyphen_values = true)]
+        x: f64,
+        #[arg(allow_hyphen_values = true)]
+        z: f64,
+    },
+}
+
+pub fn run(args: TerrainArgs) -> Result<()> {
+    let cache = Cache::new(match args.cache {
+        Some(c) => c,
+        None => {
+            dcs_terrain::cache::default_root().context("cannot find a cache folder: use --cache")?
+        }
+    });
+    match args.command {
+        TerrainCommand::Missions {
+            theatre,
+            step,
+            overview,
+            out,
+        } => {
+            let saved = saved_games(args.saved_games)?;
+            missions(&cache, &saved, &theatre, step, overview, out)
+        }
+        TerrainCommand::Import => import(&cache, &saved_games(args.saved_games)?),
+        TerrainCommand::Info { theatre } => info(&cache, theatre.as_deref()),
+        TerrainCommand::Height { theatre, x, z } => {
+            let t = Terrain::load(&cache.root, &theatre)?;
+            match (t.height(x, z), t.surface(x, z)) {
+                (Some(h), Some(s)) => {
+                    let step = t.grid_at(x, z).map(|g| g.spec.step).unwrap_or_default();
+                    println!("height {h:.1} m, surface {s:?} (from the {step} m grid)");
+                }
+                _ => println!("no terrain data at x={x} z={z} for {theatre}"),
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The DCS folder in Saved Games.
+fn saved_games(given: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(p) = given {
+        return Ok(p);
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .context("cannot find the home folder: use --saved-games")?;
+    let base = PathBuf::from(home).join("Saved Games");
+    for name in ["DCS", "DCS.openbeta"] {
+        if base.join(name).is_dir() {
+            return Ok(base.join(name));
+        }
+    }
+    bail!("no DCS folder in {}: use --saved-games", base.display())
+}
+
+fn export_dir(saved: &Path) -> PathBuf {
+    saved.join("dcsm-terrain")
+}
+
+fn missions(
+    cache: &Cache,
+    saved: &Path,
+    theatre: &str,
+    step: f64,
+    force_overview: bool,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    if step.is_nan() || step < 5.0 {
+        bail!("--step must be at least 5 m");
+    }
+    let out_dir = out.unwrap_or_else(|| saved.join("Missions").join("dcsm-terrain").join(theatre));
+    std::fs::create_dir_all(&out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+    // The missions write here; they cannot create folders themselves.
+    let exports = export_dir(saved);
+    std::fs::create_dir_all(&exports).with_context(|| format!("creating {}", exports.display()))?;
+
+    let terrain = Terrain::load(&cache.root, theatre)?;
+    let write = |mission: &ExportMission| -> Result<()> {
+        let path = out_dir.join(format!("dcsm-terrain {}.miz", mission.stem));
+        mission
+            .mission()?
+            .save(&path)
+            .with_context(|| format!("writing {}", path.display()))
+    };
+    match terrain.overview() {
+        Some(ov) if !force_overview => {
+            let tiles = export::plan_tiles(ov, step);
+            if tiles.is_empty() {
+                bail!("the overview of {theatre} has no land");
+            }
+            for g in &tiles {
+                write(&ExportMission::single(ExportSpec::tile(
+                    theatre, *g, &exports,
+                )))?;
+            }
+            let all = ExportMission::all_tiles(theatre, &tiles, &exports);
+            write(&all)?;
+            let seconds = all.estimated_seconds().unwrap_or(0.0);
+            println!(
+                "wrote {} tile missions for {theatre} at {step} m ({} km tiles), and one mission \
+                 with all of them (\"dcsm-terrain {}.miz\"), to {}\n\
+                 A tile takes about {} s, all together about {} min. Run the ones you need, \
+                 then `dcsm terrain import`.",
+                tiles.len(),
+                export::tile_size(step) / 1000.0,
+                all.stem,
+                out_dir.display(),
+                (seconds / tiles.len() as f64).round(),
+                (seconds / 60.0).ceil()
+            );
+        }
+        _ => {
+            write(&ExportMission::single(ExportSpec::overview(
+                theatre, &exports,
+            )))?;
+            println!(
+                "wrote the overview mission for {theatre} to {}\n\
+                 Run it in DCS, then `dcsm terrain import`, then run this command again for the \
+                 detailed tiles.",
+                out_dir.display()
+            );
+        }
+    }
+    println!(
+        "The missions need file access for mission scripts: in <DCS install>\\Scripts\\\
+         MissionScripting.lua the line sanitizeModule('io') must be commented out."
+    );
+    Ok(())
+}
+
+fn import(cache: &Cache, saved: &Path) -> Result<()> {
+    let dir = export_dir(saved);
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
+    };
+    files.sort();
+    if files.is_empty() {
+        println!("no exports in {}", dir.display());
+        return Ok(());
+    }
+    let (mut imported, mut skipped) = (0, 0);
+    for path in files {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        match dcs_terrain::file::parse(&text) {
+            Ok(export) => {
+                cache
+                    .store(&export)
+                    .with_context(|| format!("storing {name}"))?;
+                // The cache now holds the data; an export is quick to repeat.
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("deleting {}", path.display()))?;
+                let what = match &export.grid {
+                    Some(g) => {
+                        format!("{} x {} samples at {} m", g.spec.nx, g.spec.nz, g.spec.step)
+                    }
+                    None => "no grid".into(),
+                };
+                let airbases = if export.airbases.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} airfields", export.airbases.len())
+                };
+                println!("imported {name}: {} ({what}{airbases})", export.theatre);
+                imported += 1;
+            }
+            Err(e) => {
+                println!("skipped  {name}: {e}");
+                skipped += 1;
+            }
+        }
+    }
+    println!(
+        "{imported} imported, {skipped} skipped; cache: {}",
+        cache.root.display()
+    );
+    Ok(())
+}
+
+fn info(cache: &Cache, only: Option<&str>) -> Result<()> {
+    let theatres = match only {
+        Some(t) => vec![t.to_owned()],
+        None => cache.theatres()?,
+    };
+    if theatres.is_empty() {
+        println!("no terrain data in {}", cache.root.display());
+    }
+    for theatre in theatres {
+        let t = Terrain::load(&cache.root, &theatre)?;
+        println!(
+            "{theatre}: {} grids, {} airfields",
+            t.grids().len(),
+            t.airbases.len()
+        );
+        for g in t.grids() {
+            let s = &g.spec;
+            println!(
+                "  {:>6} m  x {:>8.0}..{:<8.0} z {:>8.0}..{:<8.0} ({} x {} samples)",
+                s.step,
+                s.x0,
+                s.x1(),
+                s.z0,
+                s.z1(),
+                s.nx,
+                s.nz
+            );
+        }
+    }
+    Ok(())
+}

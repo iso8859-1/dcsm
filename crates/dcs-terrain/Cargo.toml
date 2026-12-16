@@ -1,9 +1,12 @@
 [package]
 name = "dcs-terrain"
-description = "DCS map projections and terrain data (heightmap, surface type)"
+description = "DCS terrain data: export missions, local cache and queries (height, surface)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+dcs-lua.workspace = true
+dcs-miz.workspace = true
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }

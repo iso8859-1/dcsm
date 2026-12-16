@@ -9,6 +9,7 @@ use dcs_miz::Miz;
 use dcs_repo::{LocalState, RepoFiles};
 
 mod git;
+mod terrain;
 
 #[derive(Parser)]
 #[command(name = "dcsm", version, about = "Git-friendly DCS mission tooling")]
@@ -57,6 +58,9 @@ enum Command {
 
     /// Build a .miz from a mission repository folder.
     Build { repo: PathBuf, miz: PathBuf },
+
+    /// Terrain data of the DCS maps: export missions, import, queries.
+    Terrain(terrain::TerrainArgs),
 }
 
 fn main() -> Result<()> {
@@ -66,6 +70,7 @@ fn main() -> Result<()> {
         Command::Catalog { paths } => catalog(&collect_miz(&paths)?),
         Command::Import { miz, repo, force } => import(&miz, &repo, force),
         Command::Build { repo, miz } => build(&repo, &miz),
+        Command::Terrain(args) => terrain::run(args),
     }
 }
 

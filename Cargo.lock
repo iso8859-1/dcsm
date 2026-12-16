@@ -177,6 +177,11 @@ dependencies = [
 [[package]]
 name = "dcs-terrain"
 version = "0.1.0"
+dependencies = [
+ "dcs-lua",
+ "dcs-miz",
+ "flate2",
+]
 
 [[package]]
 name = "dcsm-cli"
@@ -187,6 +192,7 @@ dependencies = [
  "dcs-lua",
  "dcs-miz",
  "dcs-repo",
+ "dcs-terrain",
 ]
 
 [[package]]

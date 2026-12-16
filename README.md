@@ -12,10 +12,10 @@ stay compatible with the DCS mission editor (import after editing there).
 | `crates/dcs-miz` | `.miz` zip container read/write, deterministic output | working |
 | `crates/dcs-model` | Typed mission model with pass-through of unknown fields | groups, units, routes |
 | `crates/dcs-repo` | Git-friendly folder format (one file per group) | working |
-| `crates/dcs-terrain` | Map projections, heightmap and surface data | planned |
+| `crates/dcs-terrain` | Terrain data sampled by DCS: export missions, cache, height/surface queries | working |
 | `crates/dcsm-cli` | `dcsm` command line tool | working |
 | `apps/editor` | Tauri app (Rust backend, TypeScript + MapLibre + Monaco UI) | planned |
-| `dcs-scripts` | Lua scripts that run inside DCS to export terrain and unit data | planned |
+| `dcs-scripts` | Further Lua scripts that run inside DCS (unit data export) | planned |
 | `corpus` | Local test missions (git-ignored) | |
 
 ## dcsm
@@ -28,6 +28,10 @@ dcsm build    <repo> <file.miz>        mission repository -> .miz
 dcsm inspect  <file.miz>               entries and top-level mission structure
 dcsm check    <files or dirs...>       round-trip check of all Lua data
 dcsm catalog  <files or dirs...>       every key path in the data, with types and counts (TSV)
+dcsm terrain missions <map> [--step m] export missions for a map (overview first, then tiles)
+dcsm terrain import                    finished exports -> local terrain cache
+dcsm terrain info [<map>]              cached grids and airfields
+dcsm terrain height <map> <x> <z>      height and surface at a point
 ```
 
 ## Mission repository layout
@@ -83,6 +87,35 @@ repository dcsm prevents that:
 
 So `import` commits; use `git commit --amend` to reword, or `git reset HEAD~` to
 undo it. After a merge, build the `.miz` again to see the merged mission in DCS.
+
+## Terrain data
+
+DCS terrain files are proprietary (partly encrypted) and the licence forbids
+reverse engineering them, so dcsm lets DCS itself sample its terrain:
+
+1. `dcsm terrain missions Caucasus` writes an *overview* mission to
+   `Saved Games\DCS\Missions\dcsm-terrain\Caucasus`. Run it in DCS: it finds
+   the map's land area, samples heights and surface types (land, water, road,
+   runway) every 1 km and exports the airfields with runways and parking.
+   Progress is shown on screen; it writes to `Saved Games\DCS\dcsm-terrain`.
+2. `dcsm terrain import` stores finished exports in the local cache
+   (`%LOCALAPPDATA%\dcsm\terrain`, compressed grids per map; Caucasus at
+   100 m is 44 MB) and deletes the export files.
+3. `dcsm terrain missions Caucasus --step 100` then writes one mission per
+   tile with land at 100 m (400 km tiles, about half a minute each; 50 m gives
+   200 km tiles, 25 m 100 km tiles), plus one mission that runs all tiles one
+   after another (Caucasus at 100 m: 12 tiles, about 7 minutes). Run what you
+   need, and import again: each tile is written when it is finished.
+
+Queries use the finest grid at a point. The missions need file access for
+mission scripts: in `<DCS install>\Scripts\MissionScripting.lua` comment out
+`sanitizeModule('io')` (keep `os` and `lfs` sanitized; DCS updates restore the
+file). Without it, the mission says so on screen and stops.
+
+Measured on Caucasus: DCS heights differ from real-world elevation data
+(Copernicus GLO-30) by a median of 3 m on flat ground but 20–30 m in mountains
+(10% of points over 60–95 m), and the map edges are synthetic terrain. Real
+DEMs can serve as a background, but placement needs DCS's own heights.
 
 ## Tests
 

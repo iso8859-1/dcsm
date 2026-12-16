@@ -16,3 +16,4 @@ clap = { version = "4.6.10", features = ["derive"] }
 dcs-lua.workspace = true
 dcs-miz.workspace = true
 dcs-repo.workspace = true
+dcs-terrain.workspace = true

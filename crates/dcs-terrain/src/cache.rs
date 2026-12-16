@@ -1,0 +1,258 @@
+//! The local terrain cache (per user; sampled from the user's own DCS).
+//!
+//! ```text
+//! <root>/<theatre>/grids/overview.grid       (the latest overview)
+//! <root>/<theatre>/grids/<step>m_x<x0>_z<z0>_<nx>x<nz>.grid
+//! <root>/<theatre>/airbases.lua
+//! ```
+//!
+//! A `.grid` file: the magic `DCSMGRID`, format version (u32), `x0`, `z0`,
+//! `step` (f64), `nx`, `nz` (u32), then zlib-compressed heights (u16 per
+//! sample: quarter metres above -1000 m) followed by surface codes (u8).
+//! All numbers little-endian. Re-importing the same area replaces its file.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use dcs_lua::{Table, Value};
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+
+use crate::file::Export;
+use crate::{Grid, GridSpec, Result, invalid};
+
+const MAGIC: &[u8; 8] = b"DCSMGRID";
+const VERSION: u32 = 1;
+const HEADER: usize = 8 + 4 + 3 * 8 + 2 * 4;
+const AIRBASES: &str = "airbases.lua";
+
+/// The default cache folder: `%LOCALAPPDATA%\dcsm\terrain` on Windows,
+/// `$XDG_CACHE_HOME/dcsm/terrain` or `~/.cache/dcsm/terrain` elsewhere.
+pub fn default_root() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    Some(base.join("dcsm").join("terrain"))
+}
+
+/// A theatre id as a folder name.
+fn theatre_dir(root: &Path, theatre: &str) -> Result<PathBuf> {
+    let ok = !theatre.is_empty()
+        && theatre
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        && !theatre.starts_with('.');
+    if !ok {
+        return Err(invalid(format!("unusable theatre name {theatre:?}")));
+    }
+    Ok(root.join(theatre))
+}
+
+fn grid_file_name(spec: &GridSpec) -> String {
+    format!(
+        "{}m_x{}_z{}_{}x{}.grid",
+        spec.step, spec.x0, spec.z0, spec.nx, spec.nz
+    )
+}
+
+/// Encodes a grid as a `.grid` file.
+pub fn encode_grid(grid: &Grid) -> Result<Vec<u8>> {
+    let s = &grid.spec;
+    let mut out = Vec::with_capacity(HEADER + grid.heights.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    for v in [s.x0, s.z0, s.step] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [s.nx, s.nz] {
+        let v = u32::try_from(v).map_err(|_| invalid("grid too large"))?;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut z = ZlibEncoder::new(out, Compression::default());
+    let mut raw = Vec::with_capacity(grid.heights.len() * 3);
+    for &h in &grid.heights {
+        let q = ((f64::from(h) + 1000.0) * 4.0).round().clamp(0.0, 65535.0) as u16;
+        raw.extend_from_slice(&q.to_le_bytes());
+    }
+    raw.extend_from_slice(&grid.surface);
+    z.write_all(&raw)?;
+    Ok(z.finish()?)
+}
+
+/// Decodes a `.grid` file.
+pub fn decode_grid(bytes: &[u8]) -> Result<Grid> {
+    if bytes.len() < HEADER || &bytes[..8] != MAGIC {
+        return Err(invalid("not a dcsm grid file"));
+    }
+    let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+    let f64_at = |o: usize| f64::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
+    if u32_at(8) != VERSION {
+        return Err(invalid(format!(
+            "unsupported grid file version {}",
+            u32_at(8)
+        )));
+    }
+    let spec = GridSpec {
+        x0: f64_at(12),
+        z0: f64_at(20),
+        step: f64_at(28),
+        nx: u32_at(36) as usize,
+        nz: u32_at(40) as usize,
+    };
+    let n = spec.points();
+    let mut raw = Vec::with_capacity(n * 3);
+    ZlibDecoder::new(&bytes[HEADER..]).read_to_end(&mut raw)?;
+    if raw.len() != n * 3 {
+        return Err(invalid("grid file is truncated"));
+    }
+    let heights = raw[..n * 2]
+        .chunks_exact(2)
+        .map(|c| f32::from(u16::from_le_bytes([c[0], c[1]])) / 4.0 - 1000.0)
+        .collect();
+    Ok(Grid {
+        spec,
+        heights,
+        surface: raw[n * 2..].to_vec(),
+    })
+}
+
+/// The cache folder.
+#[derive(Clone, Debug)]
+pub struct Cache {
+    pub root: PathBuf,
+}
+
+impl Cache {
+    pub fn new(root: impl Into<PathBuf>) -> Cache {
+        Cache { root: root.into() }
+    }
+
+    /// Stores an export: its grid, and its airfields (replacing earlier ones).
+    pub fn store(&self, export: &Export) -> Result<()> {
+        let dir = theatre_dir(&self.root, &export.theatre)?;
+        if let Some(grid) = &export.grid {
+            let grids = dir.join("grids");
+            std::fs::create_dir_all(&grids)?;
+            let name = if export.overview {
+                "overview.grid".to_owned()
+            } else {
+                grid_file_name(&grid.spec)
+            };
+            std::fs::write(grids.join(name), encode_grid(grid)?)?;
+        }
+        if !export.airbases.is_empty() {
+            std::fs::create_dir_all(&dir)?;
+            let list = Value::Table(Table::from_sequence(export.airbases.clone()));
+            let text = dcs_lua::write_chunk_repo([("airbases", &list)]);
+            std::fs::write(dir.join(AIRBASES), text)?;
+        }
+        Ok(())
+    }
+
+    /// Theatres with cached data.
+    pub fn theatres(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        match std::fs::read_dir(&self.root) {
+            Ok(entries) => {
+                for e in entries {
+                    let e = e?;
+                    if e.file_type()?.is_dir() {
+                        out.push(e.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// All grids of a theatre.
+    pub fn grids(&self, theatre: &str) -> Result<Vec<Grid>> {
+        let dir = theatre_dir(&self.root, theatre)?.join("grids");
+        let mut paths = Vec::new();
+        match std::fs::read_dir(&dir) {
+            Ok(entries) => {
+                for e in entries {
+                    let path = e?.path();
+                    if path.extension().is_some_and(|x| x == "grid") {
+                        paths.push(path);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        paths.sort();
+        paths
+            .iter()
+            .map(|p| {
+                decode_grid(&std::fs::read(p)?)
+                    .map_err(|e| invalid(format!("{}: {e}", p.display())))
+            })
+            .collect()
+    }
+
+    /// The airfields of a theatre (empty if none were exported yet).
+    pub fn airbases(&self, theatre: &str) -> Result<Vec<Value>> {
+        let path = theatre_dir(&self.root, theatre)?.join(AIRBASES);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let chunk =
+            dcs_lua::parse_chunk(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+        Ok(chunk
+            .into_iter()
+            .find(|(n, _)| n == "airbases")
+            .and_then(|(_, v)| match v {
+                Value::Table(t) => Some(t.sequence().cloned().collect()),
+                _ => None,
+            })
+            .unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_file_round_trip() {
+        let grid = Grid {
+            spec: GridSpec {
+                x0: -450000.0,
+                z0: 200000.0,
+                step: 1000.0,
+                nx: 2,
+                nz: 3,
+            },
+            heights: vec![0.0, -12.25, 5641.5, 1.0, 100.75, -999.0],
+            surface: vec![3, 1, 1, 4, 5, 2],
+        };
+        let decoded = decode_grid(&encode_grid(&grid).unwrap()).unwrap();
+        assert_eq!(decoded, grid);
+    }
+
+    #[test]
+    fn store_and_load() {
+        let root = std::env::temp_dir().join(format!("dcsm-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = Cache::new(&root);
+        let export = crate::file::parse(&crate::file::tests_sample()).unwrap();
+        cache.store(&export).unwrap();
+        assert_eq!(cache.theatres().unwrap(), vec!["Caucasus".to_owned()]);
+        let grids = cache.grids("Caucasus").unwrap();
+        assert_eq!(grids.len(), 1);
+        assert_eq!(grids[0].spec, export.grid.as_ref().unwrap().spec);
+        let airbases = cache.airbases("Caucasus").unwrap();
+        assert_eq!(airbases.len(), 1);
+        assert!(airbases[0].semantic_eq(&export.airbases[0]));
+        assert!(cache.grids("../x").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
