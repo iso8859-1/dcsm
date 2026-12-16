@@ -81,8 +81,8 @@ pub fn encode_grid(grid: &Grid) -> Result<Vec<u8>> {
     Ok(z.finish()?)
 }
 
-/// Decodes a `.grid` file.
-pub fn decode_grid(bytes: &[u8]) -> Result<Grid> {
+/// The grid described by the header of a `.grid` file.
+fn decode_spec(bytes: &[u8]) -> Result<GridSpec> {
     if bytes.len() < HEADER || &bytes[..8] != MAGIC {
         return Err(invalid("not a dcsm grid file"));
     }
@@ -94,13 +94,23 @@ pub fn decode_grid(bytes: &[u8]) -> Result<Grid> {
             u32_at(8)
         )));
     }
-    let spec = GridSpec {
+    Ok(GridSpec {
         x0: f64_at(12),
         z0: f64_at(20),
         step: f64_at(28),
         nx: u32_at(36) as usize,
         nz: u32_at(40) as usize,
-    };
+    })
+}
+
+/// Reads a `.grid` file.
+pub fn load_grid(path: &Path) -> Result<Grid> {
+    decode_grid(&std::fs::read(path)?).map_err(|e| invalid(format!("{}: {e}", path.display())))
+}
+
+/// Decodes a `.grid` file.
+pub fn decode_grid(bytes: &[u8]) -> Result<Grid> {
+    let spec = decode_spec(bytes)?;
     let n = spec.points();
     let mut raw = Vec::with_capacity(n * 3);
     ZlibDecoder::new(&bytes[HEADER..]).read_to_end(&mut raw)?;
@@ -170,8 +180,8 @@ impl Cache {
         Ok(out)
     }
 
-    /// All grids of a theatre.
-    pub fn grids(&self, theatre: &str) -> Result<Vec<Grid>> {
+    /// The grid files of a theatre, with their grids (read from the headers only).
+    pub fn grid_files(&self, theatre: &str) -> Result<Vec<(GridSpec, PathBuf)>> {
         let dir = theatre_dir(&self.root, theatre)?.join("grids");
         let mut paths = Vec::new();
         match std::fs::read_dir(&dir) {
@@ -188,11 +198,24 @@ impl Cache {
         }
         paths.sort();
         paths
-            .iter()
+            .into_iter()
             .map(|p| {
-                decode_grid(&std::fs::read(p)?)
-                    .map_err(|e| invalid(format!("{}: {e}", p.display())))
+                let mut header = [0u8; HEADER];
+                std::fs::File::open(&p)?
+                    .read_exact(&mut header)
+                    .map_err(|e| invalid(format!("{}: {e}", p.display())))?;
+                let spec =
+                    decode_spec(&header).map_err(|e| invalid(format!("{}: {e}", p.display())))?;
+                Ok((spec, p))
             })
+            .collect()
+    }
+
+    /// All grids of a theatre, loaded.
+    pub fn grids(&self, theatre: &str) -> Result<Vec<Grid>> {
+        self.grid_files(theatre)?
+            .iter()
+            .map(|(_, p)| load_grid(p))
             .collect()
     }
 

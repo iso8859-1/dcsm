@@ -1,0 +1,174 @@
+//! Renders terrain map images: hillshade over a height tint, and water.
+//!
+//! Map axes as the UI uses them: east is DCS `z` (mission `y`), north is DCS `x`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use dcs_terrain::{Grid, Surface, Terrain};
+
+/// Largest image side in pixels.
+pub const MAX_SIZE: usize = 1024;
+
+/// Hillshade light: from the north-west, 45° above the horizon (east, north, up).
+const LIGHT: [f64; 3] = [-0.5, 0.5, std::f64::consts::FRAC_1_SQRT_2];
+
+/// Renders the area `west..east`, `south..north` (metres) as RGBA, `w` x `h`
+/// pixels, the first row in the north. Pixels without data are transparent.
+pub fn render(
+    terrain: &Terrain,
+    [west, south, east, north]: [f64; 4],
+    w: usize,
+    h: usize,
+) -> dcs_terrain::Result<Vec<u8>> {
+    let px = (east - west) / w as f64;
+    let py = (north - south) / h as f64;
+    // Use grids no finer than about half a pixel: zoomed out, the overview
+    // suffices and the detailed tiles stay unloaded.
+    let min_step = px.min(py) * 0.5;
+
+    let mut grids: HashMap<usize, Arc<Grid>> = HashMap::new();
+    let (sw, sh) = (w + 2, h + 2);
+    let mut heights = vec![f64::NAN; sw * sh];
+    let mut surfaces = vec![None; sw * sh];
+    for r in 0..sh {
+        let x = north - (r as f64 - 0.5) * py;
+        for c in 0..sw {
+            let z = west + (c as f64 - 0.5) * px;
+            let Some(index) = terrain.index_at(x, z, min_step) else {
+                continue;
+            };
+            let grid = match grids.get(&index) {
+                Some(g) => g.clone(),
+                None => {
+                    let g = terrain.grid(index)?;
+                    grids.insert(index, g.clone());
+                    g
+                }
+            };
+            if let (Some(height), Some(water)) = (grid.height(x, z), grid.water(x, z)) {
+                heights[r * sw + c] = height;
+                surfaces[r * sw + c] = match grid.surface(x, z) {
+                    _ if water < 0.5 => Some(Surface::Land),
+                    Some(Surface::ShallowWater) => Some(Surface::ShallowWater),
+                    _ => Some(Surface::Water),
+                };
+            }
+        }
+    }
+
+    // Exaggerate relief when zoomed out, where slopes average out.
+    let relief = (px / 50.0).clamp(1.0, 4.0);
+    let mut rgba = vec![0u8; w * h * 4];
+    for r in 0..h {
+        for c in 0..w {
+            let i = (r + 1) * sw + c + 1;
+            let height = heights[i];
+            let Some(surface) = surfaces[i] else {
+                continue;
+            };
+            let at = |j: usize| {
+                if heights[j].is_nan() {
+                    height
+                } else {
+                    heights[j]
+                }
+            };
+            let dzdx = (at(i + 1) - at(i - 1)) / (2.0 * px) * relief;
+            let dzdy = (at(i - sw) - at(i + sw)) / (2.0 * py) * relief;
+            let len = (dzdx * dzdx + dzdy * dzdy + 1.0).sqrt();
+            let shade = ((-dzdx * LIGHT[0] - dzdy * LIGHT[1] + LIGHT[2]) / len).max(0.0);
+
+            let (color, lit) = match surface {
+                Surface::Water => ([150.0, 190.0, 225.0], false),
+                Surface::ShallowWater => ([175.0, 210.0, 232.0], false),
+                // Roads and runways are narrower than the samples (100 m):
+                // single samples would show as blocks. The UI draws runways
+                // from the airfield data.
+                _ => (tint(height), true),
+            };
+            let k = if lit { 0.45 + 0.75 * shade } else { 1.0 };
+            let o = (r * w + c) * 4;
+            for ch in 0..3 {
+                rgba[o + ch] = (color[ch] * k).clamp(0.0, 255.0) as u8;
+            }
+            rgba[o + 3] = 255;
+        }
+    }
+    Ok(rgba)
+}
+
+/// Land colour by height.
+fn tint(h: f64) -> [f64; 3] {
+    const STOPS: [(f64, [f64; 3]); 6] = [
+        (0.0, [150.0, 180.0, 130.0]),
+        (300.0, [185.0, 195.0, 145.0]),
+        (1000.0, [205.0, 190.0, 150.0]),
+        (2000.0, [180.0, 160.0, 135.0]),
+        (3000.0, [200.0, 195.0, 190.0]),
+        (4500.0, [245.0, 245.0, 245.0]),
+    ];
+    if h <= STOPS[0].0 {
+        return STOPS[0].1;
+    }
+    for pair in STOPS.windows(2) {
+        let ((h0, c0), (h1, c1)) = (pair[0], pair[1]);
+        if h <= h1 {
+            let t = (h - h0) / (h1 - h0);
+            return [0, 1, 2].map(|k| c0[k] + (c1[k] - c0[k]) * t);
+        }
+    }
+    STOPS[STOPS.len() - 1].1
+}
+
+/// Encodes RGBA pixels as PNG.
+pub fn png(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header().expect("PNG header");
+        writer.write_image_data(rgba).expect("PNG data");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcs_terrain::GridSpec;
+
+    #[test]
+    fn renders_a_slope_and_leaves_gaps_transparent() {
+        // 10 x 10 km rising to the east, water in the north-west corner.
+        let n = 11;
+        let mut grid = Grid {
+            spec: GridSpec {
+                x0: 0.0,
+                z0: 0.0,
+                step: 1000.0,
+                nx: n,
+                nz: n,
+            },
+            heights: (0..n * n).map(|k| (k % n) as f32 * 100.0).collect(),
+            surface: vec![1; n * n],
+        };
+        for (i, j) in [(n - 2, 0), (n - 2, 1), (n - 1, 0), (n - 1, 1)] {
+            grid.surface[i * n + j] = 3;
+        }
+        let t = Terrain::new("Test", vec![grid], vec![]);
+        // 20 km wide, so the eastern half has no data.
+        let img = render(&t, [0.0, 0.0, 20_000.0, 10_000.0], 20, 10).unwrap();
+        let px = |r: usize, c: usize| &img[(r * 20 + c) * 4..(r * 20 + c) * 4 + 4];
+        assert_eq!(px(5, 5)[3], 255);
+        assert_eq!(px(5, 15)[3], 0, "no data east of the grid");
+        assert_eq!(px(0, 0)[..3], [150, 190, 225], "water, unshaded");
+        // A slope rising to the east faces west, towards the light: brighter
+        // than flat ground.
+        let flat = tint(450.0).map(|v| (v * (0.45 + 0.75 * LIGHT[2])) as u8);
+        assert!(px(5, 5)[0] > flat[0], "{:?} vs flat {flat:?}", px(5, 5));
+        assert!(!png(&img, 20, 10).is_empty());
+    }
+}

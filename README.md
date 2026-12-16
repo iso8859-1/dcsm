@@ -14,7 +14,7 @@ stay compatible with the DCS mission editor (import after editing there).
 | `crates/dcs-repo` | Git-friendly folder format (one file per group) | working |
 | `crates/dcs-terrain` | Terrain data sampled by DCS: export missions, cache, height/surface queries | working |
 | `crates/dcsm-cli` | `dcsm` command line tool | working |
-| `apps/editor` | Tauri app (Rust backend, TypeScript + MapLibre + Monaco UI) | planned |
+| `apps/editor` | Tauri app (Rust backend, TypeScript + deck.gl UI): map viewer for missions and terrain | started |
 | `dcs-scripts` | Further Lua scripts that run inside DCS (unit data export) | planned |
 | `corpus` | Local test missions (git-ignored) | |
 

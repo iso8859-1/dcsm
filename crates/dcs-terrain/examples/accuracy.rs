@@ -10,7 +10,8 @@ fn main() {
     let header: Vec<&str> = lines.next().unwrap().split(',').collect();
     let col = |n: &str| header.iter().position(|h| *h == n).unwrap();
     let (cx, cz, ch) = (col("x"), col("z"), col("height"));
-    for grid in terrain.grids() {
+    for i in 0..terrain.specs().len() {
+        let grid = terrain.grid(i).unwrap();
         let mut d: Vec<f64> = lines
             .clone()
             .filter_map(|l| {

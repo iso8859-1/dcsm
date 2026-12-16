@@ -7,7 +7,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let terrain = Terrain::load(args[1].as_ref(), &args[2]).unwrap();
     let block: usize = args.get(3).map(|b| b.parse().unwrap()).unwrap_or(50);
-    let ov = terrain.overview().expect("no overview");
+    let ov = terrain.overview().unwrap().expect("no overview");
     let s = ov.spec;
     let filler = ov.filler_height();
     let (mut ground, mut water, mut fill) = (0, 0, 0);

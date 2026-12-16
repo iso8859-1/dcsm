@@ -41,6 +41,13 @@ impl RepoFiles {
     }
 
     /// True if `root` looks like a mission repository (has a manifest).
+    /// The map (`files/theatre`), e.g. `Caucasus`.
+    pub fn theatre(&self) -> Option<&str> {
+        self.get("files/theatre")
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(str::trim)
+    }
+
     pub fn is_repo(root: &Path) -> bool {
         root.join(MANIFEST).is_file()
     }

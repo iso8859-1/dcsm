@@ -1,0 +1,26 @@
+[package]
+name = "dcsm-editor"
+description = "dcsm editor: map view of git-friendly DCS missions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dcsm_editor"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+dcs-lua.workspace = true
+dcs-miz.workspace = true
+dcs-model.workspace = true
+dcs-repo.workspace = true
+dcs-terrain.workspace = true
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

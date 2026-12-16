@@ -1,0 +1,360 @@
+//! dcsm editor backend: opens missions, serves terrain images and queries.
+//!
+//! The UI gets the mission as plain data (`open_mission`) and terrain images
+//! from the `terrain` URI scheme:
+//! `terrain://localhost/<theatre>/<west>/<south>/<east>/<north>/<width>/<height>`
+//! (`http://terrain.localhost/...` on Windows), in map metres: east is DCS
+//! `z` (mission `y`), north is DCS `x`.
+
+pub mod render;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use dcs_lua::{Table, Value};
+use dcs_repo::RepoFiles;
+use dcs_terrain::Terrain;
+use serde::Serialize;
+use tauri::http::{Response, StatusCode};
+
+/// Shared state: the terrain cache, maps opened so far.
+pub struct AppState {
+    cache_root: Option<PathBuf>,
+    terrains: Mutex<HashMap<String, Arc<Terrain>>>,
+}
+
+impl AppState {
+    pub fn new(cache_root: Option<PathBuf>) -> AppState {
+        AppState {
+            cache_root,
+            terrains: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The cached terrain of a map (empty if nothing is cached).
+    pub fn terrain(&self, theatre: &str) -> Result<Arc<Terrain>, String> {
+        let mut terrains = self.terrains.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = terrains.get(theatre) {
+            return Ok(t.clone());
+        }
+        let terrain = match &self.cache_root {
+            Some(root) => Terrain::load(root, theatre).map_err(|e| e.to_string())?,
+            None => Terrain::new(theatre, Vec::new(), Vec::new()),
+        };
+        let terrain = Arc::new(terrain);
+        terrains.insert(theatre.to_owned(), terrain.clone());
+        Ok(terrain)
+    }
+}
+
+#[derive(Serialize, Debug)]
+pub struct MissionView {
+    pub path: String,
+    pub theatre: String,
+    pub groups: Vec<GroupView>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct GroupView {
+    pub name: String,
+    pub side: String,
+    pub country: String,
+    pub category: String,
+    /// Repository file of the group.
+    pub file: String,
+    pub units: Vec<UnitView>,
+    /// Waypoints as `[east, north]`.
+    pub route: Vec<[f64; 2]>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct UnitView {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub east: f64,
+    pub north: f64,
+    /// Degrees, clockwise from north.
+    pub heading: f64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct TerrainView {
+    pub theatre: String,
+    pub grids: Vec<GridView>,
+    pub airbases: Vec<AirbaseView>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct GridView {
+    pub step: f64,
+    pub west: f64,
+    pub south: f64,
+    pub east: f64,
+    pub north: f64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct AirbaseView {
+    pub name: String,
+    /// 0 airfield, 1 helipad, 2 ship (DCS `Airbase.Category`).
+    pub category: i64,
+    pub east: f64,
+    pub north: f64,
+    pub height: f64,
+    pub runways: Vec<RunwayView>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct RunwayView {
+    pub name: String,
+    pub east: f64,
+    pub north: f64,
+    /// Degrees, clockwise from north.
+    pub heading: f64,
+    pub length: f64,
+    pub width: f64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct HeightView {
+    pub height: f64,
+    pub surface: String,
+    /// Spacing of the grid the value comes from.
+    pub step: f64,
+}
+
+/// Opens a mission repository folder or a `.miz` file.
+pub fn load_mission(path: &Path) -> Result<MissionView, String> {
+    let repo = if path.is_dir() {
+        RepoFiles::load(path).map_err(|e| e.to_string())?
+    } else {
+        let miz = dcs_miz::Miz::open(path).map_err(|e| e.to_string())?;
+        dcs_repo::import(&miz, None).map_err(|e| e.to_string())?.0
+    };
+    let theatre = repo.theatre().unwrap_or("Caucasus").to_owned();
+    let groups = dcs_repo::groups(&repo)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|g| GroupView {
+            name: g.group.name.clone(),
+            side: g.side,
+            country: g.country,
+            category: g.category.key().to_owned(),
+            file: g.path,
+            units: g
+                .group
+                .units
+                .iter()
+                .map(|u| UnitView {
+                    name: u.name.clone(),
+                    type_name: u.type_name.clone(),
+                    east: u.y,
+                    north: u.x,
+                    heading: u.heading.unwrap_or(0.0).to_degrees(),
+                })
+                .collect(),
+            route: g
+                .group
+                .route
+                .iter()
+                .flat_map(|r| &r.points)
+                .map(|p| [p.y, p.x])
+                .collect(),
+        })
+        .collect();
+    Ok(MissionView {
+        path: path.display().to_string(),
+        theatre,
+        groups,
+    })
+}
+
+fn num(t: &Table, key: &str) -> f64 {
+    t.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn text(t: &Table, key: &str) -> String {
+    match t.get(key) {
+        Some(Value::Str(s)) => s.clone(),
+        Some(v) => v.as_f64().map(|n| n.to_string()).unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
+/// Grids and airfields of a map.
+pub fn terrain_view(terrain: &Terrain) -> TerrainView {
+    let grids = terrain
+        .specs()
+        .iter()
+        .map(|s| GridView {
+            step: s.step,
+            west: s.z0,
+            south: s.x0,
+            east: s.z1(),
+            north: s.x1(),
+        })
+        .collect();
+    let airbases = terrain
+        .airbases
+        .iter()
+        .filter_map(Value::as_table)
+        .map(|a| AirbaseView {
+            name: text(a, "name"),
+            category: a.get("category").and_then(Value::as_i64).unwrap_or(0),
+            east: num(a, "z"),
+            north: num(a, "x"),
+            height: num(a, "y"),
+            runways: a
+                .get("runways")
+                .and_then(Value::as_table)
+                .map(|r| {
+                    r.sequence()
+                        .filter_map(Value::as_table)
+                        .map(|r| RunwayView {
+                            name: text(r, "name"),
+                            east: num(r, "z"),
+                            north: num(r, "x"),
+                            // DCS gives the course counter-clockwise.
+                            heading: (-num(r, "course")).to_degrees().rem_euclid(360.0),
+                            length: num(r, "length"),
+                            width: num(r, "width"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+        .collect();
+    TerrainView {
+        theatre: terrain.theatre.clone(),
+        grids,
+        airbases,
+    }
+}
+
+/// Maps with cached terrain.
+#[tauri::command]
+fn theatres(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    match &state.cache_root {
+        Some(root) => dcs_terrain::cache::Cache::new(root)
+            .theatres()
+            .map_err(|e| e.to_string()),
+        None => Ok(Vec::new()),
+    }
+}
+
+#[tauri::command]
+fn open_mission(path: String) -> Result<MissionView, String> {
+    load_mission(Path::new(&path))
+}
+
+#[tauri::command]
+fn terrain_info(state: tauri::State<'_, AppState>, theatre: String) -> Result<TerrainView, String> {
+    Ok(terrain_view(&*state.terrain(&theatre)?))
+}
+
+#[tauri::command]
+fn terrain_height(
+    state: tauri::State<'_, AppState>,
+    theatre: String,
+    east: f64,
+    north: f64,
+) -> Result<Option<HeightView>, String> {
+    let t = state.terrain(&theatre)?;
+    let grid = t.grid_at(north, east).map_err(|e| e.to_string())?;
+    Ok(grid.and_then(|g| {
+        Some(HeightView {
+            height: g.height(north, east)?,
+            surface: format!("{:?}", g.surface(north, east)?),
+            step: g.spec.step,
+        })
+    }))
+}
+
+/// Parses `/<theatre>/<west>/<south>/<east>/<north>/<width>/<height>`.
+fn parse_tile_path(path: &str) -> Option<(String, [f64; 4], usize, usize)> {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let [theatre, w, s, e, n, width, height] = parts[..] else {
+        return None;
+    };
+    let f = |v: &str| v.parse::<f64>().ok().filter(|v| v.is_finite());
+    let bbox = [f(w)?, f(s)?, f(e)?, f(n)?];
+    let size = |v: &str| {
+        v.parse::<usize>()
+            .ok()
+            .filter(|&v| (1..=render::MAX_SIZE).contains(&v))
+    };
+    if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
+        return None;
+    }
+    Some((theatre.to_owned(), bbox, size(width)?, size(height)?))
+}
+
+fn tile_response(state: &AppState, path: &str) -> Response<Vec<u8>> {
+    let respond = |status: StatusCode, mime: &str, body: Vec<u8>| {
+        Response::builder()
+            .status(status)
+            .header("Content-Type", mime)
+            .header("Access-Control-Allow-Origin", "*")
+            .body(body)
+            .unwrap()
+    };
+    let Some((theatre, bbox, w, h)) = parse_tile_path(path) else {
+        return respond(
+            StatusCode::BAD_REQUEST,
+            "text/plain",
+            b"bad tile path".to_vec(),
+        );
+    };
+    let result = state
+        .terrain(&theatre)
+        .and_then(|t| render::render(&t, bbox, w, h).map_err(|e| e.to_string()));
+    match result {
+        Ok(rgba) => respond(StatusCode::OK, "image/png", render::png(&rgba, w, h)),
+        Err(e) => respond(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "text/plain",
+            e.into_bytes(),
+        ),
+    }
+}
+
+pub fn run() {
+    use tauri::Manager;
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::new(dcs_terrain::cache::default_root()))
+        .register_asynchronous_uri_scheme_protocol("terrain", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().to_owned();
+            std::thread::spawn(move || {
+                let state = app.state::<AppState>();
+                responder.respond(tile_response(&state, &path));
+            });
+        })
+        .invoke_handler(tauri::generate_handler![
+            theatres,
+            open_mission,
+            terrain_info,
+            terrain_height
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running the dcsm editor");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_paths() {
+        assert_eq!(
+            parse_tile_path("/Caucasus/-10/20.5/30/40/256/128"),
+            Some(("Caucasus".to_owned(), [-10.0, 20.5, 30.0, 40.0], 256, 128))
+        );
+        assert_eq!(parse_tile_path("/Caucasus/0/0/10/10/5000/10"), None);
+        assert_eq!(parse_tile_path("/Caucasus/10/0/0/10/256/256"), None);
+        assert_eq!(parse_tile_path("/Caucasus/0/0/10"), None);
+    }
+}

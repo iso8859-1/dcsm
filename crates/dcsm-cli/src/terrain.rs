@@ -96,9 +96,9 @@ pub fn run(args: TerrainArgs) -> Result<()> {
         TerrainCommand::Info { theatre } => info(&cache, theatre.as_deref()),
         TerrainCommand::Height { theatre, x, z } => {
             let t = Terrain::load(&cache.root, &theatre)?;
-            match (t.height(x, z), t.surface(x, z)) {
+            match (t.height(x, z)?, t.surface(x, z)?) {
                 (Some(h), Some(s)) => {
-                    let step = t.grid_at(x, z).map(|g| g.spec.step).unwrap_or_default();
+                    let step = t.grid_at(x, z)?.map(|g| g.spec.step).unwrap_or_default();
                     println!("height {h:.1} m, surface {s:?} (from the {step} m grid)");
                 }
                 _ => println!("no terrain data at x={x} z={z} for {theatre}"),
@@ -155,9 +155,9 @@ fn missions(
             .save(&path)
             .with_context(|| format!("writing {}", path.display()))
     };
-    match terrain.overview() {
+    match terrain.overview()? {
         Some(ov) if !force_overview => {
-            let tiles = export::plan_tiles(ov, step, tile);
+            let tiles = export::plan_tiles(&ov, step, tile);
             if tiles.is_empty() {
                 bail!("the overview of {theatre} has no land");
             }
@@ -272,11 +272,10 @@ fn info(cache: &Cache, only: Option<&str>) -> Result<()> {
         let t = Terrain::load(&cache.root, &theatre)?;
         println!(
             "{theatre}: {} grids, {} airfields",
-            t.grids().len(),
+            t.specs().len(),
             t.airbases.len()
         );
-        for g in t.grids() {
-            let s = &g.spec;
+        for s in t.specs() {
             println!(
                 "  {:>6} m  x {:>8.0}..{:<8.0} z {:>8.0}..{:<8.0} ({} x {} samples)",
                 s.step,

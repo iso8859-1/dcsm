@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/editor/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,3 +14,17 @@ dcs-miz = { path = "crates/dcs-miz" }
 dcs-model = { path = "crates/dcs-model" }
 dcs-repo = { path = "crates/dcs-repo" }
 dcs-terrain = { path = "crates/dcs-terrain" }
+
+# Debug builds (`tauri dev`) still decompress and render terrain at full speed:
+# unoptimized, the editor takes seconds per map image.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.dcs-terrain]
+opt-level = 3
+
+[profile.dev.package.dcs-lua]
+opt-level = 3
+
+[profile.dev.package.dcsm-editor]
+opt-level = 3

@@ -91,6 +91,35 @@ fn check_manifest(repo: &RepoFiles) -> Result<()> {
     }
 }
 
+/// A group as stored in the repository.
+#[derive(Debug, Clone)]
+pub struct RepoGroup {
+    /// Repository path of its file.
+    pub path: String,
+    /// Coalition: `blue`, `red` or `neutrals`.
+    pub side: String,
+    /// Country folder name.
+    pub country: String,
+    pub category: Category,
+    pub group: Group,
+}
+
+/// All groups of the repository, in path order.
+pub fn groups(repo: &RepoFiles) -> Result<Vec<RepoGroup>> {
+    Ok(read_groups(repo)?
+        .into_iter()
+        .flat_map(|(slot, groups)| {
+            groups.into_iter().map(move |(path, group)| RepoGroup {
+                path,
+                side: slot.side.clone(),
+                country: slot.country_dir.clone(),
+                category: slot.category,
+                group,
+            })
+        })
+        .collect())
+}
+
 /// Reads `groups/<side>/<country>/<category>/*.lua`.
 fn read_groups(repo: &RepoFiles) -> Result<BTreeMap<Slot, Vec<(String, Group)>>> {
     let mut out: BTreeMap<Slot, Vec<(String, Group)>> = BTreeMap::new();

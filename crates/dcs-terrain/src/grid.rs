@@ -151,11 +151,49 @@ impl Grid {
         let j = (((z - s.z0) / s.step).round() as usize).min(s.nz - 1);
         Some(Surface::from_code(self.surface[self.index(i, j)]))
     }
+
+    /// How much of `(x, z)` is water, 0 to 1: the water samples around it,
+    /// interpolated bilinearly. Above 0.5 is water; this gives smooth shores
+    /// instead of the blocks of the nearest sample.
+    pub fn water(&self, x: f64, z: f64) -> Option<f64> {
+        let s = &self.spec;
+        if !s.contains(x, z) {
+            return None;
+        }
+        let fi = ((x - s.x0) / s.step).clamp(0.0, (s.nx - 1) as f64);
+        let fj = ((z - s.z0) / s.step).clamp(0.0, (s.nz - 1) as f64);
+        let (i, j) = ((fi as usize).min(s.nx - 1), (fj as usize).min(s.nz - 1));
+        let (i1, j1) = ((i + 1).min(s.nx - 1), (j + 1).min(s.nz - 1));
+        let (ti, tj) = (fi - i as f64, fj - j as f64);
+        let w = |i, j| {
+            let code = self.surface[self.index(i, j)];
+            if Surface::from_code(code).is_ground() {
+                0.0
+            } else {
+                1.0
+            }
+        };
+        Some(
+            (w(i, j) * (1.0 - tj) + w(i, j1) * tj) * (1.0 - ti)
+                + (w(i1, j) * (1.0 - tj) + w(i1, j1) * tj) * ti,
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn water_blends_neighbours() {
+        let mut g = grid();
+        g.surface = vec![1; 9];
+        g.surface[0] = 3; // water at the first sample (1000, -500)
+        assert_eq!(g.water(1000.0, -500.0), Some(1.0));
+        assert_eq!(g.water(1050.0, -500.0), Some(0.5));
+        assert_eq!(g.water(1050.0, -450.0), Some(0.25));
+        assert_eq!(g.water(1150.0, -350.0), Some(0.0));
+    }
 
     fn grid() -> Grid {
         // 3 x 3 samples, 100 m apart; height = x/10 + z/100.
