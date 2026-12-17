@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dcs_model::Group;
+use dcs_lua::{Table, Value};
+use dcs_model::{Category, Group, Waypoint};
 use dcs_repo::{LocalState, RepoFiles, RepoGroup};
 
 /// Where the mission came from.
@@ -45,19 +46,74 @@ pub struct Document {
     saved_edit: u64,
 }
 
+/// A waypoint at an airfield, FARP or ship: moving it would break the link.
+pub fn waypoint_linked(p: &Waypoint) -> bool {
+    let linked = ["airdromeId", "helipadId", "linkUnit"]
+        .iter()
+        .any(|k| p.extra.get(*k).is_some());
+    let kind = p.kind.as_deref().unwrap_or("");
+    let at_base = kind.starts_with("TakeOff") && !kind.starts_with("TakeOffGround");
+    linked || at_base
+}
+
 /// Why a group cannot be moved, if it cannot.
 pub fn locked(group: &Group) -> Option<String> {
     let first = group.route.as_ref()?.points.first()?;
-    let linked = ["airdromeId", "helipadId", "linkUnit"]
-        .iter()
-        .any(|k| first.extra.get(*k).is_some());
-    let kind = first.kind.as_deref().unwrap_or("");
-    let at_base = kind.starts_with("TakeOff") && !kind.starts_with("TakeOffGround");
-    (linked || at_base).then(|| {
+    waypoint_linked(first).then(|| {
         "starts at an airfield, FARP or ship: moving it would detach it from its parking spot \
          (not supported yet)"
             .to_owned()
     })
+}
+
+/// Movement actions of ground units and ships, kept for new waypoints.
+const MOVE_ACTIONS: &[&str] = &[
+    "Off Road",
+    "On Road",
+    "Cone",
+    "Rank",
+    "Diamond",
+    "Vee",
+    "EchelonL",
+    "EchelonR",
+    "Custom",
+    "On Railroads",
+];
+
+/// A new waypoint at `(x, y)` (mission coordinates), with altitude and speed
+/// from `like`: what the DCS editor writes for a new turning point, with an
+/// empty task list. Names, tasks and links of `like` are not copied.
+fn new_waypoint(category: Category, like: &Waypoint, x: f64, y: f64) -> Waypoint {
+    let action = match category {
+        Category::Plane | Category::Helicopter => "Turning Point",
+        _ => like
+            .action
+            .as_deref()
+            .filter(|a| MOVE_ACTIONS.contains(a))
+            .unwrap_or("Off Road"),
+    };
+    let mut extra = Table::default();
+    extra.insert("ETA", Value::Int(0));
+    extra.insert("ETA_locked", Value::Bool(false));
+    extra.insert("speed_locked", Value::Bool(true));
+    extra.insert("formation_template", Value::Str(String::new()));
+    let mut combo = Table::default();
+    combo.insert("id", Value::Str("ComboTask".to_owned()));
+    let mut params = Table::default();
+    params.insert("tasks", Value::Table(Table::default()));
+    combo.insert("params", Value::Table(params));
+    extra.insert("task", Value::Table(combo));
+    Waypoint {
+        x,
+        y,
+        alt: like.alt,
+        alt_type: like.alt_type.clone(),
+        speed: like.speed,
+        kind: Some("Turning Point".to_owned()),
+        action: Some(action.to_owned()),
+        name: None,
+        extra,
+    }
 }
 
 fn move_group(group: &Group, de: f64, dn: f64, whole_route: bool) -> Group {
@@ -147,6 +203,108 @@ impl Document {
         let label = format!("Move {}", before.name);
         self.apply(label, vec![(file.to_owned(), before, after)]);
         Ok(file.to_owned())
+    }
+
+    /// Changes a group's route with `f`, as one edit.
+    fn edit_route(
+        &mut self,
+        file: &str,
+        label: impl FnOnce(&Group) -> String,
+        f: impl FnOnce(Category, &mut Vec<Waypoint>) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let g = self
+            .groups
+            .get(file)
+            .ok_or_else(|| format!("no group in {file}"))?;
+        let before = g.group.clone();
+        let mut after = before.clone();
+        let route = after
+            .route
+            .as_mut()
+            .ok_or_else(|| format!("{} has no route", before.name))?;
+        f(g.category, &mut route.points).map_err(|e| format!("{}: {e}", before.name))?;
+        let label = label(&before);
+        self.apply(label, vec![(file.to_owned(), before, after)]);
+        Ok(file.to_owned())
+    }
+
+    /// Moves waypoint `index` (not the first: that moves the group) to
+    /// `(east, north)`.
+    pub fn move_waypoint(
+        &mut self,
+        file: &str,
+        index: usize,
+        east: f64,
+        north: f64,
+    ) -> Result<String, String> {
+        self.edit_route(
+            file,
+            |g| format!("Move waypoint {index} of {}", g.name),
+            |_, points| {
+                if index == 0 {
+                    return Err("the first waypoint moves with the group".to_owned());
+                }
+                let p = points
+                    .get_mut(index)
+                    .ok_or(format!("no waypoint {index}"))?;
+                if waypoint_linked(p) {
+                    return Err(format!(
+                        "waypoint {index} is at an airfield, FARP or ship (not supported yet)"
+                    ));
+                }
+                p.x = north;
+                p.y = east;
+                Ok(())
+            },
+        )
+    }
+
+    /// Inserts a new waypoint at `index` (1 to the number of waypoints:
+    /// that many is at the end) at `(east, north)`.
+    pub fn insert_waypoint(
+        &mut self,
+        file: &str,
+        index: usize,
+        east: f64,
+        north: f64,
+    ) -> Result<String, String> {
+        self.edit_route(
+            file,
+            |g| format!("Add waypoint {index} to {}", g.name),
+            |category, points| {
+                if index == 0 || index > points.len() {
+                    return Err(format!("cannot insert a waypoint at {index}"));
+                }
+                // Altitude and speed from the waypoint before, unless that is
+                // a take-off: then from the one after, if any.
+                let before = &points[index - 1];
+                let like = match points.get(index) {
+                    Some(after) if waypoint_linked(before) => after,
+                    _ => before,
+                };
+                let p = new_waypoint(category, like, north, east);
+                points.insert(index, p);
+                Ok(())
+            },
+        )
+    }
+
+    /// Deletes waypoint `index` (not the first).
+    pub fn delete_waypoint(&mut self, file: &str, index: usize) -> Result<String, String> {
+        self.edit_route(
+            file,
+            |g| format!("Delete waypoint {index} of {}", g.name),
+            |_, points| {
+                if index == 0 {
+                    return Err("the first waypoint cannot be deleted".to_owned());
+                }
+                if index >= points.len() {
+                    return Err(format!("no waypoint {index}"));
+                }
+                points.remove(index);
+                Ok(())
+            },
+        )
     }
 
     fn apply(&mut self, label: String, changes: Vec<(String, Group, Group)>) {
@@ -351,6 +509,88 @@ mod tests {
         assert_eq!(doc.redo_label(), Some("Move Air"));
         doc.move_group(AIR, 0.0, 5.0, false).unwrap();
         assert_eq!(doc.redo_label(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn waypoints_move_insert_delete() {
+        let dir = repo_dir("waypoints");
+        let original = std::fs::read(dir.join(AIR)).unwrap();
+        let mut doc = Document::open(&dir).unwrap();
+        let points = |doc: &Document| doc.group(AIR).unwrap().group.route.clone().unwrap().points;
+
+        assert!(doc.move_waypoint(AIR, 0, 1.0, 1.0).is_err());
+        doc.move_waypoint(AIR, 1, 7000.0, 8000.0).unwrap();
+        assert_eq!((points(&doc)[1].x, points(&doc)[1].y), (8000.0, 7000.0));
+        assert_eq!(doc.undo_label(), Some("Move waypoint 1 of Air"));
+
+        // Insert between 0 and 1: altitude and speed of waypoint 0, no name.
+        doc.insert_waypoint(AIR, 1, 300.0, 400.0).unwrap();
+        let p = points(&doc);
+        assert_eq!(p.len(), 3);
+        assert_eq!((p[1].x, p[1].y, p[1].alt), (400.0, 300.0, Some(3000.0)));
+        assert_eq!(p[1].kind.as_deref(), Some("Turning Point"));
+        assert_eq!(p[1].action.as_deref(), Some("Turning Point"));
+        assert!(p[1].extra.get("task").is_some());
+        assert_eq!(p[2].x, 8000.0);
+        // Append at the end.
+        doc.insert_waypoint(AIR, 3, 0.0, 0.0).unwrap();
+        assert_eq!(points(&doc).len(), 4);
+        assert!(doc.insert_waypoint(AIR, 5, 0.0, 0.0).is_err());
+        assert!(doc.insert_waypoint(AIR, 0, 0.0, 0.0).is_err());
+
+        assert!(doc.delete_waypoint(AIR, 0).is_err());
+        doc.delete_waypoint(AIR, 1).unwrap();
+        assert_eq!(points(&doc).len(), 3);
+        assert_eq!(points(&doc)[1].x, 8000.0);
+
+        // All undone: the file is as before.
+        while doc.undo_label().is_some() {
+            doc.undo();
+        }
+        assert_eq!(doc.save(None).unwrap(), 0);
+        assert_eq!(std::fs::read(dir.join(AIR)).unwrap(), original);
+        // A saved new waypoint survives a reload.
+        doc.insert_waypoint(AIR, 2, 10.0, 20.0).unwrap();
+        doc.save(None).unwrap();
+        let again = Document::open(&dir).unwrap();
+        assert_eq!(points(&again).len(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn take_off_waypoints_take_altitude_from_the_next() {
+        let dir = repo_dir("takeoff");
+        let mut doc = Document::open(&dir).unwrap();
+        // Parked has a single take-off waypoint (alt 30): append copies it,
+        // there is nothing after it.
+        doc.insert_waypoint(PARKED, 1, 5000.0, 5000.0).unwrap();
+        let p = doc
+            .group(PARKED)
+            .unwrap()
+            .group
+            .route
+            .clone()
+            .unwrap()
+            .points;
+        assert_eq!(p[1].alt, Some(30.0));
+        // Inserting before that one takes its altitude, not the take-off's.
+        doc.move_waypoint(PARKED, 1, 5000.0, 5000.0).unwrap();
+        let mut g = doc.group(PARKED).unwrap().group.clone();
+        g.route.as_mut().unwrap().points[1].alt = Some(2000.0);
+        doc.groups.get_mut(PARKED).unwrap().group = g;
+        doc.insert_waypoint(PARKED, 1, 100.0, 100.0).unwrap();
+        let p = doc
+            .group(PARKED)
+            .unwrap()
+            .group
+            .route
+            .clone()
+            .unwrap()
+            .points;
+        assert_eq!(p[1].alt, Some(2000.0));
+        // The take-off waypoint itself is linked.
+        assert!(doc.move_waypoint(PARKED, 0, 1.0, 1.0).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

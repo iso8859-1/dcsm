@@ -88,10 +88,22 @@ pub struct GroupView {
     /// Repository file of the group.
     pub file: String,
     pub units: Vec<UnitView>,
-    /// Waypoints as `[east, north]`.
-    pub route: Vec<[f64; 2]>,
+    pub route: Vec<WaypointView>,
     /// Why the group cannot be moved, if it cannot.
     pub locked: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct WaypointView {
+    pub east: f64,
+    pub north: f64,
+    pub name: Option<String>,
+    /// Waypoint type, e.g. `Turning Point`, `TakeOffParking`, `Land`.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub alt: Option<f64>,
+    /// At an airfield, FARP or ship: cannot be moved yet.
+    pub linked: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -175,7 +187,14 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
             .route
             .iter()
             .flat_map(|r| &r.points)
-            .map(|p| [p.y, p.x])
+            .map(|p| WaypointView {
+                east: p.y,
+                north: p.x,
+                name: p.name.clone(),
+                kind: p.kind.clone(),
+                alt: p.alt,
+                linked: doc::waypoint_linked(p),
+            })
             .collect(),
         locked: doc::locked(&g.group),
     }
@@ -319,6 +338,46 @@ fn move_group(
 }
 
 #[tauri::command]
+fn move_waypoint(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    index: usize,
+    east: f64,
+    north: f64,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let file = doc.move_waypoint(&file, index, east, north)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+#[tauri::command]
+fn insert_waypoint(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    index: usize,
+    east: f64,
+    north: f64,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let file = doc.insert_waypoint(&file, index, east, north)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+#[tauri::command]
+fn delete_waypoint(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    index: usize,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let file = doc.delete_waypoint(&file, index)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+#[tauri::command]
 fn undo(state: tauri::State<'_, AppState>) -> Result<EditResult, String> {
     with_doc(&state, |doc| {
         let files = doc.undo();
@@ -431,6 +490,9 @@ pub fn run() {
             theatres,
             open_mission,
             move_group,
+            move_waypoint,
+            insert_waypoint,
+            delete_waypoint,
             undo,
             redo,
             save,

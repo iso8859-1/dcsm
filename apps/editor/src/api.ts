@@ -12,6 +12,16 @@ export interface Unit {
   heading: number;
 }
 
+export interface Waypoint {
+  east: number;
+  north: number;
+  name: string | null;
+  type: string | null;
+  alt: number | null;
+  /// At an airfield, FARP or ship: cannot be moved yet.
+  linked: boolean;
+}
+
 export interface Group {
   name: string;
   side: Side;
@@ -19,7 +29,7 @@ export interface Group {
   category: string;
   file: string;
   units: Unit[];
-  route: [number, number][];
+  route: Waypoint[];
   /// Why the group cannot be moved, if it cannot.
   locked: string | null;
 }
@@ -87,6 +97,12 @@ export const theatres = () => invoke<string[]>("theatres");
 export const openMission = (path: string) => invoke<Mission>("open_mission", { path });
 export const moveGroup = (file: string, east: number, north: number, wholeRoute: boolean) =>
   invoke<EditResult>("move_group", { file, east, north, wholeRoute });
+export const moveWaypoint = (file: string, index: number, east: number, north: number) =>
+  invoke<EditResult>("move_waypoint", { file, index, east, north });
+export const insertWaypoint = (file: string, index: number, east: number, north: number) =>
+  invoke<EditResult>("insert_waypoint", { file, index, east, north });
+export const deleteWaypoint = (file: string, index: number) =>
+  invoke<EditResult>("delete_waypoint", { file, index });
 export const undo = () => invoke<EditResult>("undo");
 export const redo = () => invoke<EditResult>("redo");
 export const save = (to: string | null) => invoke<EditResult>("save", { to });

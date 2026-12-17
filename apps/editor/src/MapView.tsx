@@ -5,7 +5,15 @@ import DeckGL from "@deck.gl/react";
 import { OrthographicView, type OrthographicViewState, type PickingInfo } from "@deck.gl/core";
 import { BitmapLayer, PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { TileLayer } from "@deck.gl/geo-layers";
-import { terrainImageUrl, type Airbase, type Group, type Mission, type TerrainInfo, type Unit } from "./api";
+import {
+  terrainImageUrl,
+  type Airbase,
+  type Group,
+  type Mission,
+  type TerrainInfo,
+  type Unit,
+  type Waypoint,
+} from "./api";
 
 export type ViewState = OrthographicViewState & { target: [number, number, number]; zoom: number };
 
@@ -62,29 +70,63 @@ interface UnitPoint {
   unit: Unit;
 }
 
+/// A waypoint of the selected group, with its index.
+interface WaypointPoint {
+  index: number;
+  point: Waypoint;
+}
+
+/// Handle in the middle of a route segment: dragging it inserts a waypoint
+/// at `index`.
+interface InsertHandle {
+  index: number;
+  position: [number, number];
+}
+
 interface RunwayLine {
   airbase: Airbase;
   path: [number, number][];
   width: number;
 }
 
-/// A group being dragged: the offset so far, in metres.
-interface Drag {
+/// What is being dragged, and the offset so far in metres.
+type Drag = {
   file: string;
   start: [number, number];
   offset: [number, number];
-  wholeRoute: boolean;
+} & (
+  | { kind: "group"; wholeRoute: boolean }
+  | { kind: "waypoint"; index: number }
+  | { kind: "insert"; index: number; position: [number, number] }
+);
+
+/// The selected waypoint: `file` and index.
+export interface WaypointRef {
+  file: string;
+  index: number;
 }
 
-/// The group as it looks while dragged: units and start waypoint (or the
-/// whole route) shifted, as the backend will move it.
-function shifted(g: Group, d: Drag): Group {
-  const [de, dn] = d.offset;
-  return {
-    ...g,
-    units: g.units.map((u) => ({ ...u, east: u.east + de, north: u.north + dn })),
-    route: g.route.map((p, i) => (i === 0 || d.wholeRoute ? [p[0] + de, p[1] + dn] : p)),
-  };
+const add = (p: [number, number], d: [number, number]): [number, number] => [p[0] + d[0], p[1] + d[1]];
+const moved = (w: Waypoint, d: [number, number]): Waypoint => ({ ...w, east: w.east + d[0], north: w.north + d[1] });
+
+/// The group as it looks while dragged, as the backend will change it.
+function preview(g: Group, d: Drag): Group {
+  switch (d.kind) {
+    case "group":
+      return {
+        ...g,
+        units: g.units.map((u) => ({ ...u, east: u.east + d.offset[0], north: u.north + d.offset[1] })),
+        route: g.route.map((p, i) => (i === 0 || d.wholeRoute ? moved(p, d.offset) : p)),
+      };
+    case "waypoint":
+      return { ...g, route: g.route.map((p, i) => (i === d.index ? moved(p, d.offset) : p)) };
+    case "insert": {
+      const [east, north] = add(d.position, d.offset);
+      const route = [...g.route];
+      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false });
+      return { ...g, route };
+    }
+  }
 }
 
 /// Ends of a runway from its centre, heading and length.
@@ -98,28 +140,36 @@ function runwayPath(r: { east: number; north: number; heading: number; length: n
   ];
 }
 
+export interface MapEdits {
+  /// Each resolves when the backend has done it (or failed).
+  moveGroup: (file: string, east: number, north: number, wholeRoute: boolean) => Promise<unknown>;
+  moveWaypoint: (file: string, index: number, east: number, north: number) => Promise<unknown>;
+  insertWaypoint: (file: string, index: number, east: number, north: number) => Promise<unknown>;
+}
+
 export function MapView(props: {
   theatre: string;
   terrain: TerrainInfo | null;
   mission: Mission | null;
   selectedFile: string | null;
+  selectedWaypoint: WaypointRef | null;
   viewState: ViewState;
   onViewState: (v: ViewState) => void;
   onHover: (coordinate: [number, number] | null) => void;
   onSelect: (file: string | null) => void;
-  /// Moves a group; resolves when the backend has done it.
-  onMove: (file: string, east: number, north: number, wholeRoute: boolean) => Promise<unknown>;
+  onSelectWaypoint: (w: WaypointRef | null) => void;
+  edits: MapEdits;
   onError: (message: string) => void;
 }) {
-  const { theatre, terrain, mission, selectedFile, viewState } = props;
+  const { theatre, terrain, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
-  // A movable unit under the pointer: dragging moves it instead of the map.
-  const [hoverMovable, setHoverMovable] = useState(false);
+  // Something draggable under the pointer: dragging moves it, not the map.
+  const [hoverDraggable, setHoverDraggable] = useState(false);
 
   const groups = useMemo(
-    () => (mission?.groups ?? []).map((g) => (drag && g.file === drag.file ? shifted(g, drag) : g)),
+    () => (mission?.groups ?? []).map((g) => (drag && g.file === drag.file ? preview(g, drag) : g)),
     [mission, drag],
   );
   const selected = useMemo(() => groups.find((g) => g.file === selectedFile) ?? null, [groups, selectedFile]);
@@ -140,6 +190,18 @@ export function MapView(props: {
     () => groups.flatMap((group) => group.units.map((unit) => ({ group, unit }))),
     [groups],
   );
+  const waypoints = useMemo<WaypointPoint[]>(
+    () => (selected ? selected.route.map((point, index) => ({ point, index })) : []),
+    [selected],
+  );
+  const handles = useMemo<InsertHandle[]>(() => {
+    if (!selected || drag) return [];
+    const r = selected.route;
+    return r.slice(1).map((p, i) => ({
+      index: i + 1,
+      position: [(r[i].east + p.east) / 2, (r[i].north + p.north) / 2] as [number, number],
+    }));
+  }, [selected, drag]);
   const runways = useMemo<RunwayLine[]>(
     () =>
       (terrain?.airbases ?? []).flatMap((airbase) =>
@@ -174,6 +236,9 @@ export function MapView(props: {
     ];
     return placeLabels(candidates, zoomStep);
   }, [groups, airfields, selected, zoomStep]);
+
+  const selColor = selected ? sideColor(selected.side) : ([0, 0, 0] as [number, number, number]);
+  const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
 
   const layers = [
     terrain &&
@@ -236,22 +301,51 @@ export function MapView(props: {
     new PathLayer<Group>({
       id: "route",
       data: selected && selected.route.length > 1 ? [selected] : [],
-      getPath: (g) => g.route,
-      getColor: (g) => [...sideColor(g.side), 220] as [number, number, number, number],
+      getPath: (g) => g.route.map((p) => [p.east, p.north] as [number, number]),
+      getColor: [...selColor, 220] as [number, number, number, number],
       getWidth: 2.5,
       widthUnits: "pixels",
     }),
-    new ScatterplotLayer<[number, number]>({
-      id: "waypoints",
-      data: selected ? selected.route : [],
-      getPosition: (p) => p,
-      getRadius: 4,
+    new ScatterplotLayer<InsertHandle>({
+      id: "insert-handles",
+      data: handles,
+      getPosition: (h) => h.position,
+      getRadius: 3.5,
       radiusUnits: "pixels",
-      getFillColor: [255, 255, 255],
-      getLineColor: selected ? sideColor(selected.side) : [0, 0, 0],
+      getFillColor: [255, 255, 255, 170],
+      getLineColor: [...selColor, 200] as [number, number, number, number],
+      lineWidthUnits: "pixels",
+      getLineWidth: 1,
+      stroked: true,
+      pickable: true,
+    }),
+    new ScatterplotLayer<WaypointPoint>({
+      id: "waypoints",
+      data: waypoints,
+      getPosition: (w) => [w.point.east, w.point.north],
+      getRadius: (w) => (isSelWp(w) ? 7 : 5.5),
+      radiusUnits: "pixels",
+      getFillColor: (w) => (isSelWp(w) ? [255, 220, 0] : w.point.linked ? [200, 200, 200] : [255, 255, 255]),
+      getLineColor: selColor,
       lineWidthUnits: "pixels",
       getLineWidth: 2,
       stroked: true,
+      pickable: true,
+      updateTriggers: { getRadius: selectedWaypoint, getFillColor: selectedWaypoint },
+    }),
+    new TextLayer<WaypointPoint>({
+      id: "waypoint-numbers",
+      data: waypoints,
+      getPosition: (w) => [w.point.east, w.point.north],
+      getText: (w) => String(w.index),
+      getSize: 10,
+      getColor: [20, 20, 25],
+      getPixelOffset: [12, -10],
+      fontWeight: 700,
+      background: true,
+      getBackgroundColor: [255, 255, 255, 190],
+      backgroundPadding: [2, 0],
+      fontFamily: "Segoe UI, system-ui, sans-serif",
     }),
     new ScatterplotLayer<UnitPoint>({
       id: "units",
@@ -284,48 +378,119 @@ export function MapView(props: {
     }),
   ];
 
-  const tooltip = (info: PickingInfo) => {
-    if (dragRef.current) return null;
-    const o = info.object as UnitPoint | undefined;
-    if (!o || !("unit" in o)) return null;
-    const lock = o.group.locked ? "\nCannot be moved: starts at an airfield, FARP or ship" : "";
-    return `${o.group.name}\n${o.unit.name}: ${o.unit.type}${lock}`;
+  /// What is under the pointer, by layer.
+  const picked = (info: PickingInfo) => {
+    const id = info.layer?.id;
+    if (!info.object) return null;
+    if (id === "units") return { kind: "unit" as const, u: info.object as UnitPoint };
+    if (id === "waypoints") return { kind: "waypoint" as const, w: info.object as WaypointPoint };
+    if (id === "insert-handles") return { kind: "insert" as const, h: info.object as InsertHandle };
+    return null;
   };
 
-  const unitAt = (info: PickingInfo) => {
-    const o = info.object as UnitPoint | undefined;
-    return o && "unit" in o ? o : null;
+  const draggable = (info: PickingInfo) => {
+    const p = picked(info);
+    if (!p) return false;
+    if (p.kind === "unit") return !p.u.group.locked;
+    if (p.kind === "waypoint") return p.w.index === 0 ? !selected?.locked : !p.w.point.linked;
+    return true;
+  };
+
+  const tooltip = (info: PickingInfo) => {
+    if (dragRef.current) return null;
+    const p = picked(info);
+    if (!p) return null;
+    if (p.kind === "unit") {
+      const lock = p.u.group.locked ? "\nCannot be moved: starts at an airfield, FARP or ship" : "";
+      return `${p.u.group.name}\n${p.u.unit.name}: ${p.u.unit.type}${lock}`;
+    }
+    if (p.kind === "waypoint") {
+      const w = p.w.point;
+      const alt = w.alt != null ? `, ${Math.round(w.alt)} m` : "";
+      const lock = w.linked ? "\nAt an airfield, FARP or ship: cannot be moved yet" : "";
+      const hint = p.w.index > 0 && !w.linked ? "\nDelete key removes the selected waypoint" : "";
+      return `Waypoint ${p.w.index}${w.name ? ` "${w.name}"` : ""}: ${w.type ?? ""}${alt}${lock}${hint}`;
+    }
+    return "Drag to add a waypoint here";
+  };
+
+  const finish = (d: Drag) => {
+    const [de, dn] = d.offset;
+    const done = () => setDrag(null);
+    if (d.kind === "group") {
+      if (de === 0 && dn === 0) return done();
+      edits.moveGroup(d.file, de, dn, d.wholeRoute).finally(done);
+    } else if (d.kind === "waypoint") {
+      if (de === 0 && dn === 0) return done();
+      const g = mission?.groups.find((x) => x.file === d.file);
+      const p = g?.route[d.index];
+      if (!p) return done();
+      if (d.index === 0) edits.moveGroup(d.file, de, dn, false).finally(done);
+      else edits.moveWaypoint(d.file, d.index, p.east + de, p.north + dn).finally(done);
+    } else {
+      const [east, north] = add(d.position, d.offset);
+      edits.insertWaypoint(d.file, d.index, east, north).finally(done);
+      props.onSelectWaypoint({ file: d.file, index: d.index });
+    }
   };
 
   return (
     <DeckGL
       views={VIEW}
       viewState={viewState}
-      controller={{ dragPan: !hoverMovable && !drag }}
+      controller={{ dragPan: !hoverDraggable && !drag, doubleClickZoom: false }}
       onViewStateChange={({ viewState: v }) => props.onViewState(v as ViewState)}
       layers={layers}
       getTooltip={tooltip}
-      getCursor={({ isDragging }) => (drag ? "grabbing" : hoverMovable ? "grab" : isDragging ? "grabbing" : "default")}
+      getCursor={({ isDragging }) =>
+        drag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : "default"
+      }
       onHover={(info) => {
-        const u = unitAt(info);
-        setHoverMovable(!!u && !u.group.locked);
+        setHoverDraggable(draggable(info));
         props.onHover(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
       }}
-      onClick={(info) => props.onSelect(unitAt(info)?.group.file ?? null)}
-      onDragStart={(info, event) => {
-        const u = unitAt(info);
-        if (!u || !info.coordinate) return;
-        props.onSelect(u.group.file);
-        if (u.group.locked) {
-          props.onError(`${u.group.name}: ${u.group.locked}`);
+      onClick={(info, event) => {
+        const p = picked(info);
+        const ctrl = (event.srcEvent as PointerEvent | undefined)?.ctrlKey;
+        if (!p && ctrl && selected && info.coordinate) {
+          // Ctrl+click: add a waypoint at the end of the selected group's route.
+          const index = selected.route.length;
+          if (index === 0) return props.onError(`${selected.name} has no route`);
+          edits.insertWaypoint(selected.file, index, info.coordinate[0], info.coordinate[1]);
+          props.onSelectWaypoint({ file: selected.file, index });
           return;
         }
-        const d: Drag = {
-          file: u.group.file,
-          start: [info.coordinate[0], info.coordinate[1]],
-          offset: [0, 0],
-          wholeRoute: !!(event.srcEvent as PointerEvent | undefined)?.shiftKey,
-        };
+        if (p?.kind === "waypoint" && selected) {
+          props.onSelectWaypoint({ file: selected.file, index: p.w.index });
+          return;
+        }
+        if (p?.kind === "insert") return;
+        props.onSelectWaypoint(null);
+        props.onSelect(p?.kind === "unit" ? p.u.group.file : null);
+      }}
+      onDragStart={(info, event) => {
+        const p = picked(info);
+        if (!p || !info.coordinate) return;
+        const start: [number, number] = [info.coordinate[0], info.coordinate[1]];
+        let d: Drag;
+        if (p.kind === "unit") {
+          props.onSelect(p.u.group.file);
+          if (p.u.group.locked) return props.onError(`${p.u.group.name}: ${p.u.group.locked}`);
+          const shift = !!(event.srcEvent as PointerEvent | undefined)?.shiftKey;
+          d = { kind: "group", file: p.u.group.file, start, offset: [0, 0], wholeRoute: shift };
+        } else if (!selected) {
+          return;
+        } else if (p.kind === "waypoint") {
+          props.onSelectWaypoint({ file: selected.file, index: p.w.index });
+          if (!draggable(info)) {
+            return props.onError(
+              p.w.index === 0 ? `${selected.name}: ${selected.locked}` : `Waypoint ${p.w.index} is at an airfield, FARP or ship: cannot be moved yet`,
+            );
+          }
+          d = { kind: "waypoint", file: selected.file, start, offset: [0, 0], index: p.w.index };
+        } else {
+          d = { kind: "insert", file: selected.file, start, offset: [0, 0], index: p.h.index, position: p.h.position };
+        }
         dragRef.current = d;
         setDrag(d);
       }}
@@ -339,14 +504,7 @@ export function MapView(props: {
       onDragEnd={() => {
         const d = dragRef.current;
         dragRef.current = null;
-        if (!d) return;
-        const [de, dn] = d.offset;
-        if (de === 0 && dn === 0) {
-          setDrag(null);
-          return;
-        }
-        // Keep the preview until the backend has moved the group.
-        props.onMove(d.file, de, dn, d.wholeRoute).finally(() => setDrag(null));
+        if (d) finish(d);
       }}
       style={{ background: "#d8dde3" }}
     />

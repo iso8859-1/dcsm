@@ -3,7 +3,7 @@ import { ask, open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./api";
 import type { DocState, EditResult, Group, Height, Mission, TerrainInfo } from "./api";
-import { MapView, SIDE_COLORS, type ViewState } from "./MapView";
+import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
 
 const LAST_PATH = "dcsm.lastPath";
 const LAST_THEATRE = "dcsm.lastTheatre";
@@ -42,6 +42,7 @@ export function App() {
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [selectedWaypoint, setSelectedWaypoint] = useState<WaypointRef | null>(null);
   const [doc, setDoc] = useState<DocState | null>(null);
   // Counts opened missions: the view is fitted when a mission opens, not on edits.
   const [opened, setOpened] = useState(0);
@@ -94,6 +95,18 @@ export function App() {
     });
   }, []);
 
+  // Window title: mission file name, its folder, and a * for unsaved changes.
+  useEffect(() => {
+    let title = "dcsm editor";
+    if (doc) {
+      const parts = doc.path.split(/[\\/]/);
+      const name = parts.pop() ?? doc.path;
+      const folder = parts.join(doc.path.includes("\\") ? "\\" : "/");
+      title = `${doc.dirty ? "* " : ""}${name} \u2013 ${folder} \u2013 dcsm editor`;
+    }
+    getCurrentWindow().setTitle(title).catch((e) => setError(String(e)));
+  }, [doc]);
+
   // Ask before closing the window with unsaved changes.
   useEffect(() => {
     const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
@@ -110,6 +123,7 @@ export function App() {
       setMission(m);
       setDoc(m.state);
       setSelectedFile(null);
+      setSelectedWaypoint(null);
       setError(null);
       setOpened((n) => n + 1);
       setTheatre(m.theatre);
@@ -154,6 +168,20 @@ export function App() {
       run(api.moveGroup(file, east, north, wholeRoute)),
     [run],
   );
+  const edits = useMemo<MapEdits>(
+    () => ({
+      moveGroup,
+      moveWaypoint: (file, index, east, north) => run(api.moveWaypoint(file, index, east, north)),
+      insertWaypoint: (file, index, east, north) => run(api.insertWaypoint(file, index, east, north)),
+    }),
+    [moveGroup, run],
+  );
+  const deleteWaypoint = useCallback(() => {
+    const w = selectedWaypoint;
+    if (!w) return;
+    run(api.deleteWaypoint(w.file, w.index));
+    setSelectedWaypoint(null);
+  }, [selectedWaypoint, run]);
   const undo = useCallback(() => run(api.undo()), [run]);
   const redo = useCallback(() => run(api.redo()), [run]);
   const save = useCallback(async () => {
@@ -174,7 +202,17 @@ export function App() {
   // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || (e.target as HTMLElement).tagName === "INPUT") return;
+      if ((e.target as HTMLElement).tagName === "INPUT") return;
+      if (e.key === "Delete" || e.key === "Backspace") {
+        deleteWaypoint();
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "Escape") {
+        setSelectedWaypoint(null);
+        return;
+      }
+      if (!(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
       if (k === "z" && !e.shiftKey) undo();
       else if (k === "y" || (k === "z" && e.shiftKey)) redo();
@@ -184,7 +222,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save]);
+  }, [undo, redo, save, deleteWaypoint]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -220,6 +258,7 @@ export function App() {
   /// Selects a group from the list and centres the map on it.
   const showGroup = (g: Group) => {
     setSelectedFile(g.file);
+    setSelectedWaypoint(null);
     if (g.units.length > 0) {
       const u = g.units[0];
       setViewState((v) => ({ target: [u.east, u.north, 0], zoom: Math.max(v.zoom, -6) }));
@@ -328,11 +367,13 @@ export function App() {
           terrain={terrain}
           mission={mission?.theatre === theatre ? mission : null}
           selectedFile={selectedFile}
+          selectedWaypoint={selectedWaypoint}
           viewState={viewState}
           onViewState={setViewState}
           onHover={onHover}
           onSelect={setSelectedFile}
-          onMove={moveGroup}
+          onSelectWaypoint={setSelectedWaypoint}
+          edits={edits}
           onError={setError}
         />
       </main>
