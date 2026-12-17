@@ -199,6 +199,16 @@ export const setWaypointProps = (file: string, index: number, props: WaypointPro
 export const setStart = (file: string, start: Start) => invoke<EditResult>("set_start", { file, start });
 export const setParking = (file: string, airbase: number, stands: StandParam[]) =>
   invoke<EditResult>("set_parking", { file, airbase, stands });
+/// Airfield and one stand per unit, for parked copies and new units.
+export interface ParkingArg {
+  airbase: number;
+  stands: StandParam[];
+}
+export const duplicateGroup = (file: string, east: number, north: number, parking: ParkingArg | null) =>
+  invoke<EditResult>("duplicate_group", { file, east, north, parking });
+export const deleteGroup = (file: string) => invoke<EditResult>("delete_group", { file });
+export const addUnit = (file: string, parking: ParkingArg | null) => invoke<EditResult>("add_unit", { file, parking });
+export const removeUnit = (file: string, index: number) => invoke<EditResult>("remove_unit", { file, index });
 export const undo = () => invoke<EditResult>("undo");
 export const redo = () => invoke<EditResult>("redo");
 export const save = (to: string | null) => invoke<EditResult>("save", { to });

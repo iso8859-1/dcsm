@@ -177,6 +177,9 @@ export function MapView(props: {
   onViewState: (v: ViewState) => void;
   onHover: (coordinate: [number, number] | null) => void;
   onSelect: (file: string | null) => void;
+  /// Index of the selected unit in the selected group.
+  selectedUnit: number;
+  onSelectUnit: (file: string, index: number) => void;
   onSelectWaypoint: (w: WaypointRef | null) => void;
   edits: MapEdits;
   onError: (message: string) => void;
@@ -268,6 +271,7 @@ export function MapView(props: {
   }, [groups, airfields, selected, zoomStep]);
 
   const selColor = selected ? sideColor(selected.side) : ([0, 0, 0] as [number, number, number]);
+  const selectedUnitIndex = selected ? Math.min(props.selectedUnit, selected.units.length - 1) : 0;
   const parkingFor = selected && isAircraft(selected) ? selected : null;
   const sizes = terrain?.aircraft ?? {};
   const standColor = (d: StandPoint): [number, number, number, number] => {
@@ -410,6 +414,19 @@ export function MapView(props: {
       backgroundPadding: [2, 0],
       fontFamily: "Segoe UI, system-ui, sans-serif",
     }),
+    // A ring around the selected unit of the selected group.
+    new ScatterplotLayer<Unit>({
+      id: "selected-unit",
+      data: selected?.units[selectedUnitIndex] ? [selected.units[selectedUnitIndex]] : [],
+      getPosition: (u) => [u.east, u.north],
+      getRadius: 12,
+      radiusUnits: "pixels",
+      filled: false,
+      stroked: true,
+      getLineColor: [20, 20, 25, 230],
+      lineWidthUnits: "pixels",
+      getLineWidth: 2.5,
+    }),
     new ScatterplotLayer<UnitPoint>({
       id: "units",
       data: units,
@@ -423,6 +440,22 @@ export function MapView(props: {
       stroked: true,
       pickable: true,
       updateTriggers: { getRadius: selectedFile, getLineColor: selectedFile, getLineWidth: selectedFile },
+    }),
+    // Numbers of the selected group's units, as in the properties panel.
+    new TextLayer<{ unit: Unit; index: number }>({
+      id: "unit-numbers",
+      data: selected && selected.units.length > 1 ? selected.units.map((unit, index) => ({ unit, index })) : [],
+      getPosition: (d) => [d.unit.east, d.unit.north],
+      getText: (d) => String(d.index + 1),
+      getSize: (d) => (d.index === selectedUnitIndex ? 12 : 10),
+      getColor: [20, 20, 25],
+      getPixelOffset: [13, 11],
+      fontWeight: 700,
+      background: true,
+      getBackgroundColor: (d) => (d.index === selectedUnitIndex ? [255, 220, 0, 240] : [255, 255, 255, 200]),
+      backgroundPadding: [3, 1],
+      fontFamily: "Segoe UI, system-ui, sans-serif",
+      updateTriggers: { getSize: selectedUnitIndex, getBackgroundColor: selectedUnitIndex },
     }),
     new TextLayer<Label>({
       id: "labels",
@@ -576,6 +609,7 @@ export function MapView(props: {
         }
         props.onSelectWaypoint(null);
         props.onSelect(p?.kind === "unit" ? p.u.group.file : null);
+        if (p?.kind === "unit") props.onSelectUnit(p.u.group.file, p.u.group.units.indexOf(p.u.unit));
       }}
       onDragStart={(info, event) => {
         const p = picked(info);
@@ -584,6 +618,7 @@ export function MapView(props: {
         let d: Drag;
         if (p.kind === "unit") {
           props.onSelect(p.u.group.file);
+          props.onSelectUnit(p.u.group.file, p.u.group.units.indexOf(p.u.unit));
           if (parkedUnit(p.u.group, p.u.unit)) {
             const unit = p.u.group.units.indexOf(p.u.unit);
             d = { kind: "unit", file: p.u.group.file, start, offset: [0, 0], unit };

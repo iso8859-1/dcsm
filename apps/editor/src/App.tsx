@@ -5,7 +5,7 @@ import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
-import { toParam } from "./parking";
+import { addedUnitStands, copyStands, isAircraft, toParam } from "./parking";
 import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
 
 const LAST_PATH = "dcsm.lastPath";
@@ -108,6 +108,10 @@ export function App() {
   const [units, setUnits] = useState<Units>((localStorage.getItem("dcsm.units") as Units) ?? "metric");
   const [git, setGit] = useState<GitStatus | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  // The selected unit of the selected group (its first unless chosen).
+  const [unitChoice, setUnitChoice] = useState<{ file: string; index: number } | null>(null);
+  const selectedUnit = unitChoice && unitChoice.file === selectedFile ? unitChoice.index : 0;
+  const selectUnit = useCallback((file: string, index: number) => setUnitChoice({ file, index }), []);
   const [selectedWaypoint, setSelectedWaypoint] = useState<WaypointRef | null>(null);
   const [doc, setDoc] = useState<DocState | null>(null);
   // Counts opened missions: the view is fitted when a mission opens, not on edits.
@@ -263,11 +267,15 @@ export function App() {
       groups.push(...r.groups.filter((g) => !known.has(g.file)));
       return { ...m, groups };
     });
-    // A renamed group lives in a new file: the selection follows it.
+    // A renamed group lives in a new file: the selection follows it. A
+    // deleted group (also an undone copy) is no longer selected.
     if (removed.size > 0 && r.groups.length === 1) {
       const to = r.groups[0].file;
       setSelectedFile((f) => (f && removed.has(f) ? to : f));
       setSelectedWaypoint((w) => (w && removed.has(w.file) ? { ...w, file: to } : w));
+    } else if (removed.size > 0) {
+      setSelectedFile((f) => (f && removed.has(f) ? null : f));
+      setSelectedWaypoint((w) => (w && removed.has(w.file) ? null : w));
     }
   }, []);
   const run = useCallback(
@@ -296,6 +304,57 @@ export function App() {
     [moveGroup, run],
   );
   useEffect(() => setParkingPick(false), [selectedFile]);
+
+  /// Parking for a parked group's copy or new unit; null if not parked,
+  /// undefined (after showing why) if there is no room.
+  const parkingFor = useCallback(
+    (g: Group, stands: (a: api.Airbase) => api.Stand[] | string): api.ParkingArg | null | undefined => {
+      if (g.airbase == null || !isAircraft(g)) return null;
+      const airbase = terrain?.airbases.find((a) => a.id === g.airbase && a.parking.length > 0);
+      if (!airbase) {
+        setError(`${g.name}: no parking spots known for its airfield (run the map's overview mission with the dcsm hook)`);
+        return undefined;
+      }
+      const r = stands(airbase);
+      if (typeof r === "string") {
+        setError(`${g.name}: ${r}`);
+        return undefined;
+      }
+      return { airbase: airbase.id, stands: r.map(toParam) };
+    },
+    [terrain],
+  );
+  const groupActions = useMemo(() => {
+    const groups = mission?.groups ?? [];
+    const sizes = terrain?.aircraft ?? {};
+    return {
+      duplicate: (g: Group) => {
+        const parking = parkingFor(g, (a) => copyStands(g, a, groups, sizes));
+        if (parking === undefined) return;
+        // Beside the original: 1 km for aircraft, 200 m on the ground.
+        const offset = isAircraft(g) ? 1000 : 200;
+        api.duplicateGroup(g.file, offset, -offset, parking).then(
+          (r) => {
+            applyEdit(r);
+            setError(null);
+            const copy = r.groups[r.groups.length - 1];
+            if (copy) {
+              setSelectedFile(copy.file);
+              setSelectedWaypoint(null);
+            }
+          },
+          (e) => setError(String(e)),
+        );
+      },
+      remove: (g: Group) => run(api.deleteGroup(g.file)),
+      addUnit: (g: Group) => {
+        const parking = parkingFor(g, (a) => addedUnitStands(g, a, groups, sizes));
+        if (parking === undefined) return Promise.resolve();
+        return run(api.addUnit(g.file, parking));
+      },
+      removeUnit: (g: Group, index: number) => run(api.removeUnit(g.file, index)),
+    };
+  }, [mission, terrain, parkingFor, applyEdit, run]);
   const selectedGroup = useMemo(
     () => mission?.groups.find((g) => g.file === selectedFile) ?? null,
     [mission, selectedFile],
@@ -324,13 +383,29 @@ export function App() {
     else refreshGit();
   }, [doc, run, refreshGit]);
 
-  // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save.
+  // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save; Delete
+  // removes the selected waypoint, or else the selected unit; Insert adds a
+  // unit to the selected group.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).tagName === "INPUT") return;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
       if (e.key === "Delete" || e.key === "Backspace") {
-        deleteWaypoint();
         e.preventDefault();
+        if (selectedWaypoint && selectedWaypoint.file === selectedFile) return deleteWaypoint();
+        const g = selectedGroup;
+        if (!g) return;
+        if (g.units.length < 2) {
+          setError(`${g.name} has only one unit: use "Delete group" to remove the group`);
+          return;
+        }
+        groupActions.removeUnit(g, selectedUnit);
+        selectUnit(g.file, Math.max(0, selectedUnit - 1));
+        return;
+      }
+      if (e.key === "Insert" && selectedGroup) {
+        e.preventDefault();
+        const g = selectedGroup;
+        groupActions.addUnit(g).then(() => selectUnit(g.file, g.units.length));
         return;
       }
       if (e.key === "Escape") {
@@ -348,7 +423,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save, deleteWaypoint]);
+  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -543,6 +618,8 @@ export function App() {
           onViewState={setViewState}
           onHover={onHover}
           onSelect={setSelectedFile}
+          selectedUnit={selectedUnit}
+          onSelectUnit={selectUnit}
           onSelectWaypoint={setSelectedWaypoint}
           edits={edits}
           onError={setError}
@@ -575,6 +652,12 @@ export function App() {
             setStart={(st) => run(api.setStart(selectedGroup.file, st))}
             airbases={terrain?.airbases ?? []}
             sizes={terrain?.aircraft ?? {}}
+            unitIndex={selectedUnit}
+            onSelectUnit={(i) => selectUnit(selectedGroup.file, i)}
+            onDuplicate={() => groupActions.duplicate(selectedGroup)}
+            onDelete={() => groupActions.remove(selectedGroup)}
+            onAddUnit={() => groupActions.addUnit(selectedGroup)}
+            onRemoveUnit={(i) => groupActions.removeUnit(selectedGroup, i)}
             groups={mission?.groups ?? []}
             parkingPick={parkingPick}
             onParkingPick={setParkingPick}

@@ -23,12 +23,15 @@ pub enum Source {
     Miz(PathBuf),
 }
 
+type Change = (Option<RepoGroup>, Option<RepoGroup>);
+
 #[derive(Debug, Clone)]
 struct Edit {
     id: u64,
     label: String,
-    /// `(before, after)` per changed group; the file may differ.
-    changes: Vec<(RepoGroup, RepoGroup)>,
+    /// `(before, after)` per changed group; the file may differ. A new
+    /// group has no before, a deleted one no after.
+    changes: Vec<Change>,
 }
 
 pub struct Document {
@@ -143,6 +146,41 @@ pub struct Stand {
     pub x: f64,
     pub y: f64,
     pub alt: f64,
+}
+
+/// Folder part of a repository path.
+fn dir_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+/// Part `i` of a table callsign `{ name index, flight, member, name = "Colt11" }`.
+fn callsign_part(u: &Unit, i: i64) -> Option<i64> {
+    u.extra.get("callsign")?.as_table()?.get(i)?.as_i64()
+}
+
+/// Sets the flight and/or member number of a table callsign, and its name
+/// (`Colt11` -> `Colt21`). Number callsigns stay.
+fn set_callsign(u: &mut Unit, flight: Option<i64>, member: Option<i64>) {
+    let Some(Value::Table(c)) = u.extra.get_mut("callsign") else {
+        return;
+    };
+    for (i, v) in [(2, flight), (3, member)] {
+        if let Some(v) = v
+            && c.get(i).is_some()
+        {
+            c.insert(i, Value::Int(v));
+        }
+    }
+    let (Some(f), Some(m)) = (
+        c.get(2).and_then(Value::as_i64),
+        c.get(3).and_then(Value::as_i64),
+    ) else {
+        return;
+    };
+    if let Some(Value::Str(name)) = c.get("name").cloned() {
+        let base = name.trim_end_matches(|ch: char| ch.is_ascii_digit());
+        c.insert("name", Value::Str(format!("{base}{f}{m}")));
+    }
 }
 
 /// Removes a waypoint's link to an airfield, FARP or ship.
@@ -439,31 +477,36 @@ impl Document {
         if after.path == before.path && after.group == before.group {
             return Ok(Vec::new());
         }
-        let files = self.set_groups([(&before, &after)]);
-        let id = self.next_id;
-        self.next_id += 1;
-        self.undo.push(Edit {
-            id,
-            label,
-            changes: vec![(before, after)],
-        });
-        self.redo.clear();
-        Ok(files)
+        Ok(self.record(label, vec![(Some(before), Some(after))]))
     }
 
-    /// Replaces groups (`from` by `to`, possibly under another file);
-    /// returns the affected files.
+    /// Applies changes as one new edit; returns the affected files.
+    fn record(&mut self, label: String, changes: Vec<Change>) -> Vec<String> {
+        let files = self.set_groups(changes.iter().map(|(b, a)| (b.as_ref(), a.as_ref())));
+        let id = self.next_id;
+        self.next_id += 1;
+        self.undo.push(Edit { id, label, changes });
+        self.redo.clear();
+        files
+    }
+
+    /// Replaces groups (`from` by `to`, possibly under another file; either
+    /// may be missing: a group added or removed); returns the affected files.
     fn set_groups<'a>(
         &mut self,
-        changes: impl IntoIterator<Item = (&'a RepoGroup, &'a RepoGroup)>,
+        changes: impl IntoIterator<Item = (Option<&'a RepoGroup>, Option<&'a RepoGroup>)>,
     ) -> Vec<String> {
         let mut files = Vec::new();
         for (from, to) in changes {
-            self.groups.remove(&from.path);
-            self.groups.insert(to.path.clone(), to.clone());
-            files.push(from.path.clone());
-            if to.path != from.path {
-                files.push(to.path.clone());
+            if let Some(from) = from {
+                self.groups.remove(&from.path);
+                files.push(from.path.clone());
+            }
+            if let Some(to) = to {
+                self.groups.insert(to.path.clone(), to.clone());
+                if !files.contains(&to.path) {
+                    files.push(to.path.clone());
+                }
             }
         }
         files
@@ -474,7 +517,12 @@ impl Document {
         let Some(edit) = self.undo.pop() else {
             return Vec::new();
         };
-        let files = self.set_groups(edit.changes.iter().rev().map(|(b, a)| (a, b)));
+        let files = self.set_groups(
+            edit.changes
+                .iter()
+                .rev()
+                .map(|(b, a)| (a.as_ref(), b.as_ref())),
+        );
         self.redo.push(edit);
         files
     }
@@ -484,7 +532,7 @@ impl Document {
         let Some(edit) = self.redo.pop() else {
             return Vec::new();
         };
-        let files = self.set_groups(edit.changes.iter().map(|(b, a)| (b, a)));
+        let files = self.set_groups(edit.changes.iter().map(|(b, a)| (b.as_ref(), a.as_ref())));
         self.undo.push(edit);
         files
     }
@@ -751,98 +799,336 @@ impl Document {
         stands: &[Stand],
     ) -> Result<Vec<String>, String> {
         self.change(file, |doc, g| {
-            if !matches!(g.category, Category::Plane | Category::Helicopter) {
-                return Err("only aircraft can park".to_owned());
-            }
-            if stands.len() != g.group.units.len() {
-                return Err(format!(
-                    "{} units need {} parking spots, got {}",
-                    g.group.units.len(),
-                    g.group.units.len(),
-                    stands.len()
-                ));
-            }
-            let mut wanted = BTreeMap::new();
-            for s in stands {
-                if wanted.insert(s.index, &s.name).is_some() {
-                    return Err(format!("parking spot {} is given twice", s.name));
-                }
-            }
-            for other in doc.groups() {
-                if other.path == g.path || airfield_of(&other.group) != Some(airbase) {
-                    continue;
-                }
-                for u in &other.group.units {
-                    if let Some(name) = parking_of(u).and_then(|i| wanted.get(&i)) {
-                        return Err(format!(
-                            "parking spot {name} is taken by {}",
-                            other.group.name
-                        ));
-                    }
-                }
-            }
-
-            let same_airfield = airfield_of(&g.group) == Some(airbase);
-            let alt = |s: &Stand| s.alt.round();
-            // DCS writes `parking` as a number or a string; keep the group's way.
-            let as_text = g
-                .group
-                .units
-                .iter()
-                .find_map(|u| u.extra.get("parking"))
-                .is_some_and(|v| matches!(v, Value::Str(_)));
-            let mut after = g.clone();
-            let first = &stands[0];
-            let route = after.group.route.as_mut().ok_or("it has no route")?;
-            let p = route.points.first_mut().ok_or("it has no waypoints")?;
-            let hot = p.kind.as_deref() == Some("TakeOffParkingHot");
-            let (kind, action) = if hot {
-                Start::ParkingHot
-            } else {
-                Start::Parking
-            }
-            .kind_action();
-            detach(p);
-            p.extra.insert("airdromeId", Value::Int(airbase));
-            p.kind = Some(kind.to_owned());
-            p.action = Some(action.to_owned());
-            p.x = first.x;
-            p.y = first.y;
-            if !same_airfield {
-                p.alt = Some(alt(first));
-                p.alt_type = Some("BARO".to_owned());
-            }
-            if after.group.x.is_some() {
-                after.group.x = Some(first.x);
-            }
-            if after.group.y.is_some() {
-                after.group.y = Some(first.y);
-            }
-            for (u, s) in after.group.units.iter_mut().zip(stands) {
-                let on_it = same_airfield
-                    && parking_of(u) == Some(s.index)
-                    && u.extra.get("parking_id").and_then(Value::as_str) == Some(s.name.as_str());
-                if on_it {
-                    continue;
-                }
-                u.x = s.x;
-                u.y = s.y;
-                if !same_airfield {
-                    u.alt = Some(alt(s));
-                    u.alt_type = Some("BARO".to_owned());
-                }
-                let index = if as_text {
-                    Value::Str(s.index.to_string())
-                } else {
-                    Value::Int(s.index)
-                };
-                u.extra.insert("parking", index);
-                u.extra.insert("parking_id", Value::Str(s.name.clone()));
-            }
+            let after = doc.parked(g, airbase, stands)?;
             let names: Vec<&str> = stands.iter().map(|s| s.name.as_str()).collect();
             let label = format!("Park {} on {}", g.group.name, names.join(", "));
             Ok((label, after))
         })
+    }
+
+    /// `g` put on parking stands (see `set_parking`), checked against the
+    /// stands of all other groups.
+    fn parked(&self, g: &RepoGroup, airbase: i64, stands: &[Stand]) -> Result<RepoGroup, String> {
+        if !matches!(g.category, Category::Plane | Category::Helicopter) {
+            return Err("only aircraft can park".to_owned());
+        }
+        if stands.len() != g.group.units.len() {
+            return Err(format!(
+                "{} units need {} parking spots, got {}",
+                g.group.units.len(),
+                g.group.units.len(),
+                stands.len()
+            ));
+        }
+        let mut wanted = BTreeMap::new();
+        for s in stands {
+            if wanted.insert(s.index, &s.name).is_some() {
+                return Err(format!("parking spot {} is given twice", s.name));
+            }
+        }
+        for other in self.groups() {
+            if other.path == g.path || airfield_of(&other.group) != Some(airbase) {
+                continue;
+            }
+            for u in &other.group.units {
+                if let Some(name) = parking_of(u).and_then(|i| wanted.get(&i)) {
+                    return Err(format!(
+                        "parking spot {name} is taken by {}",
+                        other.group.name
+                    ));
+                }
+            }
+        }
+
+        let same_airfield = airfield_of(&g.group) == Some(airbase);
+        let alt = |s: &Stand| s.alt.round();
+        // DCS writes `parking` as a number or a string; keep the group's way.
+        let as_text = g
+            .group
+            .units
+            .iter()
+            .find_map(|u| u.extra.get("parking"))
+            .is_some_and(|v| matches!(v, Value::Str(_)));
+        let mut after = g.clone();
+        let first = &stands[0];
+        let route = after.group.route.as_mut().ok_or("it has no route")?;
+        let p = route.points.first_mut().ok_or("it has no waypoints")?;
+        let hot = p.kind.as_deref() == Some("TakeOffParkingHot");
+        let (kind, action) = if hot {
+            Start::ParkingHot
+        } else {
+            Start::Parking
+        }
+        .kind_action();
+        detach(p);
+        p.extra.insert("airdromeId", Value::Int(airbase));
+        p.kind = Some(kind.to_owned());
+        p.action = Some(action.to_owned());
+        p.x = first.x;
+        p.y = first.y;
+        if !same_airfield {
+            p.alt = Some(alt(first));
+            p.alt_type = Some("BARO".to_owned());
+        }
+        if after.group.x.is_some() {
+            after.group.x = Some(first.x);
+        }
+        if after.group.y.is_some() {
+            after.group.y = Some(first.y);
+        }
+        for (u, s) in after.group.units.iter_mut().zip(stands) {
+            let on_it = same_airfield
+                && parking_of(u) == Some(s.index)
+                && u.extra.get("parking_id").and_then(Value::as_str) == Some(s.name.as_str());
+            if on_it {
+                continue;
+            }
+            u.x = s.x;
+            u.y = s.y;
+            if !same_airfield {
+                u.alt = Some(alt(s));
+                u.alt_type = Some("BARO".to_owned());
+            }
+            let index = if as_text {
+                Value::Str(s.index.to_string())
+            } else {
+                Value::Int(s.index)
+            };
+            u.extra.insert("parking", index);
+            u.extra.insert("parking_id", Value::Str(s.name.clone()));
+        }
+        Ok(after)
+    }
+
+    /// Copies a group: new group and unit ids, unique names, the next free
+    /// flight number in table callsigns, `Client` instead of `Player`. It is
+    /// moved by (`de`, `dn`) metres (east, north), with its whole route; a
+    /// parked group's copy goes on `parking` (airfield and one stand per
+    /// unit) instead. Returns the affected files; the new one is last.
+    pub fn duplicate_group(
+        &mut self,
+        file: &str,
+        de: f64,
+        dn: f64,
+        parking: Option<(i64, Vec<Stand>)>,
+    ) -> Result<Vec<String>, String> {
+        let src = self
+            .groups
+            .get(file)
+            .ok_or_else(|| format!("no group in {file}"))?
+            .clone();
+        let err = |e: String| format!("{}: {e}", src.group.name);
+        let parked = airfield_of(&src.group).is_some();
+        let first = src.group.route.as_ref().and_then(|r| r.points.first());
+        if !parked && first.is_some_and(waypoint_linked) {
+            return Err(err(
+                "groups at FARPs or ships cannot be duplicated yet".to_owned()
+            ));
+        }
+        if parked && parking.is_none() {
+            return Err(err(
+                "the copy of a parked group needs parking spots".to_owned()
+            ));
+        }
+
+        let mut copy = src.clone();
+        if !parked {
+            copy.group = move_group(&src.group, de, dn, true);
+        }
+        let name = self.unique_name(&src.group.name, |n| self.group_named(n));
+        let old_name = std::mem::replace(&mut copy.group.name, name.clone());
+        copy.group.group_id = self.next_group_id();
+        let flight = self.next_flight(&src);
+        let mut new_names: Vec<String> = Vec::new();
+        for (unit_id, u) in (self.next_unit_id()..).zip(copy.group.units.iter_mut()) {
+            u.unit_id = unit_id;
+            let wanted = match u.name.strip_prefix(&old_name) {
+                Some(rest) => format!("{name}{rest}"),
+                None => u.name.clone(),
+            };
+            u.name = self.unique_name(&wanted, |n| {
+                self.unit_named(n) || new_names.iter().any(|m| m == n)
+            });
+            new_names.push(u.name.clone());
+            if u.skill.as_deref() == Some("Player") {
+                u.skill = Some("Client".to_owned());
+            }
+            if let Some(f) = flight {
+                set_callsign(u, Some(f), None);
+            }
+        }
+        copy.path = format!("{}/", dir_of(&src.path));
+        copy.path = self.file_for(&copy, &name);
+        if let Some((airbase, stands)) = parking {
+            copy = self.parked(&copy, airbase, &stands).map_err(err)?;
+        }
+        let label = format!("Duplicate {}", src.group.name);
+        let mut files = self.record(label, vec![(None, Some(copy.clone()))]);
+        files.retain(|f| f != &copy.path);
+        files.push(copy.path);
+        Ok(files)
+    }
+
+    /// Deletes a group.
+    pub fn delete_group(&mut self, file: &str) -> Result<Vec<String>, String> {
+        let g = self
+            .groups
+            .get(file)
+            .ok_or_else(|| format!("no group in {file}"))?
+            .clone();
+        let label = format!("Delete {}", g.group.name);
+        Ok(self.record(label, vec![(Some(g), None)]))
+    }
+
+    /// Adds a unit to a group, copied from its last one: the next unit id, a
+    /// unique name, the next member number in a table callsign, the next
+    /// board number, `Client` instead of `Player`. It stands beside and
+    /// behind the last unit, or for a parked group on the stands given (one
+    /// per unit, the new one last).
+    pub fn add_unit(
+        &mut self,
+        file: &str,
+        parking: Option<(i64, Vec<Stand>)>,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |doc, g| {
+            let air = matches!(g.category, Category::Plane | Category::Helicopter);
+            if air && g.group.units.len() >= 4 {
+                return Err("an aircraft group has at most 4 units".to_owned());
+            }
+            let last = g.group.units.last().ok_or("it has no units")?;
+            let mut u = last.clone();
+            u.unit_id = doc.next_unit_id();
+            u.name = doc.unique_name(&last.name, |n| doc.unit_named(n));
+            if u.skill.as_deref() == Some("Player") {
+                u.skill = Some("Client".to_owned());
+            }
+            let member = callsign_part(last, 3).map(|m| m + 1);
+            set_callsign(&mut u, None, member);
+            if let Some(Value::Str(board)) = u.extra.get("onboard_num").cloned()
+                && let Ok(n) = board.parse::<u64>()
+            {
+                let next = format!("{:0width$}", n + 1, width = board.len());
+                u.extra.insert("onboard_num", Value::Str(next));
+            }
+            // Beside and behind: right of and behind the last unit's heading.
+            let spacing = if air { 40.0 } else { 15.0 };
+            let h = last.heading.unwrap_or(0.0);
+            let (fe, f_n) = (h.sin(), h.cos());
+            u.y += (f_n - fe) * spacing; // east: right (cos) minus forward (sin)
+            u.x += (-fe - f_n) * spacing; // north: right (-sin) minus forward (cos)
+            let mut after = g.clone();
+            after.group.units.push(u);
+            if let Some((airbase, stands)) = &parking {
+                after = doc.parked(&after, *airbase, stands)?;
+            } else if airfield_of(&g.group).is_some() {
+                return Err("a parked group's new unit needs a parking spot".to_owned());
+            }
+            Ok((format!("Add a unit to {}", g.group.name), after))
+        })
+    }
+
+    /// Removes unit `index` of a group (not its only one). Without its first
+    /// unit, the group and its first waypoint move to the new first unit if
+    /// they were at the old one.
+    pub fn remove_unit(&mut self, file: &str, index: usize) -> Result<Vec<String>, String> {
+        self.change(file, |_, g| {
+            if g.group.units.len() < 2 {
+                return Err("a group needs at least one unit; delete the group instead".to_owned());
+            }
+            if index >= g.group.units.len() {
+                return Err(format!("it has no unit {}", index + 1));
+            }
+            let mut after = g.clone();
+            let removed = after.group.units.remove(index);
+            if index == 0 {
+                let lead = &after.group.units[0];
+                let at = |x: f64, y: f64| (x - removed.x).hypot(y - removed.y) < 1.0;
+                if let (Some(x), Some(y)) = (after.group.x, after.group.y)
+                    && at(x, y)
+                {
+                    after.group.x = Some(lead.x);
+                    after.group.y = Some(lead.y);
+                }
+                let (lx, ly) = (lead.x, lead.y);
+                if let Some(p) = after
+                    .group
+                    .route
+                    .as_mut()
+                    .and_then(|r| r.points.first_mut())
+                    && at(p.x, p.y)
+                {
+                    p.x = lx;
+                    p.y = ly;
+                }
+            }
+            Ok((
+                format!("Remove {} from {}", removed.name, g.group.name),
+                after,
+            ))
+        })
+    }
+
+    fn next_group_id(&self) -> i64 {
+        self.groups
+            .values()
+            .map(|g| g.group.group_id)
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    fn next_unit_id(&self) -> i64 {
+        self.groups
+            .values()
+            .flat_map(|g| g.group.units.iter().map(|u| u.unit_id))
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    fn group_named(&self, name: &str) -> bool {
+        self.groups.values().any(|g| g.group.name == name)
+    }
+
+    fn unit_named(&self, name: &str) -> bool {
+        self.groups
+            .values()
+            .any(|g| g.group.units.iter().any(|u| u.name == name))
+    }
+
+    /// `name` if free, else with its trailing number counted up (`#1` to
+    /// `#2`, `Aerial-1` to `Aerial-2`), or `-2`, `-3`, ... appended.
+    fn unique_name(&self, name: &str, taken: impl Fn(&str) -> bool) -> String {
+        if !taken(name) {
+            return name.to_owned();
+        }
+        let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let (prefix, start) = match name[name.len() - digits..].parse::<u64>() {
+            Ok(n) if digits > 0 => (name[..name.len() - digits].to_owned(), n + 1),
+            _ => (format!("{name}-"), 2),
+        };
+        (start..)
+            .map(|n| format!("{prefix}{n}"))
+            .find(|c| !taken(c))
+            .expect("some number is free")
+    }
+
+    /// The next free flight number for a copy of `g`'s table callsign
+    /// (callsign name index and flight number), among groups of its side;
+    /// `None` without a table callsign or above 9.
+    fn next_flight(&self, g: &RepoGroup) -> Option<i64> {
+        let u = g.group.units.first()?;
+        let name_index = callsign_part(u, 1)?;
+        let used = self
+            .groups
+            .values()
+            .filter(|o| o.side == g.side)
+            .flat_map(|o| o.group.units.iter())
+            .filter(|u| callsign_part(u, 1) == Some(name_index))
+            .filter_map(|u| callsign_part(u, 2))
+            .max()
+            .unwrap_or(0);
+        (used < 9).then_some(used + 1)
     }
 
     /// The file for group `g` named `name`: in the same folder, named as
@@ -1418,6 +1704,169 @@ mod tests {
         assert_eq!(u.extra.get("parking"), Some(&Value::Str("41".to_owned())));
         // Same airfield: the altitude is left alone.
         assert_eq!(u.alt, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Gives the Air group's unit a table callsign, a board number and the
+    /// Player skill, as the DCS editor writes them.
+    fn with_callsign(doc: &mut Document) {
+        let u = &mut doc.groups.get_mut(AIR).unwrap().group.units[0];
+        u.extra.insert(
+            "callsign",
+            dcs_lua::parse_value(r#"{ 3, 1, 1, name = "Colt11" }"#).unwrap(),
+        );
+        u.extra.insert("onboard_num", Value::Str("010".to_owned()));
+        u.skill = Some("Player".to_owned());
+        u.heading = Some(0.0);
+    }
+
+    fn callsign_name(u: &Unit) -> String {
+        u.extra
+            .get("callsign")
+            .unwrap()
+            .as_table()
+            .unwrap()
+            .get("name")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn duplicate_and_delete_groups() {
+        let dir = repo_dir("duplicate");
+        let mut doc = Document::open(&dir).unwrap();
+        with_callsign(&mut doc);
+
+        let files = doc.duplicate_group(AIR, 1000.0, 0.0, None).unwrap();
+        let new = files.last().unwrap().clone();
+        assert_eq!(new, "groups/blue/usa/plane/Air-2.lua");
+        let copy = doc.group(&new).unwrap().group.clone();
+        assert_eq!(copy.name, "Air-2");
+        assert_eq!(copy.group_id, 3);
+        let u = &copy.units[0];
+        assert_eq!((u.name.as_str(), u.unit_id), ("Air-2-1", 3));
+        assert_eq!(u.skill.as_deref(), Some("Client"));
+        assert_eq!(callsign_name(u), "Colt21");
+        // The whole route moved 1 km east.
+        let r = &copy.route.as_ref().unwrap().points;
+        assert_eq!((r[0].y, r[1].y), (1200.0, 7000.0));
+        assert_eq!(doc.undo_label(), Some("Duplicate Air"));
+
+        // A parked group's copy needs stands, and gets them.
+        assert!(
+            doc.duplicate_group(PARKED, 0.0, 0.0, None)
+                .unwrap_err()
+                .contains("parking")
+        );
+        let taken = Stand {
+            index: 3,
+            name: "12".into(),
+            x: 0.0,
+            y: 0.0,
+            alt: 30.0,
+        };
+        assert!(
+            doc.duplicate_group(PARKED, 0.0, 0.0, Some((25, vec![taken])))
+                .unwrap_err()
+                .contains("taken")
+        );
+        let free = Stand {
+            index: 4,
+            name: "13".into(),
+            x: 30.0,
+            y: 0.0,
+            alt: 30.0,
+        };
+        let files = doc
+            .duplicate_group(PARKED, 0.0, 0.0, Some((25, vec![free])))
+            .unwrap();
+        let parked = doc.group(files.last().unwrap()).unwrap().group.clone();
+        assert_eq!(parking_of(&parked.units[0]), Some(4));
+        assert_eq!(parked.units[0].x, 30.0);
+
+        // Saving writes the new files; undoing and saving removes them again.
+        doc.save(None).unwrap();
+        assert!(dir.join(&new).exists());
+        doc.delete_group(AIR).unwrap();
+        assert!(doc.group(AIR).is_none());
+        doc.save(None).unwrap();
+        assert!(!dir.join(AIR).exists());
+        doc.undo(); // delete
+        doc.undo(); // parked copy
+        doc.undo(); // air copy
+        assert!(doc.group(AIR).is_some() && doc.group(&new).is_none());
+        doc.save(None).unwrap();
+        assert!(dir.join(AIR).exists() && !dir.join(&new).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn add_and_remove_units() {
+        let dir = repo_dir("units");
+        let mut doc = Document::open(&dir).unwrap();
+        with_callsign(&mut doc);
+
+        doc.add_unit(AIR, None).unwrap();
+        let g = doc.group(AIR).unwrap().group.clone();
+        let u = &g.units[1];
+        assert_eq!((u.name.as_str(), u.unit_id), ("Air-2", 3));
+        assert_eq!(callsign_name(u), "Colt12");
+        assert_eq!(
+            u.extra.get("onboard_num").and_then(Value::as_str),
+            Some("011")
+        );
+        assert_eq!(u.skill.as_deref(), Some("Client"));
+        // Heading north: 40 m east (right) and 40 m south (behind).
+        assert_eq!((u.y, u.x), (240.0, 60.0));
+        for _ in 0..2 {
+            doc.add_unit(AIR, None).unwrap();
+        }
+        assert!(doc.add_unit(AIR, None).unwrap_err().contains("at most 4"));
+
+        // A parked group's new unit needs a stand.
+        assert!(
+            doc.add_unit(PARKED, None)
+                .unwrap_err()
+                .contains("parking spot")
+        );
+        let stands = vec![
+            Stand {
+                index: 3,
+                name: "12".into(),
+                x: 0.0,
+                y: 0.0,
+                alt: 30.0,
+            },
+            Stand {
+                index: 4,
+                name: "13".into(),
+                x: 30.0,
+                y: 0.0,
+                alt: 30.0,
+            },
+        ];
+        doc.add_unit(PARKED, Some((25, stands))).unwrap();
+        assert_eq!(
+            parking_of(&doc.group(PARKED).unwrap().group.units[1]),
+            Some(4)
+        );
+
+        // Removing the lead moves the group and its first waypoint to the new lead.
+        doc.remove_unit(AIR, 0).unwrap();
+        let g = doc.group(AIR).unwrap().group.clone();
+        assert_eq!(g.units.len(), 3);
+        assert_eq!((g.x, g.y), (Some(60.0), Some(240.0)));
+        let p = &g.route.as_ref().unwrap().points[0];
+        assert_eq!((p.x, p.y), (60.0, 240.0));
+        assert!(doc.remove_unit(PARKED, 5).is_err());
+        doc.remove_unit(PARKED, 1).unwrap();
+        assert!(
+            doc.remove_unit(PARKED, 0)
+                .unwrap_err()
+                .contains("at least one")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

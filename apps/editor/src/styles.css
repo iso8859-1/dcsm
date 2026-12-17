@@ -110,3 +110,9 @@ code { background: #eef0f3; padding: 0 3px; border-radius: 3px; }
   border: 1px solid #cdd3da; border-radius: 3px; background: #fff; cursor: pointer;
 }
 .props button.pick.active { background: #ffdc00; border-color: #c9a800; }
+.props .actions { display: flex; gap: 6px; margin: 8px 0 2px; }
+.props .actions button {
+  font: inherit; font-size: 12px; padding: 2px 8px;
+  border: 1px solid #cdd3da; border-radius: 3px; background: #fff; cursor: pointer;
+}
+.props .actions button:hover:not(:disabled) { background: #eef2f6; }

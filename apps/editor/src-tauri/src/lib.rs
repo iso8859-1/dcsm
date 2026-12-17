@@ -589,6 +589,60 @@ fn set_parking(
     })
 }
 
+/// Parking for a new or added unit: airfield and one stand per unit.
+#[derive(serde::Deserialize)]
+pub struct ParkingArg {
+    airbase: i64,
+    stands: Vec<doc::Stand>,
+}
+
+#[tauri::command]
+fn duplicate_group(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    east: f64,
+    north: f64,
+    parking: Option<ParkingArg>,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let parking = parking.map(|p| (p.airbase, p.stands));
+        let files = doc.duplicate_group(&file, east, north, parking)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+#[tauri::command]
+fn delete_group(state: tauri::State<'_, AppState>, file: String) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.delete_group(&file)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+#[tauri::command]
+fn add_unit(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    parking: Option<ParkingArg>,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.add_unit(&file, parking.map(|p| (p.airbase, p.stands)))?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+#[tauri::command]
+fn remove_unit(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    index: usize,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.remove_unit(&file, index)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
 #[tauri::command]
 fn undo(state: tauri::State<'_, AppState>) -> Result<EditResult, String> {
     with_doc(&state, |doc| {
@@ -754,6 +808,10 @@ pub fn run() {
             set_waypoint_props,
             set_start,
             set_parking,
+            duplicate_group,
+            delete_group,
+            add_unit,
+            remove_unit,
             undo,
             redo,
             save,

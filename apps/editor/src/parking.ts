@@ -110,3 +110,34 @@ export function standAt(airbases: Airbase[], east: number, north: number, maxDis
 }
 
 export const toParam = (s: Stand): StandParam => ({ index: s.index, name: s.name, x: s.north, y: s.east, alt: s.height });
+
+/// Free stands for a copy of a parked group, as near to it as possible.
+export function copyStands(g: Group, airbase: Airbase, groups: Group[], sizes: Sizes): Stand[] | string {
+  const copy: Group = { ...g, file: "" };
+  const lead = g.units[0];
+  const near = [...airbase.parking].sort(
+    (a, b) => Math.hypot(a.east - lead.east, a.north - lead.north) - Math.hypot(b.east - lead.east, b.north - lead.north),
+  );
+  const busy = taken(groups, airbase.id);
+  for (const first of near) {
+    if (busy.has(first.index) || misfit(first, copy, 0, sizes)) continue;
+    const r = groupStands(copy, airbase, first, groups, sizes);
+    if (typeof r !== "string") return r;
+  }
+  return `not enough free parking spots at ${airbase.name} for a copy`;
+}
+
+/// The group's stands plus a free one for a new unit (a copy of its last),
+/// as near to the last unit as possible.
+export function addedUnitStands(g: Group, airbase: Airbase, groups: Group[], sizes: Sizes): Stand[] | string {
+  const current = unitStands(g, airbase);
+  if (typeof current === "string") return current;
+  const last = current[current.length - 1];
+  const grown: Group = { ...g, units: [...g.units, g.units[g.units.length - 1]] };
+  const busy = taken(groups, airbase.id);
+  const next = airbase.parking
+    .filter((s) => !busy.has(s.index) && misfit(s, grown, g.units.length, sizes) == null)
+    .sort((a, b) => dist(a, last) - dist(b, last))[0];
+  if (!next) return `no free parking spot at ${airbase.name} for another ${g.units[g.units.length - 1].type}`;
+  return [...current, next];
+}

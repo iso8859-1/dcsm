@@ -152,14 +152,20 @@ export function PropertiesPanel(props: {
   onParkingPick: (on: boolean) => void;
   park: (airbase: number, stands: Stand[]) => void;
   sizes: Sizes;
+  unitIndex: number;
+  onSelectUnit: (index: number) => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onAddUnit: () => Promise<void>;
+  onRemoveUnit: (index: number) => void;
   setUnit: (index: number, p: UnitProps) => void;
   setWaypoint: (index: number, p: WaypointProps) => void;
   onError: (m: string) => void;
 }) {
   const { group: g, units } = props;
-  const [unitIndex, setUnitIndex] = useState(0);
-  useEffect(() => setUnitIndex(0), [g.file]);
-  const unit = g.units[Math.min(unitIndex, g.units.length - 1)];
+  const unitIndex = Math.max(0, Math.min(props.unitIndex, g.units.length - 1));
+  const setUnitIndex = props.onSelectUnit;
+  const unit = g.units[unitIndex];
   const air = isAir(g);
   const wp = props.waypoint != null ? g.route[props.waypoint] : undefined;
   const airbase = g.airbase != null ? props.airbases.find((a) => a.id === g.airbase && a.parking.length > 0) : undefined;
@@ -259,6 +265,14 @@ export function PropertiesPanel(props: {
           </Row>
         </>
       )}
+      <div className="actions">
+        <button onClick={props.onDuplicate} title="A copy beside it (parked groups: on the nearest free parking spots)">
+          Duplicate
+        </button>
+        <button onClick={props.onDelete} title="Ctrl+Z brings it back">
+          Delete group
+        </button>
+      </div>
 
       {unit && (
         <>
@@ -320,6 +334,25 @@ export function PropertiesPanel(props: {
               }}
             />
           </Row>
+          <div className="actions">
+            <button
+              disabled={air && g.units.length >= 4}
+              title={air && g.units.length >= 4 ? "An aircraft group has at most 4 units" : "A copy of the last unit (Insert key)"}
+              onClick={() => props.onAddUnit().then(() => setUnitIndex(g.units.length))}
+            >
+              Add unit
+            </button>
+            <button
+              disabled={g.units.length < 2}
+              title={g.units.length < 2 ? "A group needs at least one unit" : `Remove ${unit.name} (Delete key, when no waypoint is selected)`}
+              onClick={() => {
+                props.onRemoveUnit(unitIndex);
+                setUnitIndex(Math.max(0, unitIndex - 1));
+              }}
+            >
+              Remove unit
+            </button>
+          </div>
         </>
       )}
 

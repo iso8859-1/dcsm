@@ -11,7 +11,10 @@
 -- It also writes the sizes of all aircraft types from DCS's unit database
 -- (wing span or rotor diameter, length, height) to
 --   Saved Games\DCS\dcsm-terrain\aircraft.lua
--- for `dcsm terrain import`, so that only stands that fit are offered.
+-- for `dcsm terrain import`, so that only stands that fit are offered, and
+-- the unit types (display names, the countries that have them, defaults for
+-- new aircraft) and countries to
+--   Saved Games\DCS\dcsm-terrain\units.lua
 -- Everything runs protected; problems go to dcs.log.
 
 local MARKER = 'dcsm terrain export'
@@ -104,6 +107,129 @@ local function export_aircraft(dir)
     log_info('aircraft sizes: ' .. table.concat(report, '; '))
 end
 
+-- Lua literal for plain data (strings, numbers, booleans, tables).
+local function lit(v, depth)
+    depth = depth or 0
+    local t = type(v)
+    if t == 'string' then return string.format('%q', v) end
+    if t == 'number' then
+        if v == math.floor(v) and math.abs(v) < 1e15 then return string.format('%d', v) end
+        return string.format('%.6g', v)
+    end
+    if t == 'boolean' then return tostring(v) end
+    if t ~= 'table' or depth > 4 then return 'nil' end
+    local parts = {}
+    for i, x in ipairs(v) do parts[#parts + 1] = lit(x, depth + 1) end
+    local keys = {}
+    for k in pairs(v) do
+        if type(k) == 'string' then keys[#keys + 1] = k end
+    end
+    table.sort(keys)
+    for _, k in ipairs(keys) do parts[#parts + 1] = string.format('[%q] = %s', k, lit(v[k], depth + 1)) end
+    return '{ ' .. table.concat(parts, ', ') .. ' }'
+end
+
+local function key_list(t)
+    local keys = {}
+    for k, v in pairs(t or {}) do keys[#keys + 1] = tostring(k) .. ':' .. type(v) end
+    table.sort(keys)
+    return table.concat(keys, ' ')
+end
+
+-- Names of tasks in a DCS task list ({ { Name = 'CAP', ... }, ... }).
+local function task_names(list)
+    local out = {}
+    for _, t in ipairs(type(list) == 'table' and list or {}) do
+        if type(t) == 'table' and t.Name then out[#out + 1] = t.Name end
+    end
+    return out
+end
+
+local function export_units(dir)
+    local report = {}
+    local db = unit_db(report)
+    local lines = {}
+    local function line(s) lines[#lines + 1] = s end
+    line('units = {')
+    line('types = {')
+    local count = 0
+    local CATS = {
+        { 'Planes', 'Plane', 'plane' }, { 'Helicopters', 'Helicopter', 'helicopter' },
+        { 'Cars', 'Car', 'vehicle' }, { 'Ships', 'Ship', 'ship' },
+    }
+    local reported = {}
+    for _, c in ipairs(CATS) do
+        local list = db and db.Units[c[1]] and db.Units[c[1]][c[2]] or {}
+        for _, u in ipairs(list) do
+            if type(u) == 'table' and type(u.type) == 'string' then
+                if not reported[c[3]] then
+                    reported[c[3]] = true
+                    report[#report + 1] = c[3] .. ' fields: ' .. key_list(u)
+                end
+                local e = { category = c[3], name = u.DisplayName or u.Name or u.type }
+                if type(u.category) == 'string' then e.group = u.category end
+                if type(u.attribute) == 'table' then
+                    local a = {}
+                    for _, x in ipairs(u.attribute) do
+                        if type(x) == 'string' then a[#a + 1] = x end
+                    end
+                    e.attributes = a
+                end
+                if c[3] == 'plane' or c[3] == 'helicopter' then
+                    e.fuel = u.MaxFuelWeight or u.M_fuel_max
+                    local pc = u.passivCounterm
+                    if type(pc) == 'table' then
+                        e.chaff = type(pc.chaff) == 'table' and pc.chaff.default or nil
+                        e.flare = type(pc.flare) == 'table' and pc.flare.default or nil
+                    end
+                    e.tasks = task_names(u.Tasks)
+                    if type(u.DefaultTask) == 'table' then e.default_task = u.DefaultTask.Name end
+                    e.speed = u.V_opt
+                    e.max_alt = u.H_max
+                    e.player = u.HumanCockpit or nil
+                end
+                count = count + 1
+                line(string.format('[%q] = %s,', u.type, lit(e)))
+            end
+        end
+    end
+    line('},')
+    report[#report + 1] = count .. ' unit types'
+
+    -- Countries: id, name and the types each has.
+    line('countries = {')
+    local countries = db and (db.Countries or db.countries) or {}
+    local ncountries = 0
+    for _, c in ipairs(countries) do
+        if type(c) == 'table' then
+            if ncountries == 0 then report[#report + 1] = 'country fields: ' .. key_list(c) end
+            local types = {}
+            local units = c.Units or {}
+            for _, cat in ipairs(CATS) do
+                local list = units[cat[1]] and units[cat[1]][cat[2]] or {}
+                for _, u in ipairs(list) do
+                    local name = type(u) == 'table' and (u.Name or u.type) or u
+                    if type(name) == 'string' then types[#types + 1] = name end
+                end
+            end
+            ncountries = ncountries + 1
+            line(string.format('{ id = %s, name = %q, short = %q, types = %s },',
+                tostring(c.WorldID or c.id or -1), tostring(c.Name or c.name or ''),
+                tostring(c.ShortName or ''), lit(types)))
+        end
+    end
+    line('},')
+    line('}')
+    report[#report + 1] = ncountries .. ' countries'
+
+    local f = assert(io.open(dir .. 'units.lua', 'w'))
+    f:write('-- dcsm terrain: unit types and countries from DCS, written by the dcsm hook\n')
+    for _, r in ipairs(report) do f:write('-- ', r, '\n') end
+    f:write(table.concat(lines, '\n'), '\n')
+    f:close()
+    log_info('unit types: ' .. report[#report - 1] .. ', ' .. report[#report])
+end
+
 local function export()
     local ok, mission = pcall(function() return DCS.getCurrentMission().mission end)
     if not ok or type(mission) ~= 'table' then return end
@@ -144,6 +270,8 @@ local function export()
     lfs.mkdir(dir)
     local okA, errA = pcall(export_aircraft, dir)
     if not okA then log_info('aircraft sizes failed: ' .. tostring(errA)) end
+    local okU, errU = pcall(export_units, dir)
+    if not okU then log_info('unit types failed: ' .. tostring(errU)) end
     local path = dir .. theatre .. '_stands.lua'
     local f = assert(io.open(path, 'w'))
     f:write(table.concat(lines, '\n'), '\n')
