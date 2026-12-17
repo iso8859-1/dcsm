@@ -1,9 +1,9 @@
 // The map: terrain images, airfields, groups and routes, in flat map metres
 // (east, north) as DCS uses them.
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import DeckGL from "@deck.gl/react";
 import { OrthographicView, type OrthographicViewState, type PickingInfo } from "@deck.gl/core";
-import { BitmapLayer, PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
+import { BitmapLayer, PathLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { TileLayer } from "@deck.gl/geo-layers";
 import {
   terrainImageUrl,
@@ -15,6 +15,7 @@ import {
   type Unit,
   type Waypoint,
 } from "./api";
+import * as api from "./api";
 import { fits, groupStands, isAircraft, misfit, moveUnit, standAt, taken } from "./parking";
 
 export type ViewState = OrthographicViewState & { target: [number, number, number]; zoom: number };
@@ -167,6 +168,9 @@ export interface MapEdits {
   moveUnit: (file: string, index: number, east: number, north: number) => Promise<unknown>;
 }
 
+/// DCS's bridge types: MOST... ("bridge" in Russian), MSTIK (small bridge).
+const isBridge = (type: string) => type.startsWith("MOST") || type.startsWith("MSTIK");
+
 /// A parked unit that can be dragged to another stand.
 const parkedUnit = (g: Group, u: Unit) => isAircraft(g) && g.airbase != null && u.parking != null;
 
@@ -192,6 +196,9 @@ export function MapView(props: {
   /// Placing a new group of this category: a click puts it there (aircraft
   /// on a stand: parked there).
   placing: string | null;
+  /// Map layers: roads and railways; map objects (buildings, ...).
+  showRoads: boolean;
+  showObjects: boolean;
   /// Units to highlight (others fade), e.g. those of one mod.
   highlight: ((u: Unit) => boolean) | null;
   onPlace: (east: number, north: number, at: { airbase: Airbase; stand: Stand } | null) => void;
@@ -288,6 +295,25 @@ export function MapView(props: {
     if (!parkingFor) return [250, 250, 250, 200];
     return fits(d.stand, parkingFor, sizes) ? [70, 175, 95, 220] : [215, 215, 215, 120];
   };
+  // Roads, railways and map objects of the visible area, fetched as the view
+  // settles: lines below a quarter-map view, objects close in.
+  const [features, setFeatures] = useState<api.FeaturesView | null>(null);
+  const metresPerPixel = 1 / 2 ** zoom;
+  const objectsClose = metresPerPixel < 3;
+  const [cx, cy] = viewState.target as number[];
+  useEffect(() => {
+    if (!props.showRoads && !props.showObjects) return setFeatures(null);
+    if (metresPerPixel > 150) return setFeatures(null);
+    const t = setTimeout(() => {
+      const hw = window.innerWidth * metresPerPixel * 0.75;
+      const hh = window.innerHeight * metresPerPixel * 0.75;
+      api
+        .mapFeatures(theatre, cx - hw, cy - hh, cx + hw, cy + hh, metresPerPixel, props.showObjects && objectsClose)
+        .then(setFeatures, () => setFeatures(null));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [theatre, cx, cy, metresPerPixel, objectsClose, props.showRoads, props.showObjects]);
+
   const placingAir = props.placing === "plane" || props.placing === "helicopter";
   const showStands = zoom > -4 || props.parkingPick || placingAir;
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
@@ -330,6 +356,29 @@ export function MapView(props: {
             textureParameters: { minFilter: "linear", magFilter: "linear" },
           });
         },
+      }),
+    props.showRoads &&
+      new PathLayer<api.FeatureLine>({
+        id: "roads",
+        data: features?.lines ?? [],
+        getPath: (d) => d.path,
+        getColor: (d) => (d.rail ? [90, 70, 60, 230] : [250, 245, 230, 235]),
+        getWidth: (d) => (d.rail ? 2 : 2.5),
+        widthUnits: "pixels",
+        jointRounded: true,
+      }),
+    props.showObjects &&
+      objectsClose &&
+      new PolygonLayer<api.MapObject>({
+        id: "map-objects",
+        data: features?.objects ?? [],
+        getPolygon: (d) => d.outline,
+        getFillColor: (d) => (isBridge(d.type) ? [90, 120, 170, 230] : [190, 150, 110, 200]),
+        getLineColor: (d) => (isBridge(d.type) ? [40, 60, 110, 255] : [110, 80, 55, 255]),
+        lineWidthUnits: "pixels",
+        getLineWidth: 1,
+        stroked: true,
+        pickable: true,
       }),
     new PathLayer<RunwayLine>({
       id: "runways",
@@ -539,6 +588,10 @@ export function MapView(props: {
 
   const tooltip = (info: PickingInfo) => {
     if (dragRef.current) return null;
+    if (info.layer?.id === "map-objects" && info.object) {
+      const o = info.object as api.MapObject;
+      return `${isBridge(o.type) ? "Bridge: " : ""}${o.type}\nMap object ${o.id} · ${o.life} hit points`;
+    }
     const p = picked(info);
     if (!p) return null;
     if (p.kind === "unit") {

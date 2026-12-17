@@ -11,6 +11,9 @@
 --     x0, z0, nx, nz       the grid (x = x0 + i * step, z = z0 + j * step);
 --     or discover = { step, min, max, margin }: find the map's land area first
 --     airbases   true to export airfields (runways, parking)
+--     features   true: instead of heights, the map objects (buildings, bridges,
+--                ...) and the roads and railways in the grid's area; the grid
+--                spacing is that of the road search
 --
 -- Each job writes its own file, so the jobs finished before DCS is closed
 -- can be imported. Needs `io` in mission scripts: DCS removes it unless
@@ -193,9 +196,213 @@ local function grid_strips(x0, z0, step, nx, nz, label, on_piece)
 end
 
 -- The steps of one job. Each returns true when finished.
+-- Map objects and roads in the area of grid `g` (x0, z0, step, nx, nz).
+--
+-- Objects: searched box by box; written as
+--   t <type> <life> [<min x> <min y> <min z> <max x> <max y> <max z>]   once per type
+--   o <id> <type> <x> <z> <heading>
+-- Only objects inside the area are written (tiles share no objects).
+--
+-- Roads and railways: DCS has no list of them, only the closest road point
+-- and a route along roads. The centre of each grid cell is moved to the
+-- closest road (cells with none within a cell size are left out), and
+-- neighbouring cells are joined by DCS's route between their road points,
+-- unless it is a detour. Routes are written as
+--   r <roads|railroads> <x> <z> <x> <z> ...
+-- Cells along the far edges are joined to the next tile's first cells, so
+-- tiles connect; the import removes what overlaps.
+-- Footprint of an object whose type has no box in DCS: how far from its
+-- position a tiny search sphere still finds it, forward, back, right and
+-- left (binary search to 0.5 m, up to 64 m). Nil if the search only finds
+-- it at its position (then the search does not test its shape).
+local function measure(id, p, pos)
+    local function finds(dx, dz)
+        local q = { x = p.x + pos.x.x * dx + pos.z.x * dz, y = p.y + 1, z = p.z + pos.x.z * dx + pos.z.z * dz }
+        local found = false
+        world.searchObjects(Object.Category.SCENERY, { id = world.VolumeType.SPHERE,
+            params = { point = q, radius = 0.25 } }, function(o)
+            if o:getName() == id then found = true; return false end
+            return true
+        end)
+        return found
+    end
+    local function extent(ax, az)
+        if finds(ax * 64, az * 64) then return 64 end
+        local lo, hi = 0, 64
+        while hi - lo > 0.5 do
+            local mid = (lo + hi) / 2
+            if finds(ax * mid, az * mid) then lo = mid else hi = mid end
+        end
+        return lo
+    end
+    local front, back, right, left = extent(1, 0), extent(-1, 0), extent(0, 1), extent(0, -1)
+    if front + back < 1 and right + left < 1 then return nil end
+    return { -back, 0, -left, front, 0, right }
+end
+
+local function feature_steps(g, out, run)
+    local x1, z1 = g.x0 + g.nx * g.step, g.z0 + g.nz * g.step
+    local BOX = 5000
+    local boxes = {}
+    for bx = g.x0, x1 - 1, BOX do
+        for bz = g.z0, z1 - 1, BOX do boxes[#boxes + 1] = { bx, bz } end
+    end
+    local types, objects, b = {}, 0, 1
+    -- Types without a box in DCS: an example object each, measured after the box.
+    local unsized = {}
+    run(function()
+        local budget = 4
+        while b <= #boxes and budget > 0 do
+            local bx, bz = boxes[b][1], boxes[b][2]
+            local ex, ez = math.min(bx + BOX, x1), math.min(bz + BOX, z1)
+            local volume = { id = world.VolumeType.BOX, params = {
+                min = { x = bx, y = -1000, z = bz }, max = { x = ex, y = 10000, z = ez } } }
+            world.searchObjects(Object.Category.SCENERY, volume, function(obj)
+                local okP, pos = pcall(obj.getPosition, obj)
+                if not okP or not pos then return true end
+                local p = pos.p
+                if p.x < bx or p.x >= ex or p.z < bz or p.z >= ez then return true end
+                local t = obj:getTypeName()
+                if not types[t] then
+                    types[t] = true
+                    local okD, d = pcall(obj.getDesc, obj)
+                    local life = okD and d and d.life or 0
+                    local box = okD and d and d.box
+                    if box and box.min and box.max then
+                        out:write(string.format('t %s %s %.2f %.2f %.2f %.2f %.2f %.2f\n', t, ser(life),
+                            box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z))
+                    else
+                        unsized[#unsized + 1] = { t, life, obj:getName(), p, pos }
+                    end
+                end
+                local heading = math.atan2(pos.x.z, pos.x.x)
+                out:write(string.format('o %s %s %.1f %.1f %.4f\n', tostring(obj:getName()), t, p.x, p.z, heading))
+                objects = objects + 1
+                return true
+            end)
+            b, budget = b + 1, budget - 1
+            for _, u in ipairs(unsized) do
+                local okM, m = pcall(measure, u[3], u[4], u[5])
+                if okM and m then
+                    out:write(string.format('t %s %s %.2f %.2f %.2f %.2f %.2f %.2f\n', u[1], ser(u[2]),
+                        m[1], m[2], m[3], m[4], m[5], m[6]))
+                else
+                    out:write(string.format('t %s %s\n', u[1], ser(u[2])))
+                end
+            end
+            unsized = {}
+        end
+        msg(string.format('%smap objects: %d%% (%d)', job_label, math.floor(100 * (b - 1) / #boxes), objects), 5)
+        if b > #boxes then
+            log(objects .. ' map objects')
+            return true
+        end
+        return false
+    end)
+
+    for _, kind in ipairs({ 'roads', 'railroads' }) do
+        -- Road point per cell (one extra row and column: the next tile's).
+        -- Far from any road DCS takes long to find the closest one, so a
+        -- tile whose centre has no road within its reach is skipped, and so
+        -- are cells over water.
+        local snapped, i, j = {}, 0, 0
+        local any = nil
+        run(function()
+            if any == nil then
+                local cx, cz = g.x0 + g.nx * g.step / 2, g.z0 + g.nz * g.step / 2
+                local reach = math.max(g.nx, g.nz) * g.step * 0.75 + g.step
+                local ok, rx, rz = pcall(land.getClosestPointOnRoads, kind, cx, cz)
+                any = ok and type(rx) == 'number' and math.abs(rx - cx) <= reach and math.abs(rz - cz) <= reach
+                if not any then
+                    log('no ' .. kind .. ' in this tile')
+                    return true
+                end
+                return false
+            end
+            local budget = 25
+            while i <= g.nx and budget > 0 do
+                local cx, cz = g.x0 + (i + 0.5) * g.step, g.z0 + (j + 0.5) * g.step
+                local s = getSurfaceType({ x = cx, y = cz })
+                if s ~= land.SurfaceType.WATER and s ~= land.SurfaceType.SHALLOW_WATER then
+                    local ok, rx, rz = pcall(land.getClosestPointOnRoads, kind, cx, cz)
+                    if ok and type(rx) == 'number' and math.abs(rx - cx) <= g.step and math.abs(rz - cz) <= g.step then
+                        snapped[i * (g.nz + 1) + j] = { rx, rz }
+                    end
+                    budget = budget - 1
+                end
+                j = j + 1
+                if j > g.nz then
+                    j, i = 0, i + 1
+                    if i % 10 == 0 then
+                        msg(string.format('%s%s: finding roads %d%%', job_label, kind, math.floor(100 * i / (g.nx + 1))), 5)
+                    end
+                end
+            end
+            if i > g.nx then
+                log(kind .. ': road points found')
+                return true
+            end
+            return false
+        end)
+        -- Routes to the neighbours in +x and +z.
+        local pi, pj, routes = 0, 0, 0
+        local seen = {}
+        run(function()
+            local budget = 6
+            while pi < g.nx and budget > 0 do
+                local a = snapped[pi * (g.nz + 1) + pj]
+                if a then
+                    for _, n in ipairs({ { pi + 1, pj }, { pi, pj + 1 } }) do
+                        local bpt = snapped[n[1] * (g.nz + 1) + n[2]]
+                        local key = bpt and string.format('%.0f %.0f %.0f %.0f', a[1], a[2], bpt[1], bpt[2])
+                        if bpt and not seen[key] then
+                            seen[key] = true
+                            local d = math.sqrt((a[1] - bpt[1]) ^ 2 + (a[2] - bpt[2]) ^ 2)
+                            if d > 1 and d < 3 * g.step then
+                                budget = budget - 1
+                                local ok, path = pcall(land.findPathOnRoads, kind, a[1], a[2], bpt[1], bpt[2])
+                                if ok and type(path) == 'table' and #path >= 2 then
+                                    local len, pts = 0, {}
+                                    for m, q in ipairs(path) do
+                                        if m > 1 then
+                                            local r = path[m - 1]
+                                            len = len + math.sqrt((q.x - r.x) ^ 2 + (q.y - r.y) ^ 2)
+                                        end
+                                        pts[#pts + 1] = string.format('%.1f %.1f', q.x, q.y)
+                                    end
+                                    -- A long detour means the cells are not directly connected.
+                                    if len <= 2.5 * d + 200 then
+                                        out:write('r ', kind, ' ', table.concat(pts, ' '), '\n')
+                                        routes = routes + 1
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                pj = pj + 1
+                if pj >= g.nz then pj, pi = 0, pi + 1 end
+            end
+            msg(string.format('%s%s: %d%%', job_label, kind, math.floor(100 * pi / g.nx)), 5)
+            if pi >= g.nx then
+                log(routes .. ' ' .. kind .. ' routes')
+                return true
+            end
+            return false
+        end)
+    end
+end
+
 local function job_steps(job, out)
     local steps = {}
     local function run(fn) steps[#steps + 1] = fn end
+    if job.features then
+        local g = { x0 = job.x0, z0 = job.z0, step = job.step, nx = job.nx, nz = job.nz }
+        out:write(string.format('grid %s %s %s %d %d\n', ser(g.step), ser(g.x0), ser(g.z0), g.nx, g.nz))
+        feature_steps(g, out, run)
+        run(function() out:flush(); return true end)
+        return steps
+    end
     local grid = nil
     if job.discover then
         -- Find the map area on a coarse grid first. Outside the modelled map
@@ -286,7 +493,7 @@ local function start_job()
     out:write('dcsm-terrain ', FORMAT, '\n')
     out:write('theatre ', job.theatre, '\n')
     out:write('name ', job.name, '\n')
-    out:write('kind ', job.discover and 'overview' or 'tile', '\n')
+    out:write('kind ', job.features and 'features' or job.discover and 'overview' or 'tile', '\n')
     steps, current = job_steps(job, out), 1
     log('start: ' .. job.out)
     return true

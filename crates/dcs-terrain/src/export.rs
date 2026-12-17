@@ -61,7 +61,16 @@ pub struct ExportSpec {
     pub step: f64,
     pub area: Area,
     pub airbases: bool,
+    /// Map objects, roads and railways instead of heights (see
+    /// [`crate::features`]); the grid's cells are the road search's.
+    pub features: bool,
 }
+
+/// Map features: road search grid and tile size.
+pub const FEATURE_STEP: f64 = 1000.0;
+pub const FEATURE_TILE: f64 = 50_000.0;
+/// Seconds per road search cell (two routes at about 7 ms, where there are roads).
+const SECONDS_PER_FEATURE_CELL: f64 = 0.008;
 
 /// Tile size in metres for a resolution: the largest of a few round sizes
 /// that keeps a tile at a minute or two of sampling.
@@ -116,6 +125,24 @@ impl ExportSpec {
                 margin: DISCOVER_MARGIN,
             },
             airbases: true,
+            features: false,
+        }
+    }
+
+    /// Map features of one tile (`grid`: its corners as a point grid; the
+    /// export searches its cells).
+    pub fn features(theatre: &str, grid: GridSpec, out_dir: &Path) -> ExportSpec {
+        let place = format!("x{} z{}", km(grid.x0), km(grid.z0));
+        let stem = format!("{theatre}_features_{}", place.replace(' ', "_"));
+        ExportSpec {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} features {place}"),
+            out: out_path(out_dir, &stem),
+            stem,
+            step: grid.step,
+            area: Area::Grid(grid),
+            airbases: false,
+            features: true,
         }
     }
 
@@ -132,12 +159,16 @@ impl ExportSpec {
             step: grid.step,
             area: Area::Grid(grid),
             airbases: false,
+            features: false,
         }
     }
 
     /// Expected run time in seconds, if known (not for a discovering overview).
     pub fn estimated_seconds(&self) -> Option<f64> {
         match &self.area {
+            Area::Grid(g) if self.features => {
+                Some((g.nx - 1) as f64 * (g.nz - 1) as f64 * SECONDS_PER_FEATURE_CELL)
+            }
             Area::Grid(g) => Some(g.points() as f64 / SAMPLES_PER_SECOND),
             Area::Discover { .. } => None,
         }
@@ -165,11 +196,16 @@ impl ExportSpec {
                 t.insert("discover", Value::Table(d));
             }
             Area::Grid(g) => {
+                // Features: cells between the grid points.
+                let cells = usize::from(self.features);
                 t.insert("x0", Value::number(g.x0));
                 t.insert("z0", Value::number(g.z0));
-                t.insert("nx", Value::Int(g.nx as i64));
-                t.insert("nz", Value::Int(g.nz as i64));
+                t.insert("nx", Value::Int((g.nx - cells) as i64));
+                t.insert("nz", Value::Int((g.nz - cells) as i64));
             }
+        }
+        if self.features {
+            t.insert("features", Value::Bool(true));
         }
         t
     }
@@ -217,6 +253,19 @@ impl ExportMission {
             jobs: tiles
                 .iter()
                 .map(|g| ExportSpec::tile(theatre, *g, out_dir))
+                .collect(),
+        }
+    }
+
+    /// Map features of all these tiles in one mission.
+    pub fn all_features(theatre: &str, tiles: &[GridSpec], out_dir: &Path) -> ExportMission {
+        ExportMission {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} features all {} tiles", tiles.len()),
+            stem: format!("{theatre}_features_all"),
+            jobs: tiles
+                .iter()
+                .map(|g| ExportSpec::features(theatre, *g, out_dir))
                 .collect(),
         }
     }
@@ -276,7 +325,20 @@ impl ExportMission {
             Some(s) => format!("about {} minutes", (s / 60.0).ceil()),
             None => "about 1 to 3 minutes".to_owned(),
         };
+        let features = self.jobs.iter().any(|j| j.features);
         let what = match (self.jobs.as_slice(), grids.as_slice()) {
+            (_, [g]) if features => format!(
+                "the map objects (buildings, bridges, ...) and the roads and railways in the \
+                 area outlined on the map ({} x {} km)",
+                (g.x1() - g.x0) / 1000.0,
+                (g.z1() - g.z0) / 1000.0
+            ),
+            (_, gs) if features => format!(
+                "the map objects (buildings, bridges, ...) and the roads and railways in the {} \
+                 tiles outlined on the map, one after another (each tile is written as soon as \
+                 it is finished, so you can also stop early and import the finished ones)",
+                gs.len()
+            ),
             ([job], _) if matches!(job.area, Area::Discover { .. }) => {
                 "the land area of the map at 1 km, and the airfields (runways, parking)".to_owned()
             }
@@ -508,6 +570,36 @@ pub fn plan_tiles(overview: &Grid, step: f64, size: f64) -> Vec<GridSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feature_jobs_search_cells() {
+        let g = GridSpec {
+            x0: -50_000.0,
+            z0: 450_000.0,
+            step: FEATURE_STEP,
+            nx: 51,
+            nz: 51,
+        };
+        let spec = ExportSpec::features("Caucasus", g, Path::new("C:/out"));
+        assert_eq!(spec.stem, "Caucasus_features_x-50_z+450");
+        let t = spec.job_table();
+        assert_eq!(t.get("features").and_then(Value::as_bool), Some(true));
+        assert_eq!(t.get("nx").and_then(Value::as_i64), Some(50));
+        assert_eq!(
+            spec.estimated_seconds(),
+            Some(2500.0 * SECONDS_PER_FEATURE_CELL)
+        );
+        let script = spec.script();
+        let settings = &script[..script.find("-- dcsm terrain export").unwrap()];
+        assert!(
+            settings.contains("features") && settings.contains("true"),
+            "{settings}"
+        );
+        // Height tiles keep their points.
+        let tile = ExportSpec::tile("Caucasus", g, Path::new("C:/out")).job_table();
+        assert_eq!(tile.get("nx").and_then(Value::as_i64), Some(51));
+        assert!(tile.get("features").is_none());
+    }
 
     #[test]
     fn tile_sizes_keep_missions_short() {

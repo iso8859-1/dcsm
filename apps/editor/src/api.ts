@@ -166,6 +166,37 @@ export interface GridInfo {
   north: number;
 }
 
+/// Roads, railways and map objects in an area (see map_features).
+export interface FeatureLine {
+  rail: boolean;
+  /// [east, north] points.
+  path: [number, number][];
+}
+export interface MapObject {
+  id: number;
+  type: string;
+  east: number;
+  north: number;
+  life: number;
+  /// Footprint corners [east, north].
+  outline: [number, number][];
+}
+export interface FeaturesView {
+  lines: FeatureLine[];
+  objects: MapObject[];
+  truncated: boolean;
+  available: boolean;
+}
+export const mapFeatures = (
+  theatre: string,
+  west: number,
+  south: number,
+  east: number,
+  north: number,
+  tolerance: number,
+  objects: boolean,
+) => invoke<FeaturesView>("map_features", { theatre, west, south, east, north, tolerance, objects });
+
 export interface TerrainInfo {
   theatre: string;
   grids: GridInfo[];

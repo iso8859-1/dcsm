@@ -42,6 +42,10 @@ enum TerrainCommand {
         /// Make the overview mission again.
         #[arg(long)]
         overview: bool,
+        /// Map features instead of heights: map objects (buildings, bridges,
+        /// ...), roads and railways, in 50 km tiles with land.
+        #[arg(long)]
+        features: bool,
         /// Where to put the missions (default: Saved Games\DCS\Missions\dcsm-terrain\<map>).
         #[arg(long)]
         out: Option<PathBuf>,
@@ -92,9 +96,13 @@ pub fn run(args: TerrainArgs) -> Result<()> {
             step,
             tile,
             overview,
+            features,
             out,
         } => {
             let saved = saved_games(args.saved_games)?;
+            if features {
+                return feature_missions(&cache, &saved, &theatre, out);
+            }
             let tile = match tile {
                 Some(km) if km * 1000.0 >= step => km * 1000.0,
                 Some(_) => bail!("--tile must be at least one --step"),
@@ -208,6 +216,55 @@ fn missions(
     println!(
         "The missions need file access for mission scripts: in <DCS install>\\Scripts\\\
          MissionScripting.lua the line sanitizeModule('io') must be commented out."
+    );
+    Ok(())
+}
+
+/// Missions for the map features of a map, from its overview.
+fn feature_missions(
+    cache: &Cache,
+    saved: &Path,
+    theatre: &str,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    let out_dir = out.unwrap_or_else(|| saved.join("Missions").join("dcsm-terrain").join(theatre));
+    std::fs::create_dir_all(&out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+    let exports = export_dir(saved);
+    std::fs::create_dir_all(&exports).with_context(|| format!("creating {}", exports.display()))?;
+    let terrain = Terrain::load(&cache.root, theatre)?;
+    let Some(ov) = terrain.overview()? else {
+        bail!("no overview of {theatre} yet: run `dcsm terrain missions {theatre}` first");
+    };
+    let tiles = export::plan_tiles(&ov, export::FEATURE_STEP, export::FEATURE_TILE);
+    if tiles.is_empty() {
+        bail!("the overview of {theatre} has no land");
+    }
+    let write = |mission: &ExportMission| -> Result<()> {
+        let path = out_dir.join(format!("dcsm-terrain {}.miz", mission.stem));
+        mission
+            .mission()?
+            .save(&path)
+            .with_context(|| format!("writing {}", path.display()))
+    };
+    for g in &tiles {
+        write(&ExportMission::single(ExportSpec::features(
+            theatre, *g, &exports,
+        )))?;
+    }
+    let all = ExportMission::all_features(theatre, &tiles, &exports);
+    write(&all)?;
+    let seconds = all.estimated_seconds().unwrap_or(0.0);
+    println!(
+        "wrote {} map feature missions for {theatre} ({} km tiles), and one mission with all of \
+         them (\"dcsm-terrain {}.miz\"), to {}\n\
+         A tile takes up to about {} s (less where there are few roads), all together up to \
+         about {} min. Run the ones you need, then `dcsm terrain import`.",
+        tiles.len(),
+        export::FEATURE_TILE / 1000.0,
+        all.stem,
+        out_dir.display(),
+        (seconds / tiles.len() as f64).round(),
+        (seconds / 60.0).ceil()
     );
     Ok(())
 }
@@ -338,6 +395,33 @@ fn import(cache: &Cache, saved: &Path) -> Result<()> {
             .into_owned();
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
+        if dcs_terrain::features::is_features(&text) {
+            match dcs_terrain::features::parse(&text) {
+                Ok(export) => {
+                    cache
+                        .store_features(&export)
+                        .with_context(|| format!("storing {name}"))?;
+                    std::fs::remove_file(&path)
+                        .with_context(|| format!("deleting {}", path.display()))?;
+                    let f = &export.features;
+                    let routes = |k| f.lines.iter().filter(|l| l.kind == k).count();
+                    println!(
+                        "imported {name}: {} ({} map objects of {} types, {} road and {} railway routes)",
+                        export.theatre,
+                        f.objects.len(),
+                        f.types.len(),
+                        routes(dcs_terrain::features::LineKind::Road),
+                        routes(dcs_terrain::features::LineKind::Railway),
+                    );
+                    imported += 1;
+                }
+                Err(e) => {
+                    println!("skipped  {name}: {e}");
+                    skipped += 1;
+                }
+            }
+            continue;
+        }
         match dcs_terrain::file::parse(&text) {
             Ok(export) => {
                 cache

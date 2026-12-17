@@ -109,6 +109,9 @@ export function App() {
   // Placing a new group: the next click on the map.
   const [placing, setPlacing] = useState<NewGroupSpec | null>(null);
   const [countries, setCountries] = useState<api.CountryView[]>([]);
+  // Map layers, remembered.
+  const [showRoads, setShowRoads] = useState(() => localStorage.getItem("dcsm.roads") !== "0");
+  const [showObjects, setShowObjects] = useState(() => localStorage.getItem("dcsm.objects") !== "0");
   // A message in the footer for a while, e.g. after a build.
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
@@ -654,6 +657,22 @@ export function App() {
           </>
         )}
         <span className="spacer" />
+        <label title="Roads and railways (from dcsm terrain missions --features)">
+          <input
+            type="checkbox"
+            checked={showRoads}
+            onChange={(e) => (setShowRoads(e.target.checked), localStorage.setItem("dcsm.roads", e.target.checked ? "1" : "0"))}
+          />{" "}
+          Roads
+        </label>
+        <label title="Buildings, bridges and other map objects, when zoomed in (from dcsm terrain missions --features)">
+          <input
+            type="checkbox"
+            checked={showObjects}
+            onChange={(e) => (setShowObjects(e.target.checked), localStorage.setItem("dcsm.objects", e.target.checked ? "1" : "0"))}
+          />{" "}
+          Buildings
+        </label>
         <label>
           Map{" "}
           <select
@@ -784,6 +803,8 @@ export function App() {
           edits={edits}
           onError={setError}
           highlight={highlight}
+          showRoads={showRoads}
+          showObjects={showObjects}
           placing={placing ? placing.category : null}
           onPlace={placeGroup}
           parkingPick={parkingPick && selectedGroup != null}

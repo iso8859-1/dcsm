@@ -30,6 +30,7 @@ dcsm inspect  <file.miz>               entries and top-level mission structure
 dcsm check    <files or dirs...>       round-trip check of all Lua data
 dcsm catalog  <files or dirs...>       every key path in the data, with types and counts (TSV)
 dcsm terrain missions <map> [--step m] export missions for a map (overview first, then tiles)
+dcsm terrain missions <map> --features  export missions for map objects, roads and railways
 dcsm terrain import                    finished exports -> local terrain cache
 dcsm terrain hook [--remove]           DCS hook for parking stand names
 dcsm terrain info [<map>]              cached grids and airfields
@@ -109,6 +110,14 @@ reverse engineering them, so dcsm lets DCS itself sample its terrain:
    tiles one after another (at 100 m: Caucasus 12 tiles, Syria 16, GermanyCW
    12, Afghanistan 30). Run what you need, and import again: each tile is
    written when it is finished. `--tile <km>` sets another tile size.
+4. `dcsm terrain missions Caucasus --features` writes missions for the *map
+   features* in 50 km tiles with land: the map objects (buildings, bridges,
+   light poles, ...: DCS's id as used by triggers, type, position, heading,
+   size) and the roads and railways. DCS has no list of roads, so the mission
+   moves the centre of every 1 km cell to the closest road and joins
+   neighbouring cells with DCS's route along the roads; the import merges the
+   overlapping routes into one network. Up to about 20 s per tile (Caucasus:
+   267 tiles). Forests are not available to mission scripts.
 
 Queries use the finest grid at a point. The missions need file access for
 mission scripts: in `<DCS install>\Scripts\MissionScripting.lua` comment out

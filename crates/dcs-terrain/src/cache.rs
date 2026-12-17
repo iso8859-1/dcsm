@@ -166,6 +166,16 @@ impl Cache {
     }
 
     /// Theatres with cached data.
+    /// Stores a tile of map features (replacing an earlier export of it).
+    pub fn store_features(&self, export: &crate::features::FeatureExport) -> Result<()> {
+        crate::features::store(&theatre_dir(&self.root, &export.theatre)?, export)
+    }
+
+    /// The map features of a map, all tiles merged (empty without any).
+    pub fn features(&self, theatre: &str) -> Result<crate::features::Features> {
+        crate::features::load(&theatre_dir(&self.root, theatre)?)
+    }
+
     pub fn theatres(&self) -> Result<Vec<String>> {
         let mut out = Vec::new();
         match std::fs::read_dir(&self.root) {

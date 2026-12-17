@@ -31,6 +31,15 @@ pub struct AppState {
     doc: Mutex<Option<Document>>,
     /// Unit types and countries, loaded on first use.
     catalog: Mutex<Option<Arc<catalog::Catalog>>>,
+    /// Map objects, roads and railways per map, loaded on first use.
+    features: Mutex<HashMap<String, Arc<MapFeatures>>>,
+}
+
+/// A map's features with the bounds of each line, for area queries.
+pub struct MapFeatures {
+    features: dcs_terrain::features::Features,
+    /// Per line: min x, min z, max x, max z.
+    bounds: Vec<[f64; 4]>,
 }
 
 impl AppState {
@@ -40,7 +49,39 @@ impl AppState {
             terrains: Mutex::new(HashMap::new()),
             doc: Mutex::new(None),
             catalog: Mutex::new(None),
+            features: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn features(&self, theatre: &str) -> Result<Arc<MapFeatures>, String> {
+        let mut all = self.features.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = all.get(theatre) {
+            return Ok(f.clone());
+        }
+        let features = match &self.cache_root {
+            Some(root) => dcs_terrain::cache::Cache::new(root)
+                .features(theatre)
+                .map_err(|e| e.to_string())?,
+            None => Default::default(),
+        };
+        let bounds = features
+            .lines
+            .iter()
+            .map(|l| {
+                l.points.iter().fold(
+                    [
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ],
+                    |b, &(x, z)| [b[0].min(x), b[1].min(z), b[2].max(x), b[3].max(z)],
+                )
+            })
+            .collect();
+        let f = Arc::new(MapFeatures { features, bounds });
+        all.insert(theatre.to_owned(), f.clone());
+        Ok(f)
     }
 
     /// Unit types and countries from the cache (empty without them).
@@ -937,6 +978,104 @@ fn build_miz(state: tauri::State<'_, AppState>, to: String) -> Result<BuildView,
     Ok(BuildView { path: to, warnings })
 }
 
+/// A road or railway: points `[east, north]`.
+#[derive(Serialize, Debug)]
+pub struct LineView {
+    pub rail: bool,
+    pub path: Vec<[f64; 2]>,
+}
+
+/// A map object: footprint corners `[east, north]` (a small square if DCS
+/// gives no size).
+#[derive(Serialize, Debug)]
+pub struct MapObjectView {
+    pub id: u64,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub east: f64,
+    pub north: f64,
+    pub life: f32,
+    pub outline: Vec<[f64; 2]>,
+}
+
+#[derive(Serialize, Debug, Default)]
+pub struct FeaturesView {
+    pub lines: Vec<LineView>,
+    pub objects: Vec<MapObjectView>,
+    /// More objects in the area than were sent.
+    pub truncated: bool,
+    /// The map has feature data at all.
+    pub available: bool,
+}
+
+/// Most map objects per query.
+const MAX_OBJECTS: usize = 30_000;
+
+/// Roads and railways in an area (simplified to `tolerance` metres), and
+/// with `objects` its map objects.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+// Async: off the UI thread (the first query of a map loads its features).
+async fn map_features(
+    state: tauri::State<'_, AppState>,
+    theatre: String,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    tolerance: f64,
+    objects: bool,
+) -> Result<FeaturesView, String> {
+    let f = state.features(&theatre)?;
+    let mut view = FeaturesView {
+        available: !f.features.lines.is_empty() || !f.features.objects.is_empty(),
+        ..Default::default()
+    };
+    for (l, b) in f.features.lines.iter().zip(&f.bounds) {
+        if b[2] < south || b[0] > north || b[3] < west || b[1] > east {
+            continue;
+        }
+        let pts = dcs_terrain::features::simplify(&l.points, tolerance.max(0.0));
+        view.lines.push(LineView {
+            rail: l.kind == dcs_terrain::features::LineKind::Railway,
+            path: pts.iter().map(|&(x, z)| [z, x]).collect(),
+        });
+    }
+    if objects {
+        for o in &f.features.objects {
+            if o.x < south || o.x > north || o.z < west || o.z > east {
+                continue;
+            }
+            if view.objects.len() >= MAX_OBJECTS {
+                view.truncated = true;
+                break;
+            }
+            let t = &f.features.types[o.kind];
+            let [x0, _, z0, x1, _, z1] = t.bounds.unwrap_or([-2.0, 0.0, -2.0, 2.0, 0.0, 2.0]);
+            let (s, c) = (o.heading as f64).sin_cos();
+            // Corners in the object's axes (x forward, z right) onto the map.
+            let corner = |fx: f32, rz: f32| {
+                let (fx, rz) = (fx as f64, rz as f64);
+                [o.z + fx * s + rz * c, o.x + fx * c - rz * s]
+            };
+            view.objects.push(MapObjectView {
+                id: o.id,
+                type_name: t.name.clone(),
+                east: o.z,
+                north: o.x,
+                life: t.life,
+                outline: vec![
+                    corner(x0, z0),
+                    corner(x1, z0),
+                    corner(x1, z1),
+                    corner(x0, z1),
+                ],
+            });
+        }
+    }
+    Ok(view)
+}
+
 #[tauri::command]
 fn terrain_info(state: tauri::State<'_, AppState>, theatre: String) -> Result<TerrainView, String> {
     let mut view = terrain_view(&*state.terrain(&theatre)?);
@@ -1041,6 +1180,7 @@ pub fn run() {
             set_start,
             set_parking,
             build_miz,
+            map_features,
             move_unit,
             unit_modules,
             mission_countries,
