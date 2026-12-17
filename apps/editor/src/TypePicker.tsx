@@ -5,6 +5,8 @@ import * as api from "./api";
 import type { TypeInfo } from "./api";
 
 const cache = new Map<string, Promise<TypeInfo[]>>();
+/// Filters kept while a picker is not shown, by its `remember` key.
+const filters = new Map<string, string>();
 
 /// Types of a country and category (cached).
 export function loadTypes(country: string, category: string): Promise<TypeInfo[]> {
@@ -26,9 +28,15 @@ export function TypePicker(props: {
   onError: (m: string) => void;
   /// A click on the chosen type picks it again.
   repick?: boolean;
+  /// Keep the filter under this key while the picker is hidden.
+  remember?: string;
 }) {
   const [types, setTypes] = useState<TypeInfo[]>([]);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilterState] = useState(() => (props.remember ? (filters.get(props.remember) ?? "") : ""));
+  const setFilter = (f: string) => {
+    setFilterState(f);
+    if (props.remember) filters.set(props.remember, f);
+  };
   useEffect(() => {
     let live = true;
     loadTypes(props.country, props.category).then(

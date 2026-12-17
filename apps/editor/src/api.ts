@@ -207,7 +207,14 @@ export interface ParkingArg {
 export const duplicateGroup = (file: string, east: number, north: number, parking: ParkingArg | null) =>
   invoke<EditResult>("duplicate_group", { file, east, north, parking });
 export const deleteGroup = (file: string) => invoke<EditResult>("delete_group", { file });
-export const addUnit = (file: string, parking: ParkingArg | null) => invoke<EditResult>("add_unit", { file, parking });
+/// Adds a unit like the group's last one, of another type if given (ground units, ships).
+export const addUnit = (file: string, parking: ParkingArg | null, typeName: string | null = null) =>
+  invoke<EditResult>("add_unit", { file, parking, typeName });
+/// Moves one unit on its own (the first unit takes the group along).
+export const moveUnit = (file: string, index: number, east: number, north: number) =>
+  invoke<EditResult>("move_unit", { file, index, east, north });
+/// The mod each unit type of one comes from (type -> module).
+export const unitModules = () => invoke<Record<string, string>>("unit_modules");
 export const removeUnit = (file: string, index: number) => invoke<EditResult>("remove_unit", { file, index });
 /// A unit type from DCS's unit database.
 export interface TypeInfo {

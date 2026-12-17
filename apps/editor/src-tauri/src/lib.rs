@@ -783,11 +783,49 @@ fn add_unit(
     state: tauri::State<'_, AppState>,
     file: String,
     parking: Option<ParkingArg>,
+    type_name: Option<String>,
 ) -> Result<EditResult, String> {
+    let typed = match &type_name {
+        Some(t) => Some((type_info(&state, t)?, state.catalog()?)),
+        None => None,
+    };
     with_doc(&state, |doc| {
-        let files = doc.add_unit(&file, parking.map(|p| (p.airbase, p.stands)))?;
+        let country = doc
+            .group(&file)
+            .map(|g| g.country.clone())
+            .unwrap_or_default();
+        let of_type = typed
+            .as_ref()
+            .map(|(info, c)| (info, c.has(&country, &info.type_name)));
+        let files = doc.add_unit(&file, parking.map(|p| (p.airbase, p.stands)), of_type)?;
         Ok(edit_result(doc, &files))
     })
+}
+
+/// Moves one unit of a group on its own.
+#[tauri::command]
+fn move_unit(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    index: usize,
+    east: f64,
+    north: f64,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.move_unit(&file, index, east, north)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// The module (mod) each unit type of one comes from, for finding a mod's
+/// units; empty without module data.
+#[tauri::command]
+fn unit_modules(state: tauri::State<'_, AppState>) -> Result<HashMap<String, String>, String> {
+    let c = state.catalog()?;
+    Ok(c.types
+        .values()
+        .filter_map(|t| Some((t.type_name.clone(), t.required.clone()?)))
+        .collect())
 }
 
 #[tauri::command]
@@ -1003,6 +1041,8 @@ pub fn run() {
             set_start,
             set_parking,
             build_miz,
+            move_unit,
+            unit_modules,
             mission_countries,
             unit_types,
             set_unit_type,

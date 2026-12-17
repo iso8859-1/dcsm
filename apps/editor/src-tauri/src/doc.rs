@@ -1280,15 +1280,33 @@ impl Document {
     /// board number, `Client` instead of `Player`. It stands beside and
     /// behind the last unit, or for a parked group on the stands given (one
     /// per unit, the new one last).
+    /// Adds a unit like the group's last one, of type `of_type` if given
+    /// (ground units and ships only: a flight has one type), with whether
+    /// the country has that type.
     pub fn add_unit(
         &mut self,
         file: &str,
         parking: Option<(i64, Vec<Stand>)>,
+        of_type: Option<(&crate::catalog::TypeInfo, Option<bool>)>,
     ) -> Result<Vec<String>, String> {
         self.change(file, |doc, g| {
             let air = matches!(g.category, Category::Plane | Category::Helicopter);
             if air && g.group.units.len() >= 4 {
                 return Err("an aircraft group has at most 4 units".to_owned());
+            }
+            if let Some((info, has)) = of_type {
+                if air {
+                    return Err("the units of a flight have one type".to_owned());
+                }
+                if info.category != g.category.key() {
+                    return Err(format!("{} is not a {}", info.name, g.category.key()));
+                }
+                if has == Some(false) {
+                    return Err(format!(
+                        "{} does not have {} (DCS would leave it out)",
+                        g.country, info.name
+                    ));
+                }
             }
             let last = g.group.units.last().ok_or("it has no units")?;
             let mut u = last.clone();
@@ -1311,6 +1329,12 @@ impl Document {
             let (fe, f_n) = (h.sin(), h.cos());
             u.y += (f_n - fe) * spacing; // east: right (cos) minus forward (sin)
             u.x += (-fe - f_n) * spacing; // north: right (-sin) minus forward (cos)
+            if let Some((info, _)) = of_type
+                && u.type_name != info.type_name
+            {
+                u.type_name = info.type_name.clone();
+                u.extra.remove("livery_id");
+            }
             let mut after = g.clone();
             after.group.units.push(u);
             if let Some((airbase, stands)) = &parking {
@@ -1319,6 +1343,54 @@ impl Document {
                 return Err("a parked group's new unit needs a parking spot".to_owned());
             }
             Ok((format!("Add a unit to {}", g.group.name), after))
+        })
+    }
+
+    /// Moves unit `index` alone to (`east`, `north`). The first unit takes
+    /// the group's position and first waypoint along if they were at it,
+    /// as in the DCS editor.
+    pub fn move_unit(
+        &mut self,
+        file: &str,
+        index: usize,
+        east: f64,
+        north: f64,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |_, g| {
+            if let Some(reason) = locked(&g.group) {
+                return Err(reason);
+            }
+            let old = g
+                .group
+                .units
+                .get(index)
+                .ok_or_else(|| format!("it has no unit {}", index + 1))?;
+            let (ox, oy) = (old.x, old.y);
+            let near = |x: f64, y: f64| (x - ox).abs() < 0.5 && (y - oy).abs() < 0.5;
+            let mut after = g.clone();
+            let u = &mut after.group.units[index];
+            u.x = north;
+            u.y = east;
+            let name = u.name.clone();
+            if index == 0 {
+                if let (Some(x), Some(y)) = (after.group.x, after.group.y)
+                    && near(x, y)
+                {
+                    after.group.x = Some(north);
+                    after.group.y = Some(east);
+                }
+                if let Some(p) = after
+                    .group
+                    .route
+                    .as_mut()
+                    .and_then(|r| r.points.first_mut())
+                    && near(p.x, p.y)
+                {
+                    p.x = north;
+                    p.y = east;
+                }
+            }
+            Ok((format!("Move {name}"), after))
         })
     }
 
@@ -2478,7 +2550,7 @@ mod tests {
         let mut doc = Document::open(&dir).unwrap();
         with_callsign(&mut doc);
 
-        doc.add_unit(AIR, None).unwrap();
+        doc.add_unit(AIR, None, None).unwrap();
         let g = doc.group(AIR).unwrap().group.clone();
         let u = &g.units[1];
         assert_eq!((u.name.as_str(), u.unit_id), ("Air-2", 3));
@@ -2491,13 +2563,17 @@ mod tests {
         // Heading north: 40 m east (right) and 40 m south (behind).
         assert_eq!((u.y, u.x), (240.0, 60.0));
         for _ in 0..2 {
-            doc.add_unit(AIR, None).unwrap();
+            doc.add_unit(AIR, None, None).unwrap();
         }
-        assert!(doc.add_unit(AIR, None).unwrap_err().contains("at most 4"));
+        assert!(
+            doc.add_unit(AIR, None, None)
+                .unwrap_err()
+                .contains("at most 4")
+        );
 
         // A parked group's new unit needs a stand.
         assert!(
-            doc.add_unit(PARKED, None)
+            doc.add_unit(PARKED, None, None)
                 .unwrap_err()
                 .contains("parking spot")
         );
@@ -2517,7 +2593,7 @@ mod tests {
                 alt: 30.0,
             },
         ];
-        doc.add_unit(PARKED, Some((25, stands))).unwrap();
+        doc.add_unit(PARKED, Some((25, stands)), None).unwrap();
         assert_eq!(
             parking_of(&doc.group(PARKED).unwrap().group.units[1]),
             Some(4)
@@ -2562,7 +2638,7 @@ mod tests {
         let dir = repo_dir("types");
         let mut doc = Document::open(&dir).unwrap();
         with_callsign(&mut doc);
-        doc.add_unit(AIR, None).unwrap();
+        doc.add_unit(AIR, None, None).unwrap();
         // A task DCS added for the old type, and one of the mission maker.
         let p = &mut doc
             .groups
@@ -2729,6 +2805,67 @@ mod tests {
         doc.save(None).unwrap();
         let reopened = Document::open(&dir).unwrap();
         assert_eq!(reopened.groups().count(), 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mixed_ground_groups() {
+        let dir = repo_dir("mixed");
+        let mut doc = Document::open(&dir).unwrap();
+        doc.repo.insert(
+            MISSION,
+            r#"mission = { coalition = { blue = { country = { { id = 2, name = "USA" } } } } }"#,
+        );
+        let launcher = type_info("Hawk ln", "vehicle");
+        let files = doc
+            .new_group(
+                "blue",
+                "USA",
+                &launcher,
+                1000.0,
+                2000.0,
+                Some(100.0),
+                None,
+                None,
+            )
+            .unwrap();
+        let site = files.last().unwrap().clone();
+        // A radar in the same group.
+        let radar = type_info("Hawk sr", "vehicle");
+        doc.add_unit(&site, None, Some((&radar, Some(true))))
+            .unwrap();
+        let g = doc.group(&site).unwrap();
+        let types: Vec<&str> = g.group.units.iter().map(|u| u.type_name.as_str()).collect();
+        assert_eq!(types, ["Hawk ln", "Hawk sr"]);
+        // Not a type of the country, or of another category: refused.
+        assert!(
+            doc.add_unit(&site, None, Some((&radar, Some(false))))
+                .is_err()
+        );
+        assert!(
+            doc.add_unit(&site, None, Some((&type_info("F-15C", "plane"), None)))
+                .is_err()
+        );
+        // Aircraft keep one type per flight.
+        assert!(
+            doc.add_unit(AIR, None, Some((&type_info("F-15C", "plane"), None)))
+                .is_err()
+        );
+
+        // Moving the radar alone leaves the group where it is.
+        doc.move_unit(&site, 1, 2100.0, 1100.0).unwrap();
+        let g = doc.group(&site).unwrap();
+        assert_eq!((g.group.units[1].y, g.group.units[1].x), (2100.0, 1100.0));
+        assert_eq!((g.group.y, g.group.x), (Some(2000.0), Some(1000.0)));
+        // Moving the launcher (first unit) takes the group and waypoint 0 along.
+        doc.move_unit(&site, 0, 2050.0, 950.0).unwrap();
+        let g = doc.group(&site).unwrap();
+        assert_eq!((g.group.y, g.group.x), (Some(2050.0), Some(950.0)));
+        let p = &g.group.route.as_ref().unwrap().points[0];
+        assert_eq!((p.y, p.x), (2050.0, 950.0));
+        assert_eq!((g.group.units[1].y, g.group.units[1].x), (2100.0, 1100.0));
+        // A parked unit is moved by its parking spot, not freely.
+        assert!(doc.move_unit(PARKED, 0, 0.0, 0.0).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

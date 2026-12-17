@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { Airbase, Group, GroupProps, Stand, Start, UnitProps, WaypointProps } from "./api";
 import { fits, moveUnit, taken, type Sizes } from "./parking";
 import { TypePicker } from "./TypePicker";
+import { HeadingDial } from "./HeadingDial";
 
 export type Units = "metric" | "imperial";
 
@@ -161,7 +162,8 @@ export function PropertiesPanel(props: {
   country: string;
   onDuplicate: () => void;
   onDelete: () => void;
-  onAddUnit: () => Promise<void>;
+  /// Adds a unit like the last one, or of `type` (ground units, ships).
+  onAddUnit: (type?: string) => Promise<void>;
   onRemoveUnit: (index: number) => void;
   setUnit: (index: number, p: UnitProps) => void;
   setWaypoint: (index: number, p: WaypointProps) => void;
@@ -300,17 +302,33 @@ export function PropertiesPanel(props: {
           </Row>
           <Row label="Type" title={unit.type}>
             <span className="value">{unit.type}</span>
-            <button className="pick" onClick={(e) => (e.preventDefault(), setPicking(!picking))}>
-              {picking ? "Cancel" : "Change…"}
-            </button>
+            {air && (
+              <button className="pick" onClick={(e) => (e.preventDefault(), setPicking(!picking))}>
+                {picking ? "Cancel" : "Change…"}
+              </button>
+            )}
           </Row>
-          {picking && (
+          {!air && (
+            // Ground units and ships: each unit has its own type, chosen here.
+            <TypePicker
+              country={props.country}
+              category={g.category}
+              value={unit.type}
+              remember={`type-${g.category}`}
+              onPick={(t) => {
+                if (t.type !== unit.type) props.setUnitType(unitIndex, t.type);
+              }}
+              onError={props.onError}
+            />
+          )}
+          {air && picking && (
             <>
               {air && <p className="note hint">Changes the type of the whole flight; payload and livery go back to DCS's defaults.</p>}
               <TypePicker
                 country={props.country}
                 category={g.category}
                 value={unit.type}
+                remember={`change-${g.category}`}
                 onPick={(t) => {
                   setPicking(false);
                   if (t.type !== unit.type) props.setUnitType(unitIndex, t.type);
@@ -349,20 +367,23 @@ export function PropertiesPanel(props: {
             </select>
           </Row>
           <Row label="Heading">
-            <Field
-              number
-              value={round(unit.heading)}
-              suffix="°"
-              onApply={(t) => {
-                const v = num(t, props.onError);
-                if (v != null) props.setUnit(unitIndex, { heading: v });
-              }}
-            />
+            <div className="heading-row">
+              <HeadingDial value={unit.heading} onChange={(v) => props.setUnit(unitIndex, { heading: v })} />
+              <Field
+                number
+                value={round(unit.heading)}
+                suffix="°"
+                onApply={(t) => {
+                  const v = num(t, props.onError);
+                  if (v != null) props.setUnit(unitIndex, { heading: v });
+                }}
+              />
+            </div>
           </Row>
           <div className="actions">
             <button
               disabled={air && g.units.length >= 4}
-              title={air && g.units.length >= 4 ? "An aircraft group has at most 4 units" : "A copy of the last unit (Insert key)"}
+              title={air && g.units.length >= 4 ? "An aircraft group has at most 4 units" : air ? "A copy of the last unit (Insert key)" : "A copy of the last unit, selected: then click its type above (Insert key)"}
               onClick={() => props.onAddUnit().then(() => setUnitIndex(g.units.length))}
             >
               Add unit
@@ -378,6 +399,9 @@ export function PropertiesPanel(props: {
               Remove unit
             </button>
           </div>
+          {!air && g.units.length > 1 && (
+            <p className="note hint">Alt+drag a unit on the map to move it alone.</p>
+          )}
         </>
       )}
 

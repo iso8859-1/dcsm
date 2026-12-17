@@ -105,7 +105,8 @@ type Drag = {
   offset: [number, number];
 } & (
   | { kind: "group"; wholeRoute: boolean }
-  | { kind: "unit"; unit: number }
+  /// A parked unit (dropped on a stand) or, `free`, any unit moved alone.
+  | { kind: "unit"; unit: number; free?: boolean }
   | { kind: "waypoint"; index: number }
   | { kind: "insert"; index: number; position: [number, number] }
 );
@@ -162,6 +163,8 @@ export interface MapEdits {
   insertWaypoint: (file: string, index: number, east: number, north: number) => Promise<unknown>;
   /// Puts a group's units on these stands of airfield `airbase`.
   park: (file: string, airbase: number, stands: Stand[]) => Promise<unknown>;
+  /// Moves one unit alone.
+  moveUnit: (file: string, index: number, east: number, north: number) => Promise<unknown>;
 }
 
 /// A parked unit that can be dragged to another stand.
@@ -189,6 +192,8 @@ export function MapView(props: {
   /// Placing a new group of this category: a click puts it there (aircraft
   /// on a stand: parked there).
   placing: string | null;
+  /// Units to highlight (others fade), e.g. those of one mod.
+  highlight: ((u: Unit) => boolean) | null;
   onPlace: (east: number, north: number, at: { airbase: Airbase; stand: Stand } | null) => void;
 }) {
   const { theatre, terrain, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
@@ -432,19 +437,52 @@ export function MapView(props: {
       lineWidthUnits: "pixels",
       getLineWidth: 2.5,
     }),
+    // Where the selected group's units face: a short line, 22 px long.
+    new PathLayer<UnitPoint>({
+      id: "unit-headings",
+      data: units.filter((d) => d.group.file === selectedFile),
+      getPath: (d) => {
+        const len = 22 / 2 ** (zoom as number);
+        const a = (d.unit.heading * Math.PI) / 180;
+        return [
+          [d.unit.east, d.unit.north],
+          [d.unit.east + Math.sin(a) * len, d.unit.north + Math.cos(a) * len],
+        ];
+      },
+      getColor: [255, 220, 0],
+      getWidth: 2.5,
+      widthUnits: "pixels",
+      capRounded: true,
+      updateTriggers: { getPath: zoom },
+    }),
     new ScatterplotLayer<UnitPoint>({
       id: "units",
       data: units,
       getPosition: (d) => [d.unit.east, d.unit.north],
-      getRadius: (d) => (d.group.file === selectedFile ? 6 : 4.5),
+      getRadius: (d) => (d.group.file === selectedFile ? 6 : props.highlight?.(d.unit) ? 6.5 : 4.5),
       radiusUnits: "pixels",
-      getFillColor: (d) => sideColor(d.group.side),
-      getLineColor: (d) => (d.group.file === selectedFile ? [255, 220, 0] : [255, 255, 255]),
+      getFillColor: (d) => {
+        const faded = props.highlight && !props.highlight(d.unit) && d.group.file !== selectedFile;
+        return [...sideColor(d.group.side), faded ? 70 : 255] as [number, number, number, number];
+      },
+      getLineColor: (d) =>
+        d.group.file === selectedFile
+          ? [255, 220, 0]
+          : props.highlight?.(d.unit)
+            ? [230, 40, 200]
+            : props.highlight
+              ? [255, 255, 255, 70]
+              : [255, 255, 255],
       lineWidthUnits: "pixels",
-      getLineWidth: (d) => (d.group.file === selectedFile ? 2.5 : 1),
+      getLineWidth: (d) => (d.group.file === selectedFile ? 2.5 : props.highlight?.(d.unit) ? 2.5 : 1),
       stroked: true,
       pickable: true,
-      updateTriggers: { getRadius: selectedFile, getLineColor: selectedFile, getLineWidth: selectedFile },
+      updateTriggers: {
+        getRadius: [selectedFile, props.highlight],
+        getFillColor: [selectedFile, props.highlight],
+        getLineColor: [selectedFile, props.highlight],
+        getLineWidth: [selectedFile, props.highlight],
+      },
     }),
     // Numbers of the selected group's units, as in the properties panel.
     new TextLayer<{ unit: Unit; index: number }>({
@@ -509,7 +547,9 @@ export function MapView(props: {
         ? `\nOn parking spot ${u.parking_id ?? u.parking}: drag onto another free spot`
         : p.u.group.locked
           ? "\nStarts at an airfield, FARP or ship: change its start to move it"
-          : "";
+          : p.u.group.units.length > 1
+            ? "\nDrag: move the group · Alt+drag: move this unit alone"
+            : "";
       return `${p.u.group.name}\n${u.name}: ${u.type}${lock}`;
     }
     if (p.kind === "stand") {
@@ -537,6 +577,10 @@ export function MapView(props: {
     if (d.kind === "group") {
       if (de === 0 && dn === 0) return done();
       edits.moveGroup(d.file, de, dn, d.wholeRoute).finally(done);
+    } else if (d.kind === "unit" && d.free) {
+      const u = mission?.groups.find((x) => x.file === d.file)?.units[d.unit];
+      if (!u || (de === 0 && dn === 0)) return done();
+      edits.moveUnit(d.file, d.unit, u.east + de, u.north + dn).finally(done);
     } else if (d.kind === "unit") {
       const g = mission?.groups.find((x) => x.file === d.file);
       const u = g?.units[d.unit];
@@ -642,7 +686,15 @@ export function MapView(props: {
             return;
           }
           if (p.u.group.locked) return props.onError(`${p.u.group.name}: ${p.u.group.locked}`);
-          const shift = !!(event.srcEvent as PointerEvent | undefined)?.shiftKey;
+          const src = event.srcEvent as PointerEvent | undefined;
+          if (src?.altKey && p.u.group.units.length > 1) {
+            const unit = p.u.group.units.indexOf(p.u.unit);
+            d = { kind: "unit", file: p.u.group.file, start, offset: [0, 0], unit, free: true };
+            dragRef.current = d;
+            setDrag(d);
+            return;
+          }
+          const shift = !!src?.shiftKey;
           d = { kind: "group", file: p.u.group.file, start, offset: [0, 0], wholeRoute: shift };
         } else if (!selected) {
           return;

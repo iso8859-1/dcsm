@@ -129,6 +129,12 @@ export function App() {
   // Counts opened missions: the view is fitted when a mission opens, not on edits.
   const [opened, setOpened] = useState(0);
   const [filter, setFilter] = useState("");
+  // The mod each unit type comes from, and the mod whose units to show.
+  const [modules, setModules] = useState<Record<string, string>>({});
+  const [moduleFilter, setModuleFilter] = useState<string | null>(null);
+  useEffect(() => {
+    api.unitModules().then(setModules, () => setModules({}));
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [viewState, setViewState] = useState<ViewState>({ target: [0, 0, 0], zoom: -12 });
   const [cursor, setCursor] = useState<[number, number] | null>(null);
@@ -317,6 +323,7 @@ export function App() {
       moveWaypoint: (file, index, east, north) => run(api.moveWaypoint(file, index, east, north)),
       insertWaypoint: (file, index, east, north) => run(api.insertWaypoint(file, index, east, north)),
       park: (file, airbase, stands) => run(api.setParking(file, airbase, stands.map(toParam))),
+      moveUnit: (file, index, east, north) => run(api.moveUnit(file, index, east, north)),
     }),
     [moveGroup, run],
   );
@@ -392,10 +399,10 @@ export function App() {
         );
       },
       remove: (g: Group) => run(api.deleteGroup(g.file)),
-      addUnit: (g: Group) => {
+      addUnit: (g: Group, type?: string) => {
         const parking = parkingFor(g, (a) => addedUnitStands(g, a, groups, sizes));
         if (parking === undefined) return Promise.resolve();
-        return run(api.addUnit(g.file, parking));
+        return run(api.addUnit(g.file, parking, type ?? null));
       },
       removeUnit: (g: Group, index: number) => run(api.removeUnit(g.file, index)),
       setType: (g: Group, index: number, type: string) => {
@@ -568,12 +575,34 @@ export function App() {
     }
   };
 
-  // Groups by side and category, filtered.
+  // Mods the mission's units come from, with their unit counts.
+  const missionModules = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const g of mission?.groups ?? [])
+      for (const u of g.units) {
+        const m = modules[u.type];
+        if (m) count.set(m, (count.get(m) ?? 0) + 1);
+      }
+    return [...count].sort(([a], [b]) => a.localeCompare(b));
+  }, [mission, modules]);
+  useEffect(() => {
+    if (moduleFilter && !missionModules.some(([m]) => m === moduleFilter)) setModuleFilter(null);
+  }, [missionModules, moduleFilter]);
+  /// Units of the chosen mod, highlighted on the map.
+  const highlight = useMemo(
+    () => (moduleFilter ? (u: api.Unit) => modules[u.type] === moduleFilter : null),
+    [moduleFilter, modules],
+  );
+
+  // Groups by side and category, filtered (name, unit type or mod).
   const tree = useMemo(() => {
     const f = filter.trim().toLowerCase();
     const out = new Map<string, Map<string, Group[]>>();
+    const matches = (u: api.Unit) =>
+      u.type.toLowerCase().includes(f) || (modules[u.type] ?? "").toLowerCase().includes(f);
     for (const g of mission?.groups ?? []) {
-      if (f && !g.name.toLowerCase().includes(f) && !g.units.some((u) => u.type.toLowerCase().includes(f))) continue;
+      if (f && !g.name.toLowerCase().includes(f) && !g.units.some(matches)) continue;
+      if (highlight && !g.units.some(highlight)) continue;
       const side = out.get(g.side) ?? new Map<string, Group[]>();
       out.set(g.side, side);
       const list = side.get(g.category) ?? [];
@@ -581,7 +610,7 @@ export function App() {
       list.push(g);
     }
     return out;
-  }, [mission, filter]);
+  }, [mission, filter, modules, highlight]);
 
   const missionName = doc?.path.split(/[\\/]/).pop();
 
@@ -664,7 +693,22 @@ export function App() {
         ) : (
         <>
         <NewGroupForm countries={countries} placing={placing != null} onPlace={setPlacing} onError={setError} />
-        <input placeholder="Filter groups or unit types" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input placeholder="Filter groups, unit types or mods" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        {missionModules.length > 0 && (
+          <select
+            className={moduleFilter ? "module-filter active" : "module-filter"}
+            value={moduleFilter ?? ""}
+            onChange={(e) => setModuleFilter(e.target.value || null)}
+            title="Show only groups with units of a mod, and highlight those units on the map"
+          >
+            <option value="">All units ({missionModules.length} mods used)</option>
+            {missionModules.map(([m, n]) => (
+              <option key={m} value={m}>
+                {m} ({n} {n === 1 ? "unit" : "units"})
+              </option>
+            ))}
+          </select>
+        )}
         {mission && mission.theatre !== theatre && (
           <p className="note">The mission is on {mission.theatre}; you are looking at {theatre}.</p>
         )}
@@ -739,6 +783,7 @@ export function App() {
           onSelectWaypoint={setSelectedWaypoint}
           edits={edits}
           onError={setError}
+          highlight={highlight}
           placing={placing ? placing.category : null}
           onPlace={placeGroup}
           parkingPick={parkingPick && selectedGroup != null}
@@ -776,7 +821,7 @@ export function App() {
             country={selectedGroup.country}
             onDuplicate={() => groupActions.duplicate(selectedGroup)}
             onDelete={() => groupActions.remove(selectedGroup)}
-            onAddUnit={() => groupActions.addUnit(selectedGroup)}
+            onAddUnit={(type) => groupActions.addUnit(selectedGroup, type)}
             onRemoveUnit={(i) => groupActions.removeUnit(selectedGroup, i)}
             groups={mission?.groups ?? []}
             parkingPick={parkingPick}

@@ -110,7 +110,10 @@ code { background: #eef0f3; padding: 0 3px; border-radius: 3px; }
   border: 1px solid #cdd3da; border-radius: 3px; background: #fff; cursor: pointer;
 }
 .props button.pick.active { background: #ffdc00; border-color: #c9a800; }
-.props .actions { display: flex; gap: 6px; margin: 8px 0 2px; }
+.props .actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.props .actions button.active { background: #ffdc00; border-color: #c9a800; }
+aside select.module-filter { width: 100%; font: inherit; padding: 4px 6px; margin-bottom: 6px; border: 1px solid #cdd3da; border-radius: 4px; }
+aside select.module-filter.active { background: #fbe3f7; border-color: #c43ab0; }
 .props .actions button {
   font: inherit; font-size: 12px; padding: 2px 8px;
   border: 1px solid #cdd3da; border-radius: 3px; background: #fff; cursor: pointer;
@@ -134,3 +137,6 @@ button.new-group:disabled { color: #9aa1a9; cursor: default; }
 .type-picker input { font: inherit; padding: 2px 6px; border: 1px solid #cdd3da; border-radius: 3px; }
 .type-picker select { font: inherit; width: 100%; border: 1px solid #cdd3da; border-radius: 3px; }
 footer .notice { color: #1d6b35; cursor: pointer; }
+.heading-row { display: flex; align-items: center; gap: 8px; }
+.heading-dial { flex-shrink: 0; touch-action: none; user-select: none; }
+.props-subhead { margin: 10px 0 2px; font-size: 12px; font-weight: 600; color: #3a434d; }
