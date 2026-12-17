@@ -186,6 +186,10 @@ export function MapView(props: {
   /// Choosing parking for the selected group: a click on a stand puts it there.
   parkingPick: boolean;
   onParkingPicked: () => void;
+  /// Placing a new group of this category: a click puts it there (aircraft
+  /// on a stand: parked there).
+  placing: string | null;
+  onPlace: (east: number, north: number, at: { airbase: Airbase; stand: Stand } | null) => void;
 }) {
   const { theatre, terrain, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -279,7 +283,8 @@ export function MapView(props: {
     if (!parkingFor) return [250, 250, 250, 200];
     return fits(d.stand, parkingFor, sizes) ? [70, 175, 95, 220] : [215, 215, 215, 120];
   };
-  const showStands = zoom > -4 || props.parkingPick;
+  const placingAir = props.placing === "plane" || props.placing === "helicopter";
+  const showStands = zoom > -4 || props.parkingPick || placingAir;
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
 
   const layers = [
@@ -571,7 +576,7 @@ export function MapView(props: {
       layers={layers}
       getTooltip={tooltip}
       getCursor={({ isDragging }) =>
-        drag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick ? "crosshair" : "default"
+        drag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing ? "crosshair" : "default"
       }
       onHover={(info) => {
         setHoverDraggable(draggable(info));
@@ -593,6 +598,16 @@ export function MapView(props: {
           return;
         }
         if (p?.kind === "insert") return;
+        if (props.placing) {
+          const air = props.placing === "plane" || props.placing === "helicopter";
+          if (air && p?.kind === "stand") {
+            if (p.s.taken) return props.onError(`Parking spot ${p.s.stand.name} is taken by ${p.s.taken.group.name}`);
+            props.onPlace(p.s.stand.east, p.s.stand.north, { airbase: p.s.airbase, stand: p.s.stand });
+          } else if (info.coordinate) {
+            props.onPlace(info.coordinate[0], info.coordinate[1], null);
+          }
+          return;
+        }
         if (props.parkingPick) {
           if (p?.kind !== "stand" || !selected) return;
           const result = groupStands(selected, p.s.airbase, p.s.stand, mission?.groups ?? [], sizes);

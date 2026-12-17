@@ -145,12 +145,64 @@ local function task_names(list)
     return out
 end
 
+-- The module a mission using unit type `u` requires (its `requiredModules`
+-- entry), as the mission editor decides it when saving: the plugin the type
+-- comes from, unless that is a core plugin or the type has a core variant.
+local function required_module(u, plugins)
+    local o = u._origin
+    if type(o) ~= 'string' or o == 'WIP units' then return nil end
+    local p = plugins[o]
+    if type(p) == 'table' and p.is_core then return nil end
+    if type(u._replace_origin_) == 'table' then
+        for origin in pairs(u._replace_origin_) do
+            if origin == '_core_' then return nil end
+            local po = plugins[origin]
+            if type(po) == 'table' and po.is_core then return nil end
+        end
+    end
+    return o
+end
+
+-- The mission editor's plugins by id (`pluginsById`, a global of the editor;
+-- hooks have their own globals). Returns the table and where it came from.
+local function find_plugins()
+    local tried = {}
+    local function by_id(list)
+        local t = {}
+        for _, m in pairs(list) do
+            if type(m) == 'table' and m.id and m.applied then t[m.id] = m end
+        end
+        return t
+    end
+    local envs = { { 'hook globals', _G } }
+    if type(getfenv) == 'function' then
+        local ok, env = pcall(getfenv, 0)
+        if ok and type(env) == 'table' then envs[#envs + 1] = { 'thread globals', env } end
+    end
+    for _, e in ipairs(envs) do
+        local name, env = e[1], e[2]
+        local ok, v = pcall(function() return env.pluginsById end)
+        if ok and type(v) == 'table' and next(v) then return v, name .. '.pluginsById' end
+        ok, v = pcall(function() return env.plugins end)
+        if ok and type(v) == 'table' and next(v) then return by_id(v), name .. '.plugins' end
+        tried[#tried + 1] = name
+    end
+    return nil, 'tried ' .. table.concat(tried, ', ')
+end
+
 local function export_units(dir)
     local report = {}
     local db = unit_db(report)
     local lines = {}
     local function line(s) lines[#lines + 1] = s end
+    local plugins, source = find_plugins()
+    if plugins then
+        report[#report + 1] = 'plugins from ' .. source
+    else
+        report[#report + 1] = 'plugins not found (' .. source .. '): no required modules'
+    end
     line('units = {')
+    if plugins then line('origins = true,') end
     line('types = {')
     local count = 0
     local CATS = {
@@ -158,6 +210,7 @@ local function export_units(dir)
         { 'Cars', 'Car', 'vehicle' }, { 'Ships', 'Ship', 'ship' },
     }
     local reported = {}
+    local origins, required = 0, 0
     for _, c in ipairs(CATS) do
         local list = db and db.Units[c[1]] and db.Units[c[1]][c[2]] or {}
         for _, u in ipairs(list) do
@@ -167,6 +220,11 @@ local function export_units(dir)
                     report[#report + 1] = c[3] .. ' fields: ' .. key_list(u)
                 end
                 local e = { category = c[3], name = u.DisplayName or u.Name or u.type }
+                if plugins then
+                    e.required = required_module(u, plugins)
+                    if u._origin then origins = origins + 1 end
+                    if e.required then required = required + 1 end
+                end
                 if type(u.category) == 'string' then e.group = u.category end
                 if type(u.attribute) == 'table' then
                     local a = {}
@@ -194,6 +252,9 @@ local function export_units(dir)
         end
     end
     line('},')
+    if plugins then
+        report[#report + 1] = origins .. ' types with an origin, ' .. required .. ' from mods'
+    end
     report[#report + 1] = count .. ' unit types'
 
     -- Countries: id, name and the types each has.
@@ -227,7 +288,7 @@ local function export_units(dir)
     for _, r in ipairs(report) do f:write('-- ', r, '\n') end
     f:write(table.concat(lines, '\n'), '\n')
     f:close()
-    log_info('unit types: ' .. report[#report - 1] .. ', ' .. report[#report])
+    log_info('unit types: ' .. table.concat(report, '; '))
 end
 
 local function export()

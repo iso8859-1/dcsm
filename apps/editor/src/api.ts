@@ -209,6 +209,42 @@ export const duplicateGroup = (file: string, east: number, north: number, parkin
 export const deleteGroup = (file: string) => invoke<EditResult>("delete_group", { file });
 export const addUnit = (file: string, parking: ParkingArg | null) => invoke<EditResult>("add_unit", { file, parking });
 export const removeUnit = (file: string, index: number) => invoke<EditResult>("remove_unit", { file, index });
+/// A unit type from DCS's unit database.
+export interface TypeInfo {
+  type: string;
+  category: string;
+  /// Display name.
+  name: string;
+  /// Sub-category of ground units: Armor, Air Defence, ...
+  group: string | null;
+  tasks: string[];
+  default_task: string | null;
+  player: boolean;
+}
+export interface CountryView {
+  side: string;
+  name: string;
+  /// Listed in the mission already (it has or had groups).
+  used: boolean;
+}
+export const missionCountries = () => invoke<CountryView[]>("mission_countries");
+export const unitTypes = (country: string, category: string) => invoke<TypeInfo[]>("unit_types", { country, category });
+export const setUnitType = (file: string, index: number, typeName: string) =>
+  invoke<EditResult>("set_unit_type", { file, index, typeName });
+export const newGroup = (
+  side: string,
+  country: string,
+  typeName: string,
+  east: number,
+  north: number,
+  parking: { airbase: number; stand: StandParam } | null,
+) => invoke<EditResult>("new_group", { side, country, typeName, east, north, parking });
+export interface BuildResult {
+  path: string;
+  warnings: string[];
+}
+/// Builds a .miz from the saved repository (as dcsm build does).
+export const buildMiz = (to: string) => invoke<BuildResult>("build_miz", { to });
 export const undo = () => invoke<EditResult>("undo");
 export const redo = () => invoke<EditResult>("redo");
 export const save = (to: string | null) => invoke<EditResult>("save", { to });

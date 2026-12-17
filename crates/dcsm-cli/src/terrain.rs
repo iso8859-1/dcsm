@@ -288,6 +288,43 @@ fn import(cache: &Cache, saved: &Path) -> Result<()> {
             Err(e) => println!("skipped  aircraft.lua: {e}"),
         }
     }
+    // Unit types and countries from the dcsm hook, the same for all maps.
+    let units = dir.join("units.lua");
+    if let Ok(text) = std::fs::read_to_string(&units) {
+        match dcs_terrain::cache::parse_named(&text, "units") {
+            Ok(t) => {
+                let count = |key: &str| {
+                    t.get(key)
+                        .and_then(dcs_lua::Value::as_table)
+                        .map_or(0, |t| t.len())
+                };
+                cache.store_units(&t).context("storing unit types")?;
+                std::fs::remove_file(&units)
+                    .with_context(|| format!("deleting {}", units.display()))?;
+                let modules = if t.get("origins").and_then(dcs_lua::Value::as_bool) == Some(true) {
+                    let from_mods =
+                        t.get("types")
+                            .and_then(dcs_lua::Value::as_table)
+                            .map_or(0, |t| {
+                                t.iter()
+                                    .filter(|(_, v)| {
+                                        v.as_table().is_some_and(|e| e.get("required").is_some())
+                                    })
+                                    .count()
+                            });
+                    format!(", {from_mods} types from mods (requiredModules)")
+                } else {
+                    " (no module data: requiredModules are not kept up to date)".to_owned()
+                };
+                println!(
+                    "imported units.lua: {} unit types, {} countries{modules}",
+                    count("types"),
+                    count("countries")
+                );
+            }
+            Err(e) => println!("skipped  units.lua: {e}"),
+        }
+    }
     if files.is_empty() {
         println!("no exports in {}", dir.display());
         return Ok(());

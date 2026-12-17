@@ -8,6 +8,7 @@
 //! (`http://terrain.localhost/...` on Windows), in map metres: east is DCS
 //! `z` (mission `y`), north is DCS `x`.
 
+pub mod catalog;
 pub mod doc;
 pub mod git;
 pub mod render;
@@ -28,6 +29,8 @@ pub struct AppState {
     cache_root: Option<PathBuf>,
     terrains: Mutex<HashMap<String, Arc<Terrain>>>,
     doc: Mutex<Option<Document>>,
+    /// Unit types and countries, loaded on first use.
+    catalog: Mutex<Option<Arc<catalog::Catalog>>>,
 }
 
 impl AppState {
@@ -36,7 +39,28 @@ impl AppState {
             cache_root,
             terrains: Mutex::new(HashMap::new()),
             doc: Mutex::new(None),
+            catalog: Mutex::new(None),
         }
+    }
+
+    /// Unit types and countries from the cache (empty without them).
+    pub fn catalog(&self) -> Result<Arc<catalog::Catalog>, String> {
+        let mut c = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = &*c {
+            return Ok(c.clone());
+        }
+        let loaded = match &self.cache_root {
+            Some(root) => {
+                let units = dcs_terrain::cache::Cache::new(root)
+                    .units()
+                    .map_err(|e| e.to_string())?;
+                catalog::Catalog::from_table(&units)
+            }
+            None => catalog::Catalog::default(),
+        };
+        let loaded = Arc::new(loaded);
+        *c = Some(loaded.clone());
+        Ok(loaded)
     }
 
     /// The cached terrain of a map (empty if nothing is cached).
@@ -445,7 +469,10 @@ fn theatres(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
 /// Opens a mission, replacing the open one (the UI asks about unsaved changes).
 #[tauri::command]
 fn open_mission(state: tauri::State<'_, AppState>, path: String) -> Result<MissionView, String> {
-    let doc = Document::open(Path::new(&path))?;
+    let mut doc = Document::open(Path::new(&path))?;
+    if let Ok(c) = state.catalog() {
+        doc.set_catalog(c);
+    }
     let view = mission_view(&doc);
     *state.doc.lock().unwrap_or_else(|e| e.into_inner()) = Some(doc);
     Ok(view)
@@ -572,6 +599,138 @@ fn set_start(
     };
     with_doc(&state, |doc| {
         let files = doc.set_start(&file, start, ground)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// A country of the open mission.
+#[derive(Serialize, Debug)]
+pub struct CountryView {
+    pub side: String,
+    pub name: String,
+    /// Listed in the mission already (it has or had groups).
+    pub used: bool,
+}
+
+/// Countries new groups can use, by side: those the mission lists, then the
+/// side's other countries (from its coalition ids and the unit catalog).
+#[tauri::command]
+fn mission_countries(state: tauri::State<'_, AppState>) -> Result<Vec<CountryView>, String> {
+    let c = state.catalog()?;
+    with_doc(&state, |doc| {
+        let mut out: Vec<CountryView> = doc
+            .countries()
+            .into_iter()
+            .map(|(side, name)| CountryView {
+                side,
+                name,
+                used: true,
+            })
+            .collect();
+        let mut others: Vec<CountryView> = doc
+            .coalition_ids()
+            .into_iter()
+            .filter_map(|(side, id)| {
+                let country = c.countries.iter().find(|k| k.id == id)?;
+                let listed = out.iter().any(|o| o.side == side && o.name == country.name);
+                (!listed).then(|| CountryView {
+                    side,
+                    name: country.name.clone(),
+                    used: false,
+                })
+            })
+            .collect();
+        others.sort_by(|a, b| a.name.cmp(&b.name));
+        out.extend(others);
+        Ok(out)
+    })
+}
+
+/// Unit types of a category (`plane`, `helicopter`, `vehicle`, `ship`) that
+/// `country` has (all of the category if the country is not known), by
+/// display name.
+#[tauri::command]
+fn unit_types(
+    state: tauri::State<'_, AppState>,
+    country: String,
+    category: String,
+) -> Result<Vec<catalog::TypeInfo>, String> {
+    let c = state.catalog()?;
+    let mut list: Vec<catalog::TypeInfo> = c
+        .types
+        .values()
+        .filter(|t| t.category == category)
+        .filter(|t| c.has(&country, &t.type_name) != Some(false))
+        .cloned()
+        .collect();
+    list.sort_by_key(|t| t.name.to_lowercase());
+    Ok(list)
+}
+
+fn type_info(state: &AppState, type_name: &str) -> Result<catalog::TypeInfo, String> {
+    let c = state.catalog()?;
+    if c.is_empty() {
+        return Err("no unit types known: run an overview mission with the dcsm hook, then dcsm terrain import".to_owned());
+    }
+    c.types
+        .get(type_name)
+        .cloned()
+        .ok_or_else(|| format!("unknown unit type {type_name}"))
+}
+
+#[tauri::command]
+fn set_unit_type(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    index: usize,
+    type_name: String,
+) -> Result<EditResult, String> {
+    let info = type_info(&state, &type_name)?;
+    let c = state.catalog()?;
+    with_doc(&state, |doc| {
+        let country = doc
+            .group(&file)
+            .map(|g| g.country.clone())
+            .unwrap_or_default();
+        let files = doc.set_unit_type(&file, index, &info, c.has(&country, &type_name))?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// A parking stand for a new group: airfield and stand.
+#[derive(serde::Deserialize)]
+pub struct StandArg {
+    airbase: i64,
+    stand: doc::Stand,
+}
+
+#[tauri::command]
+fn new_group(
+    state: tauri::State<'_, AppState>,
+    side: String,
+    country: String,
+    type_name: String,
+    east: f64,
+    north: f64,
+    parking: Option<StandArg>,
+) -> Result<EditResult, String> {
+    let info = type_info(&state, &type_name)?;
+    let c = state.catalog()?;
+    if c.has(&country, &type_name) == Some(false) {
+        return Err(format!(
+            "{country} does not have {} (DCS would leave it out)",
+            info.name
+        ));
+    }
+    let theatre = with_doc(&state, |doc| Ok(doc.theatre.clone()))?;
+    let ground = state
+        .terrain(&theatre)
+        .ok()
+        .and_then(|t| t.height(north, east).ok().flatten());
+    with_doc(&state, |doc| {
+        let parking = parking.map(|p| (p.airbase, p.stand));
+        let id = c.countries.iter().find(|k| k.name == country).map(|k| k.id);
+        let files = doc.new_group(&side, &country, &info, north, east, ground, parking, id)?;
         Ok(edit_result(doc, &files))
     })
 }
@@ -705,6 +864,41 @@ fn save(state: tauri::State<'_, AppState>, to: Option<String>) -> Result<EditRes
     })
 }
 
+/// Result of building a `.miz`.
+#[derive(Serialize, Debug)]
+pub struct BuildView {
+    pub path: String,
+    /// Warnings of the build, and a note if a later import of this `.miz`
+    /// is not protected against reverting newer changes.
+    pub warnings: Vec<String>,
+}
+
+/// Builds a `.miz` from the saved repository, as `dcsm build` does, and
+/// records the commit it came from (see dcs-git).
+#[tauri::command]
+fn build_miz(state: tauri::State<'_, AppState>, to: String) -> Result<BuildView, String> {
+    let dirty = with_doc(&state, |doc| Ok(doc.dirty()))?;
+    if dirty {
+        return Err("save the mission first".to_owned());
+    }
+    let root = repo_root(&state)?;
+    let repo = dcs_repo::RepoFiles::load(&root).map_err(|e| e.to_string())?;
+    let local = dcs_repo::LocalState::load(&root).map_err(|e| e.to_string())?;
+    let built = dcs_repo::build(&repo, &local).map_err(|e| e.to_string())?;
+    let path = PathBuf::from(&to);
+    built
+        .miz
+        .save(&path)
+        .map_err(|e| format!("writing {to}: {e}"))?;
+    let mut warnings = built.warnings.clone();
+    match dcs_git::record_build(&root, &path) {
+        Ok(Some(note)) => warnings.push(note),
+        Ok(None) => {}
+        Err(e) => warnings.push(format!("could not record the build in git: {e}")),
+    }
+    Ok(BuildView { path: to, warnings })
+}
+
 #[tauri::command]
 fn terrain_info(state: tauri::State<'_, AppState>, theatre: String) -> Result<TerrainView, String> {
     let mut view = terrain_view(&*state.terrain(&theatre)?);
@@ -808,6 +1002,11 @@ pub fn run() {
             set_waypoint_props,
             set_start,
             set_parking,
+            build_miz,
+            mission_countries,
+            unit_types,
+            set_unit_type,
+            new_group,
             duplicate_group,
             delete_group,
             add_unit,

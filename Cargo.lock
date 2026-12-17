@@ -597,6 +597,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcs-git"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dcs-repo",
+]
+
+[[package]]
 name = "dcs-lua"
 version = "0.1.0"
 
@@ -639,6 +647,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dcs-git",
  "dcs-lua",
  "dcs-miz",
  "dcs-repo",
@@ -649,6 +658,7 @@ dependencies = [
 name = "dcsm-editor"
 version = "0.1.0"
 dependencies = [
+ "dcs-git",
  "dcs-lua",
  "dcs-miz",
  "dcs-model",

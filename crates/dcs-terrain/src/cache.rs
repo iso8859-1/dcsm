@@ -28,6 +28,8 @@ const HEADER: usize = 8 + 4 + 3 * 8 + 2 * 4;
 const AIRBASES: &str = "airbases.lua";
 /// Aircraft sizes, the same for all maps: `<root>/aircraft.lua`.
 const AIRCRAFT: &str = "aircraft.lua";
+/// Unit types and countries from DCS, the same for all maps: `<root>/units.lua`.
+const UNITS: &str = "units.lua";
 
 /// The default cache folder: `%LOCALAPPDATA%\dcsm\terrain` on Windows,
 /// `$XDG_CACHE_HOME/dcsm/terrain` or `~/.cache/dcsm/terrain` elsewhere.
@@ -260,6 +262,40 @@ impl Cache {
         };
         parse_aircraft(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))
     }
+}
+
+impl Cache {
+    /// Stores unit types and countries (`{ types = {...}, countries = {...} }`).
+    pub fn store_units(&self, units: &Table) -> Result<()> {
+        std::fs::create_dir_all(&self.root)?;
+        let text = dcs_lua::write_chunk_repo([("units", &Value::Table(units.clone()))]);
+        std::fs::write(self.root.join(UNITS), text)?;
+        Ok(())
+    }
+
+    /// Unit types and countries; empty without data.
+    pub fn units(&self) -> Result<Table> {
+        let path = self.root.join(UNITS);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Table::new()),
+            Err(e) => return Err(e.into()),
+        };
+        parse_named(&text, "units").map_err(|e| invalid(format!("{}: {e}", path.display())))
+    }
+}
+
+/// The table assigned to `name` in a Lua file.
+pub fn parse_named(text: &str, name: &str) -> std::result::Result<Table, String> {
+    let chunk = dcs_lua::parse_chunk(text).map_err(|e| e.to_string())?;
+    chunk
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .and_then(|(_, v)| match v {
+            Value::Table(t) => Some(t),
+            _ => None,
+        })
+        .ok_or_else(|| format!("no {name} table"))
 }
 
 /// The `aircraft` table of an aircraft size file.

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { ask, open, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { homeDir, join } from "@tauri-apps/api/path";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
-import { addedUnitStands, copyStands, isAircraft, toParam } from "./parking";
+import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
+import { NewGroupForm, type NewGroupSpec } from "./NewGroupForm";
 import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
 
 const LAST_PATH = "dcsm.lastPath";
@@ -104,6 +106,16 @@ export function App() {
   const [tab, setTab] = useState<"groups" | "changes">("groups");
   // Choosing parking on the map for the selected group.
   const [parkingPick, setParkingPick] = useState(false);
+  // Placing a new group: the next click on the map.
+  const [placing, setPlacing] = useState<NewGroupSpec | null>(null);
+  const [countries, setCountries] = useState<api.CountryView[]>([]);
+  // A message in the footer for a while, e.g. after a build.
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 12000);
+    return () => clearTimeout(t);
+  }, [notice]);
   const [propsWidth, setPropsWidth] = useState(Number(localStorage.getItem(PROPS_WIDTH)) || PROPS_DEFAULT);
   const [units, setUnits] = useState<Units>((localStorage.getItem("dcsm.units") as Units) ?? "metric");
   const [git, setGit] = useState<GitStatus | null>(null);
@@ -225,6 +237,11 @@ export function App() {
     // When the path changes (open, save as), not on every edit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.path, doc?.from_miz]);
+  // Countries new groups can use (a country's first group adds it to the mission).
+  useEffect(() => {
+    if (!doc) return setCountries([]);
+    api.missionCountries().then(setCountries, (e) => setError(String(e)));
+  }, [doc?.path, doc?.undo, doc?.redo]);
   // Commits from a terminal or another tool show up when the window is used again.
   useEffect(() => {
     const onFocus = () => {
@@ -324,6 +341,34 @@ export function App() {
     },
     [terrain],
   );
+  /// Places the new group being placed at a map click (or on a stand).
+  const placeGroup = useCallback(
+    (east: number, north: number, at: { airbase: api.Airbase; stand: api.Stand } | null) => {
+      const spec = placing;
+      if (!spec) return;
+      let parking: { airbase: number; stand: api.StandParam } | null = null;
+      if (at) {
+        const probe = { category: spec.category, units: [{ type: spec.type.type }] } as unknown as Group;
+        const why = misfit(at.stand, probe, 0, terrain?.aircraft ?? {});
+        if (why) return setError(`Parking spot ${at.stand.name} is ${why}`);
+        parking = { airbase: at.airbase.id, stand: toParam(at.stand) };
+      }
+      api.newGroup(spec.side, spec.country, spec.type.type, east, north, parking).then(
+        (r) => {
+          applyEdit(r);
+          setError(null);
+          setPlacing(null);
+          const g = r.groups[r.groups.length - 1];
+          if (g) {
+            setSelectedFile(g.file);
+            setSelectedWaypoint(null);
+          }
+        },
+        (e) => setError(String(e)),
+      );
+    },
+    [placing, terrain, applyEdit],
+  );
   const groupActions = useMemo(() => {
     const groups = mission?.groups ?? [];
     const sizes = terrain?.aircraft ?? {};
@@ -353,6 +398,21 @@ export function App() {
         return run(api.addUnit(g.file, parking));
       },
       removeUnit: (g: Group, index: number) => run(api.removeUnit(g.file, index)),
+      setType: (g: Group, index: number, type: string) => {
+        // A parked flight must still fit its stands.
+        const airbase = terrain?.airbases.find((a) => a.id === g.airbase && a.parking.length > 0);
+        if (airbase && isAircraft(g)) {
+          const stands = unitStands(g, airbase);
+          if (typeof stands !== "string") {
+            const changed = { ...g, units: g.units.map((u) => ({ ...u, type })) };
+            for (let i = 0; i < stands.length; i++) {
+              const why = misfit(stands[i], changed, i, sizes);
+              if (why) return setError(`${g.name}: parking spot ${stands[i].name} is ${why}; move the flight first`);
+            }
+          }
+        }
+        run(api.setUnitType(g.file, index, type));
+      },
     };
   }, [mission, terrain, parkingFor, applyEdit, run]);
   const selectedGroup = useMemo(
@@ -383,11 +443,52 @@ export function App() {
     else refreshGit();
   }, [doc, run, refreshGit]);
 
+  // Where each repository's .miz is built to (local to this computer).
+  const buildKey = doc ? `dcsm.build.${doc.path}` : null;
+  const buildTarget = buildKey ? localStorage.getItem(buildKey) : null;
+  /// Saves if needed and builds the .miz; asks for the file the first time
+  /// (or when `choose`, e.g. Shift+click).
+  const buildMiz = useCallback(
+    async (choose: boolean) => {
+      if (!doc || !buildKey) return;
+      if (doc.from_miz) return setError("Save the mission as a repository first");
+      let to = localStorage.getItem(buildKey);
+      if (!to || choose) {
+        const name = doc.path.split(/[\\/]/).pop() || "mission";
+        const fallback = await join(await homeDir(), "Saved Games", "DCS", "Missions", `${name}.miz`);
+        const picked = await saveDialog({
+          title: "Build the .miz to",
+          defaultPath: to ?? fallback,
+          filters: [{ name: "DCS mission", extensions: ["miz"] }],
+        });
+        if (!picked) return;
+        to = picked;
+        localStorage.setItem(buildKey, to);
+      }
+      if (doc.dirty) await run(api.save(null));
+      try {
+        const r = await api.buildMiz(to);
+        setError(null);
+        setNotice([`Built ${r.path}`, ...r.warnings].join(" · "));
+        refreshGit();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [doc, buildKey, run, refreshGit],
+  );
+
   // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save; Delete
   // removes the selected waypoint, or else the selected unit; Insert adds a
   // unit to the selected group.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Esc cancels picking on the map even from a list or field.
+      if (e.key === "Escape" && (placing || parkingPick)) {
+        setPlacing(null);
+        setParkingPick(false);
+        return;
+      }
       if (["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
@@ -410,6 +511,7 @@ export function App() {
       }
       if (e.key === "Escape") {
         setParkingPick(false);
+        setPlacing(null);
         setSelectedWaypoint(null);
         return;
       }
@@ -423,7 +525,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit]);
+  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, parkingPick]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -507,6 +609,19 @@ export function App() {
             >
               {doc.from_miz ? "Save as repository…" : "Save"}
             </button>
+            <button
+              onClick={(e) => buildMiz(e.shiftKey)}
+              disabled={doc.from_miz}
+              title={
+                doc.from_miz
+                  ? "Save as a repository first"
+                  : buildTarget
+                    ? `Save and build ${buildTarget} (Shift+click: another file)`
+                    : "Save and build a .miz to load in DCS"
+              }
+            >
+              Build .miz
+            </button>
           </>
         )}
         <span className="spacer" />
@@ -548,6 +663,7 @@ export function App() {
           />
         ) : (
         <>
+        <NewGroupForm countries={countries} placing={placing != null} onPlace={setPlacing} onError={setError} />
         <input placeholder="Filter groups or unit types" value={filter} onChange={(e) => setFilter(e.target.value)} />
         {mission && mission.theatre !== theatre && (
           <p className="note">The mission is on {mission.theatre}; you are looking at {theatre}.</p>
@@ -623,6 +739,8 @@ export function App() {
           onSelectWaypoint={setSelectedWaypoint}
           edits={edits}
           onError={setError}
+          placing={placing ? placing.category : null}
+          onPlace={placeGroup}
           parkingPick={parkingPick && selectedGroup != null}
           onParkingPicked={() => setParkingPick(false)}
         />
@@ -654,6 +772,8 @@ export function App() {
             sizes={terrain?.aircraft ?? {}}
             unitIndex={selectedUnit}
             onSelectUnit={(i) => selectUnit(selectedGroup.file, i)}
+            setUnitType={(i, t) => groupActions.setType(selectedGroup, i, t)}
+            country={selectedGroup.country}
             onDuplicate={() => groupActions.duplicate(selectedGroup)}
             onDelete={() => groupActions.remove(selectedGroup)}
             onAddUnit={() => groupActions.addUnit(selectedGroup)}
@@ -672,6 +792,10 @@ export function App() {
         {error ? (
           <span className="error" onClick={() => setError(null)}>
             {error}
+          </span>
+        ) : notice ? (
+          <span className="notice" onClick={() => setNotice(null)}>
+            {notice}
           </span>
         ) : cursor ? (
           <span>

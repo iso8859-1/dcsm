@@ -8,7 +8,7 @@ use dcs_lua::{Key, Value};
 use dcs_miz::Miz;
 use dcs_repo::{LocalState, RepoFiles};
 
-mod git;
+use dcs_git as git;
 mod terrain;
 
 #[derive(Parser)]

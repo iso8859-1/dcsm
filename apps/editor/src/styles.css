@@ -117,3 +117,20 @@ code { background: #eef0f3; padding: 0 3px; border-radius: 3px; }
 }
 .props .actions button:hover:not(:disabled) { background: #eef2f6; }
 .props .note.hint { font-size: 11px; color: #8a929c; margin: 4px 0; }
+button.new-group {
+  display: block; width: 100%; margin: 0 0 6px; font: inherit; padding: 4px 8px; text-align: left;
+  border: 1px solid #cdd3da; border-radius: 4px; background: #fff; cursor: pointer;
+}
+button.new-group:hover:not(:disabled) { background: #eef2f6; }
+button.new-group:disabled { color: #9aa1a9; cursor: default; }
+.new-group-form { margin: 0 0 6px; padding: 6px; border: 1px solid #d5d9df; border-radius: 4px; background: #f7f9fb; }
+.new-group-form .type-picker input { margin-bottom: 0; padding: 2px 6px; }
+.new-group-form .row { display: flex; gap: 4px; margin: 4px 0; }
+.new-group-form select { font: inherit; min-width: 0; flex: 1; }
+.new-group-form button { font: inherit; padding: 2px 8px; border: 1px solid #cdd3da; border-radius: 3px; background: #fff; cursor: pointer; }
+.new-group-form .place-hint { flex: 1; align-self: center; color: #5b6570; font-size: 12px; }
+.new-group-form .place-hint.active { color: #000; background: #ffdc00; border-radius: 3px; padding: 2px 6px; }
+.type-picker { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; }
+.type-picker input { font: inherit; padding: 2px 6px; border: 1px solid #cdd3da; border-radius: 3px; }
+.type-picker select { font: inherit; width: 100%; border: 1px solid #cdd3da; border-radius: 3px; }
+footer .notice { color: #1d6b35; cursor: pointer; }

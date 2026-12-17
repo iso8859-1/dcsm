@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+dcs-git = { path = "crates/dcs-git" }
 dcs-lua = { path = "crates/dcs-lua" }
 dcs-miz = { path = "crates/dcs-miz" }
 dcs-model = { path = "crates/dcs-model" }

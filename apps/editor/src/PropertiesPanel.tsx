@@ -4,6 +4,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Airbase, Group, GroupProps, Stand, Start, UnitProps, WaypointProps } from "./api";
 import { fits, moveUnit, taken, type Sizes } from "./parking";
+import { TypePicker } from "./TypePicker";
 
 export type Units = "metric" | "imperial";
 
@@ -154,6 +155,10 @@ export function PropertiesPanel(props: {
   sizes: Sizes;
   unitIndex: number;
   onSelectUnit: (index: number) => void;
+  /// Changes a unit's type (an aircraft's: the whole flight's).
+  setUnitType: (index: number, type: string) => void;
+  /// The group's country as the mission names it.
+  country: string;
   onDuplicate: () => void;
   onDelete: () => void;
   onAddUnit: () => Promise<void>;
@@ -166,6 +171,8 @@ export function PropertiesPanel(props: {
   const unitIndex = Math.max(0, Math.min(props.unitIndex, g.units.length - 1));
   const setUnitIndex = props.onSelectUnit;
   const unit = g.units[unitIndex];
+  const [picking, setPicking] = useState(false);
+  useEffect(() => setPicking(false), [g.file, unitIndex]);
   const air = isAir(g);
   const wp = props.waypoint != null ? g.route[props.waypoint] : undefined;
   const airbase = g.airbase != null ? props.airbases.find((a) => a.id === g.airbase && a.parking.length > 0) : undefined;
@@ -291,9 +298,27 @@ export function PropertiesPanel(props: {
           <Row label="Name">
             <Field value={unit.name} onApply={(name) => props.setUnit(unitIndex, { name })} />
           </Row>
-          <Row label="Type">
+          <Row label="Type" title={unit.type}>
             <span className="value">{unit.type}</span>
+            <button className="pick" onClick={(e) => (e.preventDefault(), setPicking(!picking))}>
+              {picking ? "Cancel" : "Change…"}
+            </button>
           </Row>
+          {picking && (
+            <>
+              {air && <p className="note hint">Changes the type of the whole flight; payload and livery go back to DCS's defaults.</p>}
+              <TypePicker
+                country={props.country}
+                category={g.category}
+                value={unit.type}
+                onPick={(t) => {
+                  setPicking(false);
+                  if (t.type !== unit.type) props.setUnitType(unitIndex, t.type);
+                }}
+                onError={props.onError}
+              />
+            </>
+          )}
           {unitStandOptions.length > 0 && airbase && (
             <Row label="Parking spot" title="Free spots at this airfield that take this kind of aircraft">
               <select

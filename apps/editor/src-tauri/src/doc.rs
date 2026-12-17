@@ -6,8 +6,11 @@
 //! earlier values, so a file that is edited and then undone saves byte for
 //! byte as before.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::catalog::Catalog;
 
 use dcs_lua::{Table, Value};
 use dcs_model::{Category, Group, Unit, Waypoint};
@@ -32,6 +35,9 @@ struct Edit {
     /// `(before, after)` per changed group; the file may differ. A new
     /// group has no before, a deleted one no after.
     changes: Vec<Change>,
+    /// Other repository files changed with it (e.g. `data/mission.lua` for a
+    /// country's first group): path, before, after.
+    data: Vec<(String, Vec<u8>, Vec<u8>)>,
 }
 
 pub struct Document {
@@ -49,6 +55,8 @@ pub struct Document {
     next_id: u64,
     /// Id of the newest applied edit at the last save (0: none).
     saved_edit: u64,
+    /// DCS's unit types, for data derived from them (`requiredModules`).
+    catalog: Option<Arc<Catalog>>,
 }
 
 /// A waypoint at an airfield, FARP or ship: moving it would break the link.
@@ -147,6 +155,243 @@ pub struct Stand {
     pub y: f64,
     pub alt: f64,
 }
+
+/// Removes the tasks DCS adds by itself for a group's main task
+/// (`auto = true` in a waypoint's ComboTask).
+fn remove_auto_tasks(p: &mut Waypoint) {
+    let Some(tasks) = p
+        .extra
+        .get_mut("task")
+        .and_then(Value::as_table_mut)
+        .and_then(|t| t.get_mut("params"))
+        .and_then(Value::as_table_mut)
+        .and_then(|t| t.get_mut("tasks"))
+        .and_then(Value::as_table_mut)
+    else {
+        return;
+    };
+    let keep: Vec<Value> = tasks
+        .sequence()
+        .filter(|t| {
+            t.as_table()
+                .and_then(|t| t.get("auto"))
+                .and_then(Value::as_bool)
+                != Some(true)
+        })
+        .cloned()
+        .collect();
+    if keep.len() != tasks.sequence().count() {
+        // DCS numbers the entries 1, 2, ...
+        let keep: Vec<Value> = keep
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut t)| {
+                if let Some(t) = t.as_table_mut()
+                    && t.get("number").is_some()
+                {
+                    t.insert("number", Value::Int(i as i64 + 1));
+                }
+                t
+            })
+            .collect();
+        *tasks = Table::from_sequence(keep);
+    }
+}
+
+impl Document {
+    /// Repository files to rewrite after `changes` (already applied to the
+    /// groups), as the DCS editor would on saving:
+    /// - a warehouse for each ship unit (`data/warehouses.lua`);
+    /// - `requiredModules` (`data/mission.lua`) when unit types changed and
+    ///   the catalog knows the modules.
+    fn derived(&self, changes: &[Change]) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        // Ship units added and removed.
+        let ships = |g: &Option<RepoGroup>| -> BTreeSet<i64> {
+            g.iter()
+                .filter(|g| g.category == Category::Ship)
+                .flat_map(|g| g.group.units.iter().map(|u| u.unit_id))
+                .collect()
+        };
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        for (before, after) in changes {
+            let (b, a) = (ships(before), ships(after));
+            let side = after
+                .as_ref()
+                .or(before.as_ref())
+                .map(|g| g.side.clone())
+                .unwrap_or_default();
+            added.extend(a.difference(&b).map(|id| (*id, side.clone())));
+            removed.extend(b.difference(&a).copied());
+        }
+        if !added.is_empty() || !removed.is_empty() {
+            match self.with_ship_warehouses(&added, &removed) {
+                Ok(Some(text)) => out.push((WAREHOUSES.to_owned(), text)),
+                Ok(None) => {}
+                Err(e) => eprintln!("warehouses not updated: {e}"),
+            }
+        }
+        let types = |g: &Option<RepoGroup>| -> Vec<String> {
+            let mut t: Vec<String> = g.iter().flat_map(|g| group_types(&g.group)).collect();
+            t.sort();
+            t
+        };
+        if changes.iter().any(|(b, a)| types(b) != types(a)) {
+            match self.with_required_modules() {
+                Ok(Some(text)) => out.push((MISSION.to_owned(), text)),
+                Ok(None) => {}
+                Err(e) => eprintln!("requiredModules not updated: {e}"),
+            }
+        }
+        out
+    }
+
+    /// `data/warehouses.lua` with warehouses for the `added` ship units
+    /// (id, side) and without those of the `removed` ones; `None` if unchanged.
+    fn with_ship_warehouses(
+        &self,
+        added: &[(i64, String)],
+        removed: &[i64],
+    ) -> Result<Option<String>, String> {
+        let Ok(text) = self.repo.text(WAREHOUSES) else {
+            return Ok(None);
+        };
+        let mut chunk = dcs_lua::parse_chunk(text).map_err(|e| e.to_string())?;
+        let root = chunk
+            .iter_mut()
+            .find(|(n, _)| n == "warehouses")
+            .and_then(|(_, v)| v.as_table_mut())
+            .ok_or("no warehouses table")?;
+        if root.get("warehouses").is_none() {
+            root.insert("warehouses", Value::Table(Table::new()));
+        }
+        let list = root
+            .get_mut("warehouses")
+            .and_then(Value::as_table_mut)
+            .ok_or("warehouses.warehouses is not a table")?;
+        for id in removed {
+            list.remove(*id);
+        }
+        for (id, side) in added {
+            if list.get(*id).is_none() {
+                let mut w = Table::new();
+                w.insert("coalition", Value::Str(side.clone()));
+                list.insert(*id, Value::Table(w));
+            }
+        }
+        let after = dcs_lua::write_chunk_repo(chunk.iter().map(|(n, v)| (n.as_str(), v)));
+        Ok((after != text).then_some(after))
+    }
+
+    /// `data/mission.lua` with `requiredModules` for the unit types of the
+    /// mission (`None` if unchanged or the catalog cannot tell). Modules of
+    /// types the catalog does not know (statics, mods not installed) stay.
+    fn with_required_modules(&self) -> Result<Option<String>, String> {
+        let Some(catalog) = self.catalog.as_ref().filter(|c| c.origins) else {
+            return Ok(None);
+        };
+        let text = self.repo.text(MISSION).map_err(|e| e.to_string())?;
+        let mut chunk = dcs_lua::parse_chunk(text).map_err(|e| e.to_string())?;
+        let mission = chunk
+            .iter_mut()
+            .find_map(|(_, v)| v.as_table_mut().filter(|t| t.get("coalition").is_some()))
+            .ok_or("no mission table")?;
+        let old: BTreeSet<String> = mission
+            .get("requiredModules")
+            .and_then(Value::as_table)
+            .map(|t| {
+                t.iter()
+                    .filter_map(|(_, v)| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut unknown = false;
+        let mut new = BTreeSet::new();
+        for t in self.groups.values().flat_map(|g| group_types(&g.group)) {
+            match catalog.types.get(&t) {
+                Some(info) => new.extend(info.required.clone()),
+                None => unknown = true,
+            }
+        }
+        if unknown {
+            new.extend(old.iter().cloned());
+        }
+        if new == old {
+            return Ok(None);
+        }
+        let mut table = Table::new();
+        for m in &new {
+            table.insert(m.as_str(), Value::Str(m.clone()));
+        }
+        mission.insert("requiredModules", Value::Table(table));
+        Ok(Some(dcs_lua::write_chunk_repo(
+            chunk.iter().map(|(n, v)| (n.as_str(), v)),
+        )))
+    }
+}
+
+/// Unit types of a group, train wagons included.
+fn group_types(g: &Group) -> Vec<String> {
+    let mut out = Vec::new();
+    for u in &g.units {
+        out.push(u.type_name.clone());
+        if let Some(w) = u.extra.get("wagons").and_then(Value::as_table) {
+            out.extend(w.sequence().filter_map(Value::as_str).map(str::to_owned));
+        }
+    }
+    out
+}
+
+/// The mission's warehouses in a repository.
+const WAREHOUSES: &str = "data/warehouses.lua";
+
+/// `f` as the DCS editor writes numbers: 14 significant digits.
+fn dcs_digits(f: f64) -> f64 {
+    format!("{f:.13e}").parse().unwrap_or(f)
+}
+
+/// Rounds the positions and altitudes of `after` that are new (not in
+/// `before`) as the DCS editor would write them, so saving the mission there
+/// does not change them again. Values already in the group stay as they are.
+fn dcs_positions(after: &mut Group, before: Option<&Group>) {
+    let mut known: Vec<u64> = Vec::new();
+    if let Some(b) = before {
+        let mut add = |v: Option<f64>| known.extend(v.map(f64::to_bits));
+        add(b.x);
+        add(b.y);
+        for u in &b.units {
+            add(Some(u.x));
+            add(Some(u.y));
+            add(u.alt);
+        }
+        for p in b.route.iter().flat_map(|r| &r.points) {
+            add(Some(p.x));
+            add(Some(p.y));
+            add(p.alt);
+        }
+    }
+    let fix = |v: &mut f64| {
+        if !known.contains(&v.to_bits()) {
+            *v = dcs_digits(*v);
+        }
+    };
+    after.x.iter_mut().for_each(fix);
+    after.y.iter_mut().for_each(fix);
+    for u in &mut after.units {
+        fix(&mut u.x);
+        fix(&mut u.y);
+        u.alt.iter_mut().for_each(fix);
+    }
+    for p in after.route.iter_mut().flat_map(|r| &mut r.points) {
+        fix(&mut p.x);
+        fix(&mut p.y);
+        p.alt.iter_mut().for_each(fix);
+    }
+}
+
+/// The mission's settings and coalitions in a repository.
+const MISSION: &str = "data/mission.lua";
 
 /// Folder part of a repository path.
 fn dir_of(path: &str) -> &str {
@@ -333,7 +578,13 @@ impl Document {
             redo: Vec::new(),
             next_id: 1,
             saved_edit: 0,
+            catalog: None,
         })
+    }
+
+    /// Unit data from DCS: with it, edits keep `requiredModules` up to date.
+    pub fn set_catalog(&mut self, catalog: Arc<Catalog>) {
+        self.catalog = Some(catalog);
     }
 
     pub fn groups(&self) -> impl Iterator<Item = &RepoGroup> {
@@ -482,10 +733,48 @@ impl Document {
 
     /// Applies changes as one new edit; returns the affected files.
     fn record(&mut self, label: String, changes: Vec<Change>) -> Vec<String> {
+        self.record_with_data(label, changes, Vec::new())
+    }
+
+    /// Like `record`, also changing other repository files.
+    fn record_with_data(
+        &mut self,
+        label: String,
+        changes: Vec<Change>,
+        data: Vec<(String, Vec<u8>, Vec<u8>)>,
+    ) -> Vec<String> {
+        let mut changes = changes;
+        for (before, after) in &mut changes {
+            if let Some(a) = after {
+                dcs_positions(&mut a.group, before.as_ref().map(|b| &b.group));
+            }
+        }
         let files = self.set_groups(changes.iter().map(|(b, a)| (b.as_ref(), a.as_ref())));
+        let mut data = data;
+        for (path, _, after) in &data {
+            self.repo.insert(path.clone(), after.clone());
+        }
+        // Data the DCS editor derives from the groups when saving.
+        for (path, text) in self.derived(&changes) {
+            let old = self
+                .repo
+                .text(&path)
+                .map(|t| t.as_bytes().to_vec())
+                .unwrap_or_default();
+            match data.iter_mut().find(|(p, ..)| *p == path) {
+                Some(entry) => entry.2 = text.clone().into_bytes(),
+                None => data.push((path.clone(), old, text.clone().into_bytes())),
+            }
+            self.repo.insert(path, text.into_bytes());
+        }
         let id = self.next_id;
         self.next_id += 1;
-        self.undo.push(Edit { id, label, changes });
+        self.undo.push(Edit {
+            id,
+            label,
+            changes,
+            data,
+        });
         self.redo.clear();
         files
     }
@@ -523,6 +812,9 @@ impl Document {
                 .rev()
                 .map(|(b, a)| (a.as_ref(), b.as_ref())),
         );
+        for (path, before, _) in &edit.data {
+            self.repo.insert(path.clone(), before.clone());
+        }
         self.redo.push(edit);
         files
     }
@@ -533,6 +825,9 @@ impl Document {
             return Vec::new();
         };
         let files = self.set_groups(edit.changes.iter().map(|(b, a)| (b.as_ref(), a.as_ref())));
+        for (path, _, after) in &edit.data {
+            self.repo.insert(path.clone(), after.clone());
+        }
         self.undo.push(edit);
         files
     }
@@ -1066,6 +1361,381 @@ impl Document {
                 after,
             ))
         })
+    }
+
+    /// Changes the type of unit `index`, or for aircraft of the whole flight.
+    /// Type-specific fields go: aircraft get DCS's default payload (fuel,
+    /// chaff, flares, gun, no stores) and no livery, radio presets or
+    /// aircraft options; a flight whose task the new type cannot do gets
+    /// its default task (and loses the tasks DCS added for the old one).
+    /// Players and clients become `High` on a type players cannot fly.
+    /// `country_has`: whether the group's country has the type, if known.
+    pub fn set_unit_type(
+        &mut self,
+        file: &str,
+        index: usize,
+        info: &crate::catalog::TypeInfo,
+        country_has: Option<bool>,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |_, g| {
+            if info.category != g.category.key() {
+                return Err(format!("{} is not a {}", info.name, g.category.key()));
+            }
+            if country_has == Some(false) {
+                return Err(format!(
+                    "{} does not have {} (DCS would leave it out)",
+                    g.country, info.name
+                ));
+            }
+            if index >= g.group.units.len() {
+                return Err(format!("it has no unit {}", index + 1));
+            }
+            let air = matches!(g.category, Category::Plane | Category::Helicopter);
+            let mut after = g.clone();
+            let units: Vec<usize> = if air {
+                (0..after.group.units.len()).collect()
+            } else {
+                vec![index]
+            };
+            for i in units {
+                let u = &mut after.group.units[i];
+                if u.type_name == info.type_name {
+                    continue;
+                }
+                u.type_name = info.type_name.clone();
+                for key in [
+                    "livery_id",
+                    "AddPropAircraft",
+                    "Radio",
+                    "dataCartridge",
+                    "datalinks",
+                    "hardpoint_racks",
+                ] {
+                    u.extra.remove(key);
+                }
+                if air {
+                    let payload = format!(
+                        "{{ fuel = {}, flare = {}, chaff = {}, gun = 100, pylons = {{}} }}",
+                        info.fuel.unwrap_or(0.0),
+                        info.flare.unwrap_or(0),
+                        info.chaff.unwrap_or(0)
+                    );
+                    u.extra.insert(
+                        "payload",
+                        dcs_lua::parse_value(&payload).map_err(|e| e.to_string())?,
+                    );
+                    let flies = matches!(u.skill.as_deref(), Some("Player" | "Client"));
+                    if flies && !info.player {
+                        u.skill = Some("High".to_owned());
+                    }
+                }
+            }
+            if air {
+                let task = after.group.extra.get("task").and_then(Value::as_str);
+                let can = task.is_some_and(|t| info.tasks.iter().any(|x| x == t));
+                if !info.tasks.is_empty()
+                    && !can
+                    && let Some(default) = &info.default_task
+                {
+                    after
+                        .group
+                        .extra
+                        .insert("task", Value::Str(default.clone()));
+                    for p in after
+                        .group
+                        .route
+                        .iter_mut()
+                        .flat_map(|r| r.points.iter_mut())
+                    {
+                        remove_auto_tasks(p);
+                    }
+                }
+            }
+            let what = if air {
+                g.group.name.clone()
+            } else {
+                g.group.units[index].name.clone()
+            };
+            Ok((format!("Change {what} to {}", info.name), after))
+        })
+    }
+
+    /// Country ids of each side (`coalitions` in `data/mission.lua`): the
+    /// countries a side may have, with groups or not.
+    pub fn coalition_ids(&self) -> Vec<(String, i64)> {
+        let Some(m) = self.mission_table() else {
+            return Vec::new();
+        };
+        let Some(c) = m.get("coalitions").and_then(Value::as_table) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for side in ["blue", "red", "neutrals"] {
+            let ids = c.get(side).and_then(Value::as_table);
+            for id in ids
+                .into_iter()
+                .flat_map(|t| t.sequence())
+                .filter_map(Value::as_i64)
+            {
+                out.push((side.to_owned(), id));
+            }
+        }
+        out
+    }
+
+    /// The `mission` table of `data/mission.lua`.
+    fn mission_table(&self) -> Option<Table> {
+        let text = self.repo.text(MISSION).ok()?;
+        let chunk = dcs_lua::parse_chunk(text).ok()?;
+        chunk.into_iter().find_map(|(_, v)| {
+            v.as_table()
+                .filter(|t| t.get("coalition").is_some())
+                .cloned()
+        })
+    }
+
+    /// `data/mission.lua` with country `id` `name` added to `side`'s
+    /// coalition (as the DCS editor lists a country once it has units).
+    fn with_country(&self, side: &str, id: i64, name: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let text = self.repo.text(MISSION).map_err(|e| e.to_string())?;
+        let mut chunk = dcs_lua::parse_chunk(text).map_err(|e| e.to_string())?;
+        let mission = chunk
+            .iter_mut()
+            .find_map(|(_, v)| v.as_table_mut().filter(|t| t.get("coalition").is_some()))
+            .ok_or("data/mission.lua has no coalitions")?;
+        let side_table = mission
+            .get_mut("coalition")
+            .and_then(Value::as_table_mut)
+            .and_then(|c| c.get_mut(side))
+            .and_then(Value::as_table_mut)
+            .ok_or_else(|| format!("data/mission.lua has no coalition {side}"))?;
+        if side_table.get("country").is_none() {
+            side_table.insert("country", Value::Table(Table::new()));
+        }
+        let list = side_table
+            .get_mut("country")
+            .and_then(Value::as_table_mut)
+            .ok_or("coalition country is not a list")?;
+        let mut entry = Table::new();
+        entry.insert("id", Value::Int(id));
+        entry.insert("name", Value::Str(name.to_owned()));
+        let next = list.sequence().count() as i64 + 1;
+        list.insert(next, Value::Table(entry));
+        let after = dcs_lua::write_chunk_repo(chunk.iter().map(|(n, v)| (n.as_str(), v)));
+        Ok((text.as_bytes().to_vec(), after.into_bytes()))
+    }
+
+    /// Countries of the mission by side (`blue`, `red`, `neutrals`), as
+    /// `data/mission.lua` lists them: new groups can use these.
+    pub fn countries(&self) -> Vec<(String, String)> {
+        let Ok(text) = self.repo.text("data/mission.lua") else {
+            return Vec::new();
+        };
+        let Ok(chunk) = dcs_lua::parse_chunk(text) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (_, v) in &chunk {
+            let Some(coalition) = v
+                .as_table()
+                .and_then(|m| m.get("coalition"))
+                .and_then(Value::as_table)
+            else {
+                continue;
+            };
+            for side in ["blue", "red", "neutrals"] {
+                let list = coalition
+                    .get(side)
+                    .and_then(Value::as_table)
+                    .and_then(|s| s.get("country"))
+                    .and_then(Value::as_table);
+                for c in list.into_iter().flat_map(|l| l.sequence()) {
+                    if let Some(name) = c
+                        .as_table()
+                        .and_then(|c| c.get("name"))
+                        .and_then(Value::as_str)
+                    {
+                        out.push((side.to_owned(), name.to_owned()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A new group of one unit of type `info` for `country` at (`north`,
+    /// `east`). A country the mission does not list yet is added to `side`
+    /// with `country_id` (in the same edit). Aircraft start in the air (2000 m, or 500 m
+    /// for helicopters, at least 300 m above `ground`) or, with `parking`,
+    /// parked cold on that stand; ground units and ships on the ground.
+    /// Returns the affected files; the new one is last.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_group(
+        &mut self,
+        side: &str,
+        country: &str,
+        info: &crate::catalog::TypeInfo,
+        north: f64,
+        east: f64,
+        ground: Option<f64>,
+        parking: Option<(i64, Stand)>,
+        country_id: Option<i64>,
+    ) -> Result<Vec<String>, String> {
+        let category = match info.category.as_str() {
+            "plane" => Category::Plane,
+            "helicopter" => Category::Helicopter,
+            "vehicle" => Category::Vehicle,
+            "ship" => Category::Ship,
+            other => return Err(format!("cannot make a group of {other} units")),
+        };
+        let key = dcs_repo::collision_key(&dcs_repo::sanitize(country));
+        let listed = self
+            .countries()
+            .iter()
+            .any(|(s, c)| s == side && dcs_repo::collision_key(&dcs_repo::sanitize(c)) == key);
+        let mut data = Vec::new();
+        if !listed {
+            let id = country_id
+                .filter(|id| self.coalition_ids().contains(&(side.to_owned(), *id)))
+                .ok_or_else(|| format!("{country} is not a country of {side} in this mission"))?;
+            let (before, after) = self.with_country(side, id, country)?;
+            data.push((MISSION.to_owned(), before, after));
+        }
+        // The country's folder as the repository has it, else as import names it.
+        let dir = self
+            .groups
+            .values()
+            .find(|g| g.side == side && dcs_repo::collision_key(&g.country) == key)
+            .map(|g| g.country.clone())
+            .unwrap_or_else(|| dcs_repo::sanitize(country));
+        let (x, y) = (north, east);
+        let ground = ground.unwrap_or(0.0);
+        let combo = r#"task = { id = "ComboTask", params = { tasks = {} } }"#;
+        let point = |alt: f64, kind: &str, action: &str, speed: f64| {
+            format!(
+                r#"{{ alt = {alt}, alt_type = "BARO", type = "{kind}", action = "{action}", speed = {speed},
+                     x = {x}, y = {y}, ETA = 0, ETA_locked = true, speed_locked = true,
+                     formation_template = "", name = "", {combo} }}"#
+            )
+        };
+        let (prefix, text) = match category {
+            Category::Plane | Category::Helicopter => {
+                let heli = category == Category::Helicopter;
+                let alt = f64::max(if heli { 500.0 } else { 2000.0 }, ground + 300.0).round();
+                let speed = if heli {
+                    55.0
+                } else {
+                    info.speed.unwrap_or(200.0).clamp(100.0, 300.0)
+                };
+                let task = info
+                    .default_task
+                    .clone()
+                    .unwrap_or_else(|| "Nothing".to_owned());
+                let callsign = self.new_callsign(side, &dir);
+                (
+                    if heli { "Rotary" } else { "Aerial" },
+                    format!(
+                        r#"{{ name = "", groupId = 0, task = {task:?}, modulation = 0,
+                             frequency = {freq}, communication = true, start_time = 0,
+                             radioSet = false,
+                             uncontrolled = false, hidden = false, tasks = {{}}, x = {x}, y = {y},
+                             route = {{ points = {{ {point} }} }},
+                             units = {{ {{ name = "", unitId = 0, type = "", x = {x}, y = {y},
+                               alt = {alt}, alt_type = "BARO", heading = 0, psi = 0,
+                               skill = "Average", speed = {speed}, onboard_num = "010",
+                               payload = {{ fuel = {fuel}, flare = {flare}, chaff = {chaff},
+                                            gun = 100, pylons = {{}} }},
+                               callsign = {callsign} }} }} }}"#,
+                        freq = if heli { 127.5 } else { 251.0 },
+                        point = point(alt, "Turning Point", "Turning Point", speed),
+                        fuel = info.fuel.unwrap_or(0.0),
+                        flare = info.flare.unwrap_or(0),
+                        chaff = info.chaff.unwrap_or(0),
+                    ),
+                )
+            }
+            Category::Vehicle => (
+                "Ground",
+                format!(
+                    r#"{{ name = "", groupId = 0, task = "Ground Nothing", taskSelected = true,
+                         visible = false, hidden = false, tasks = {{}},
+                         start_time = 0, x = {x}, y = {y},
+                         route = {{ spans = {{}}, points = {{ {point} }} }},
+                         units = {{ {{ name = "", unitId = 0, type = "", x = {x}, y = {y},
+                           heading = 0, skill = "Average", playerCanDrive = true,
+                           coldAtStart = false }} }} }}"#,
+                    point = point(ground.round(), "Turning Point", "Off Road", 0.0),
+                ),
+            ),
+            _ => (
+                "Naval",
+                format!(
+                    r#"{{ name = "", groupId = 0, visible = false, hidden = false, tasks = {{}},
+                         start_time = 0, x = {x}, y = {y},
+                         route = {{ points = {{ {point} }} }},
+                         units = {{ {{ name = "", unitId = 0, type = "", x = {x}, y = {y},
+                           heading = 0, skill = "Average" }} }} }}"#,
+                    point = point(0.0, "Turning Point", "Turning Point", 0.0),
+                ),
+            ),
+        };
+        let value = dcs_lua::parse_value(&text).map_err(|e| format!("group template: {e}"))?;
+        let table = value.as_table().cloned().ok_or("group template")?;
+        let mut group = Group::from_table(table).map_err(|e| format!("group template: {e}"))?;
+        let name = self.unique_name(&format!("{prefix}-1"), |n| self.group_named(n));
+        group.name = name.clone();
+        group.group_id = self.next_group_id();
+        let u = &mut group.units[0];
+        u.unit_id = self.next_unit_id();
+        u.type_name = info.type_name.clone();
+        u.name = self.unique_name(&format!("{name}-1"), |n| self.unit_named(n));
+        let mut g = RepoGroup {
+            path: format!("groups/{side}/{dir}/{}/", category.key()),
+            side: side.to_owned(),
+            country: dir,
+            category,
+            group,
+        };
+        g.path = self.file_for(&g, &name);
+        if let Some((airbase, stand)) = parking {
+            g = self.parked(&g, airbase, &[stand])?;
+        }
+        let label = format!("New group {name} ({})", info.name);
+        let path = g.path.clone();
+        let mut files = self.record_with_data(label, vec![(None, Some(g))], data);
+        files.retain(|f| f != &path);
+        files.push(path);
+        Ok(files)
+    }
+
+    /// A callsign for a new aircraft group of `country_dir`: a number if the
+    /// country's aircraft use numbers (the next free one), else the next
+    /// free `Enfield` flight.
+    fn new_callsign(&self, side: &str, country_dir: &str) -> String {
+        let aircraft = || {
+            self.groups
+                .values()
+                .filter(|g| matches!(g.category, Category::Plane | Category::Helicopter))
+                .flat_map(|g| g.group.units.iter().map(move |u| (g, u)))
+        };
+        let numbers = aircraft()
+            .filter(|(g, _)| g.side == side && g.country == country_dir)
+            .any(|(_, u)| matches!(u.extra.get("callsign"), Some(Value::Int(_))));
+        if numbers {
+            let max = aircraft()
+                .filter_map(|(_, u)| u.extra.get("callsign").and_then(Value::as_i64))
+                .max()
+                .unwrap_or(100);
+            return (max + 1).to_string();
+        }
+        let flight = aircraft()
+            .filter(|(g, u)| g.side == side && callsign_part(u, 1) == Some(1))
+            .filter_map(|(_, u)| callsign_part(u, 2))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let flight = flight.min(9);
+        format!(r#"{{ 1, {flight}, 1, name = "Enfield{flight}1" }}"#)
     }
 
     fn next_group_id(&self) -> i64 {
@@ -1867,6 +2537,319 @@ mod tests {
                 .unwrap_err()
                 .contains("at least one")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn type_info(type_name: &str, category: &str) -> crate::catalog::TypeInfo {
+        crate::catalog::TypeInfo {
+            type_name: type_name.to_owned(),
+            category: category.to_owned(),
+            name: type_name.to_owned(),
+            group: None,
+            fuel: Some(6103.0),
+            chaff: Some(120),
+            flare: Some(60),
+            tasks: vec!["CAP".to_owned(), "Escort".to_owned()],
+            default_task: Some("CAP".to_owned()),
+            speed: Some(220.0),
+            player: false,
+            required: None,
+        }
+    }
+
+    #[test]
+    fn unit_types() {
+        let dir = repo_dir("types");
+        let mut doc = Document::open(&dir).unwrap();
+        with_callsign(&mut doc);
+        doc.add_unit(AIR, None).unwrap();
+        // A task DCS added for the old type, and one of the mission maker.
+        let p = &mut doc
+            .groups
+            .get_mut(AIR)
+            .unwrap()
+            .group
+            .route
+            .as_mut()
+            .unwrap()
+            .points[0];
+        p.extra.insert(
+            "task",
+            dcs_lua::parse_value(
+                r#"{ id = "ComboTask", params = { tasks = {
+                     { auto = true, enabled = true, id = "EngageTargets", number = 1 },
+                     { auto = false, enabled = true, id = "Orbit", number = 2 } } } }"#,
+            )
+            .unwrap(),
+        );
+
+        let f15 = type_info("F-15C", "plane");
+        assert!(
+            doc.set_unit_type(AIR, 0, &type_info("M-1", "vehicle"), None)
+                .is_err()
+        );
+        assert!(
+            doc.set_unit_type(AIR, 0, &f15, Some(false))
+                .unwrap_err()
+                .contains("does not have")
+        );
+        doc.set_unit_type(AIR, 0, &f15, Some(true)).unwrap();
+        let g = doc.group(AIR).unwrap().group.clone();
+        // The whole flight, with the default payload; no player on an AI type.
+        for u in &g.units {
+            assert_eq!(u.type_name, "F-15C");
+            let payload = u.extra.get("payload").unwrap().as_table().unwrap();
+            assert_eq!(payload.get("fuel").and_then(Value::as_f64), Some(6103.0));
+            assert_eq!(payload.get("chaff").and_then(Value::as_i64), Some(120));
+        }
+        assert_eq!(g.units[0].skill.as_deref(), Some("High"));
+        // No task before: the default task, without the old automatic tasks.
+        assert_eq!(g.extra.get("task").and_then(Value::as_str), Some("CAP"));
+        let tasks = g.route.as_ref().unwrap().points[0]
+            .extra
+            .get("task")
+            .unwrap()
+            .as_table()
+            .unwrap()
+            .get("params")
+            .unwrap()
+            .as_table()
+            .unwrap()
+            .get("tasks")
+            .unwrap()
+            .as_table()
+            .unwrap()
+            .clone();
+        let left: Vec<_> = tasks
+            .sequence()
+            .map(|t| {
+                t.as_table()
+                    .unwrap()
+                    .get("id")
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(left, ["Orbit"]);
+        assert_eq!(
+            tasks
+                .sequence()
+                .next()
+                .unwrap()
+                .as_table()
+                .unwrap()
+                .get("number")
+                .and_then(Value::as_i64),
+            Some(1)
+        );
+        assert_eq!(doc.undo_label(), Some("Change Air to F-15C"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn new_groups() {
+        let dir = repo_dir("new");
+        let mut doc = Document::open(&dir).unwrap();
+        doc.repo.insert(
+            "data/mission.lua",
+            r#"mission = { coalition = { blue = { country = { { id = 2, name = "USA" }, { id = 16, name = "Georgia" } } } } }"#,
+        );
+        assert_eq!(doc.countries().len(), 2);
+        let f15 = type_info("F-15C", "plane");
+        assert!(
+            doc.new_group("red", "USA", &f15, 0.0, 0.0, None, None, None)
+                .unwrap_err()
+                .contains("not a country")
+        );
+
+        // In the air, 300 m above high ground; in the country's existing folder.
+        let files = doc
+            .new_group(
+                "blue",
+                "USA",
+                &f15,
+                1000.0,
+                2000.0,
+                Some(1900.0),
+                None,
+                None,
+            )
+            .unwrap();
+        let path = files.last().unwrap().clone();
+        assert_eq!(path, "groups/blue/usa/plane/Aerial-1.lua");
+        let g = doc.group(&path).unwrap().group.clone();
+        assert_eq!((g.name.as_str(), g.group_id), ("Aerial-1", 3));
+        let u = &g.units[0];
+        assert_eq!(
+            (u.name.as_str(), u.unit_id, u.type_name.as_str()),
+            ("Aerial-1-1", 3, "F-15C")
+        );
+        assert_eq!(u.alt, Some(2200.0));
+        assert_eq!(callsign_name(u), "Enfield11");
+        assert_eq!(g.extra.get("task").and_then(Value::as_str), Some("CAP"));
+
+        // Parked on a stand; a ground unit in a country without groups yet.
+        let stand = Stand {
+            index: 9,
+            name: "20".into(),
+            x: 50.0,
+            y: 60.0,
+            alt: 44.6,
+        };
+        let files = doc
+            .new_group("blue", "USA", &f15, 0.0, 0.0, None, Some((25, stand)), None)
+            .unwrap();
+        let g = doc.group(files.last().unwrap()).unwrap().group.clone();
+        assert_eq!(g.name, "Aerial-2");
+        assert_eq!(airfield_of(&g), Some(25));
+        assert_eq!(parking_of(&g.units[0]), Some(9));
+        assert_eq!(callsign_name(&g.units[0]), "Enfield21");
+        let files = doc
+            .new_group(
+                "blue",
+                "Georgia",
+                &type_info("T-72B", "vehicle"),
+                5.0,
+                6.0,
+                Some(120.4),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            files.last().unwrap(),
+            "groups/blue/Georgia/vehicle/Ground-1.lua"
+        );
+        let g = doc.group(files.last().unwrap()).unwrap().group.clone();
+        assert_eq!(g.route.as_ref().unwrap().points[0].alt, Some(120.0));
+
+        // They save as files and build into the mission like any other.
+        doc.save(None).unwrap();
+        let reopened = Document::open(&dir).unwrap();
+        assert_eq!(reopened.groups().count(), 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn data_derived_from_groups() {
+        let dir = repo_dir("derived");
+        let mut doc = Document::open(&dir).unwrap();
+        let mission = "mission = {\n    coalition = {\n        blue = {\n            country = {\n                {\n                    id = 2,\n                    name = \"USA\",\n                },\n            },\n            name = \"blue\",\n        },\n    },\n    requiredModules = {},\n}\n";
+        let warehouses = "warehouses = {\n    airports = {},\n    warehouses = {},\n}\n";
+        doc.repo.insert(MISSION, mission);
+        doc.repo.insert(WAREHOUSES, warehouses);
+        let mut types = BTreeMap::new();
+        let mut modded = type_info("CH_Mod", "vehicle");
+        modded.required = Some("Some Mod".to_owned());
+        types.insert("CH_Mod".to_owned(), modded.clone());
+        for (t, c) in [("T-72B", "vehicle"), ("Ship", "ship"), ("F-15C", "plane")] {
+            types.insert(t.to_owned(), type_info(t, c));
+        }
+        // Types of the test repository's groups.
+        for g in doc.groups.values() {
+            for u in &g.group.units {
+                types
+                    .entry(u.type_name.clone())
+                    .or_insert_with(|| type_info(&u.type_name, "plane"));
+            }
+        }
+        doc.set_catalog(Arc::new(Catalog {
+            types,
+            countries: Vec::new(),
+            origins: true,
+        }));
+
+        // A new ship gets a warehouse; positions get DCS's 14 digits.
+        let ship = type_info("Ship", "ship");
+        let files = doc
+            .new_group(
+                "blue",
+                "USA",
+                &ship,
+                -318649.2388589552,
+                636038.9507913466,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let g = doc.group(files.last().unwrap()).unwrap().clone();
+        assert_eq!(g.group.units[0].x, -318649.23885896);
+        assert_eq!(g.group.units[0].y, 636038.95079135);
+        let id = g.group.units[0].unit_id;
+        let w = doc.repo.text(WAREHOUSES).unwrap();
+        assert!(
+            w.contains(&format!("[{id}] = {{\n            coalition = \"blue\"")),
+            "{w}"
+        );
+        // Deleting it removes the warehouse again.
+        doc.delete_group(&g.path).unwrap();
+        assert_eq!(doc.repo.text(WAREHOUSES).unwrap(), warehouses);
+        doc.undo();
+        assert!(
+            doc.repo
+                .text(WAREHOUSES)
+                .unwrap()
+                .contains(&format!("[{id}]"))
+        );
+
+        // A mod's unit requires its module; changing the type away drops it.
+        let files = doc
+            .new_group("blue", "USA", &modded, 0.0, 0.0, None, None, None)
+            .unwrap();
+        let m = doc.repo.text(MISSION).unwrap();
+        assert!(m.contains("[\"Some Mod\"] = \"Some Mod\""), "{m}");
+        let path = files.last().unwrap().clone();
+        doc.set_unit_type(&path, 0, &type_info("T-72B", "vehicle"), None)
+            .unwrap();
+        assert!(
+            doc.repo
+                .text(MISSION)
+                .unwrap()
+                .contains("requiredModules = {},")
+        );
+        doc.undo();
+        assert!(doc.repo.text(MISSION).unwrap().contains("Some Mod"));
+        // A move changes no types: mission.lua stays as it is.
+        let before = doc.repo.text(MISSION).unwrap().to_owned();
+        doc.move_group(&path, 10.0, 10.0, true).unwrap();
+        assert_eq!(doc.repo.text(MISSION).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn first_group_of_a_country_adds_it() {
+        let dir = repo_dir("country");
+        let mut doc = Document::open(&dir).unwrap();
+        let mission = "mission = {\n    coalition = {\n        blue = {\n            country = {},\n            name = \"blue\",\n        },\n    },\n    coalitions = {\n        blue = {\n            2,\n            16,\n        },\n    },\n}\n";
+        doc.repo.insert(MISSION, mission);
+        assert_eq!(
+            doc.coalition_ids(),
+            [("blue".to_owned(), 2), ("blue".to_owned(), 16)]
+        );
+        let tank = type_info("T-72B", "vehicle");
+        // Not a country of the side: refused.
+        assert!(
+            doc.new_group("blue", "Russia", &tank, 0.0, 0.0, None, None, Some(0))
+                .is_err()
+        );
+        doc.new_group("blue", "Georgia", &tank, 0.0, 0.0, None, None, Some(16))
+            .unwrap();
+        assert_eq!(doc.countries(), [("blue".to_owned(), "Georgia".to_owned())]);
+        // The second group of the country does not add it again.
+        doc.new_group("blue", "Georgia", &tank, 10.0, 0.0, None, None, Some(16))
+            .unwrap();
+        assert_eq!(doc.countries().len(), 1);
+        // Undo takes the country out again, byte for byte.
+        doc.undo();
+        doc.undo();
+        assert_eq!(doc.repo.text(MISSION).unwrap(), mission);
+        doc.redo();
+        doc.save(None).unwrap();
+        let saved = std::fs::read_to_string(dir.join(MISSION)).unwrap();
+        assert!(saved.contains("name = \"Georgia\""));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
