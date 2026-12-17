@@ -13,6 +13,7 @@
 //! t <type> <life> [<min x y z> <max x y z>]  an object type, once per tile
 //! o <id> <type> <x> <z> <heading>           a map object (heading in radians)
 //! r <roads|railroads> <x> <z> <x> <z> ...   a route along roads or rails
+//! w <ci> <cj> <bits>                        water at 10 m in a 100 m cell (see [`crate::water`])
 //! done
 //! ```
 //!
@@ -94,6 +95,9 @@ pub struct FeatureExport {
     /// The tile: `nx` x `nz` cells.
     pub area: GridSpec,
     pub features: Features,
+    /// Water at 10 m: cell `(ci, cj)` and its bits (stored apart, see
+    /// [`crate::water`]).
+    pub water: Vec<(i32, i32, u128)>,
 }
 
 fn num<T: std::str::FromStr>(s: Option<&str>, what: &str, line: usize) -> Result<T> {
@@ -108,6 +112,7 @@ pub fn parse(text: &str) -> Result<FeatureExport> {
     let mut area = None;
     let mut done = false;
     let mut f = Features::default();
+    let mut water = Vec::new();
     let mut type_index: HashMap<String, usize> = HashMap::new();
     for (n, line) in text.lines().enumerate() {
         let n = n + 1;
@@ -194,6 +199,15 @@ pub fn parse(text: &str) -> Result<FeatureExport> {
                     f.lines.push(Line { kind, points });
                 }
             }
+            "w" => {
+                let ci = num(w.next(), "water cell", n)?;
+                let cj = num(w.next(), "water cell", n)?;
+                let bits = w
+                    .next()
+                    .and_then(crate::water::parse_bits)
+                    .ok_or_else(|| invalid(format!("line {n}: bad water bits")))?;
+                water.push((ci, cj, bits));
+            }
             "done" => done = true,
             "error" => return Err(invalid(format!("the export failed: {rest}"))),
             "" => {}
@@ -211,6 +225,7 @@ pub fn parse(text: &str) -> Result<FeatureExport> {
         name,
         area,
         features: f,
+        water,
     })
 }
 
@@ -443,7 +458,8 @@ mod tests {
         o 101 HOME1_A 100.0 200.0 0.5\no 102 BLK_LIGHT_POLE 110.0 210.0 0\n\
         o 104 MOST(ROAD)SMALL 120.0 220.0 0\nt MOST(ROAD)SMALL 500 -20 0 -4 20 0 4\n\
         r roads 0 0 0 500 0 1000\nr roads 0 500 0 1000 0 1500\n\
-        r roads 0 1000 500 1000\nr railroads 10 0 10 2000\ndone\n";
+        r roads 0 1000 500 1000\nr railroads 10 0 10 2000\n\
+        w -1 2 0\nw -1 3 008002000000000000000000000000\ndone\n";
 
     #[test]
     fn reads_a_tile() {
@@ -459,6 +475,7 @@ mod tests {
         assert_eq!(f.types[2].life, 500.0);
         assert_eq!(f.objects[0].id, 101);
         assert_eq!(f.lines.len(), 4);
+        assert_eq!(e.water, vec![(-1, 2, 0), (-1, 3, 1 << 3 | 1 << 11)]);
         assert!(parse(&TILE.replace("done\n", "")).is_err());
         assert!(is_features(TILE));
     }

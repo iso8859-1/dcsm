@@ -12,6 +12,7 @@
 //! - [`file`]: the export file format written by the mission script;
 //! - [`cache`]: the local cache (compressed grids, airfields per map);
 //! - [`features`]: map objects, roads and railways, exported tile by tile;
+//! - [`water`]: water at 10 m along shores and rivers, from the same export;
 //! - [`Terrain`]: height and surface at a point, from the finest grid there.
 //!
 //! Coordinates are DCS map coordinates in metres: `x` north, `z` east.
@@ -22,6 +23,7 @@ pub mod features;
 pub mod file;
 mod grid;
 mod terrain;
+pub mod water;
 
 pub use grid::{Grid, GridSpec, Surface};
 pub use terrain::Terrain;

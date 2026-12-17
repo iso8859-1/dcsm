@@ -13,7 +13,8 @@
 --     airbases   true to export airfields (runways, parking)
 --     features   true: instead of heights, the map objects (buildings, bridges,
 --                ...) and the roads and railways in the grid's area; the grid
---                spacing is that of the road search
+--                spacing is that of the road search; and water at 10 m
+--                along shores and rivers
 --
 -- Each job writes its own file, so the jobs finished before DCS is closed
 -- can be imported. Needs `io` in mission scripts: DCS removes it unless
@@ -393,6 +394,98 @@ local function feature_steps(g, out, run)
     end
 end
 
+-- Water at 10 m where water meets land: samples the tile every 100 m, then
+-- every 100 m cell with water at some but not all corners at 10 m, and
+-- follows water across cell edges, so that rivers narrower than 100 m are
+-- traced between the coarse samples that hit them. Cells inside larger
+-- water (all corners water) are left to the grids. Writes each sampled cell
+-- as `w <ci> <cj> <bits>`: global 100 m cell indices, ten rows of three hex
+-- digits (bit b of row a: the sample at x + (a + 0.5) * 10, z + (b + 0.5) * 10).
+local function water_steps(g, out, run)
+    local C, N = 100, 10
+    local F = C / N
+    local WATER, SHALLOW = land.SurfaceType.WATER, land.SurfaceType.SHALLOW_WATER
+    local function wet(x, z)
+        local s = getSurfaceType({ x = x, y = z })
+        return s == WATER or s == SHALLOW
+    end
+    local ncx, ncz = math.floor(g.nx * g.step / C), math.floor(g.nz * g.step / C)
+    local ci0, cj0 = math.floor(g.x0 / C + 0.5), math.floor(g.z0 / C + 0.5)
+    local corner = {}
+    local function wet_corner(i, j) return corner[i * (ncz + 1) + j] end
+    local function all_corners(i, j)
+        return wet_corner(i, j) and wet_corner(i + 1, j) and wet_corner(i, j + 1) and wet_corner(i + 1, j + 1)
+    end
+    local queue, seen = {}, {}
+    local function push(i, j)
+        if i < 0 or j < 0 or i >= ncx or j >= ncz then return end
+        local k = i * ncz + j
+        if seen[k] then return end
+        seen[k] = true
+        queue[#queue + 1] = { i, j }
+    end
+    local row = 0
+    run(function()
+        local budget = 40000
+        while row <= ncx and budget > 0 do
+            local x = g.x0 + row * C
+            for j = 0, ncz do
+                if wet(x, g.z0 + j * C) then corner[row * (ncz + 1) + j] = true end
+            end
+            row, budget = row + 1, budget - (ncz + 1)
+        end
+        msg(string.format('%swater: %d%%', job_label, math.floor(50 * row / (ncx + 1))), 5)
+        if row <= ncx then return false end
+        for i = 0, ncx - 1 do
+            for j = 0, ncz - 1 do
+                local any = wet_corner(i, j) or wet_corner(i + 1, j) or wet_corner(i, j + 1) or wet_corner(i + 1, j + 1)
+                if any and not all_corners(i, j) then push(i, j) end
+            end
+        end
+        log(#queue .. ' water cells to sample')
+        return true
+    end)
+    local q, written = 1, 0
+    run(function()
+        local budget = 150
+        while q <= #queue and budget > 0 do
+            local i, j = queue[q][1], queue[q][2]
+            q, budget = q + 1, budget - 1
+            local xc, zc = g.x0 + i * C, g.z0 + j * C
+            local rows, count = {}, 0
+            local south, north, west, east = false, false, false, false
+            for a = 0, N - 1 do
+                local bits = 0
+                for b = 0, N - 1 do
+                    if wet(xc + (a + 0.5) * F, zc + (b + 0.5) * F) then
+                        bits = bits + 2 ^ b
+                        count = count + 1
+                        if a == 0 then south = true elseif a == N - 1 then north = true end
+                        if b == 0 then west = true elseif b == N - 1 then east = true end
+                    end
+                end
+                rows[#rows + 1] = string.format('%03x', bits)
+            end
+            out:write('w ', ci0 + i, ' ', cj0 + j, ' ', count == 0 and '0' or table.concat(rows), '\n')
+            written = written + 1
+            -- Follow water into neighbours, unless they are inside larger water.
+            local function follow(ni, nj)
+                if ni >= 0 and nj >= 0 and ni < ncx and nj < ncz and not all_corners(ni, nj) then push(ni, nj) end
+            end
+            if south then follow(i - 1, j) end
+            if north then follow(i + 1, j) end
+            if west then follow(i, j - 1) end
+            if east then follow(i, j + 1) end
+        end
+        msg(string.format('%swater: %d cells at 10 m', job_label, written), 5)
+        if q > #queue then
+            log(written .. ' water cells at 10 m')
+            return true
+        end
+        return false
+    end)
+end
+
 local function job_steps(job, out)
     local steps = {}
     local function run(fn) steps[#steps + 1] = fn end
@@ -400,6 +493,7 @@ local function job_steps(job, out)
         local g = { x0 = job.x0, z0 = job.z0, step = job.step, nx = job.nx, nz = job.nz }
         out:write(string.format('grid %s %s %s %d %d\n', ser(g.step), ser(g.x0), ser(g.z0), g.nx, g.nz))
         feature_steps(g, out, run)
+        water_steps(g, out, run)
         run(function() out:flush(); return true end)
         return steps
     end

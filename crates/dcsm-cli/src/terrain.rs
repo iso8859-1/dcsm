@@ -406,12 +406,13 @@ fn import(cache: &Cache, saved: &Path) -> Result<()> {
                     let f = &export.features;
                     let routes = |k| f.lines.iter().filter(|l| l.kind == k).count();
                     println!(
-                        "imported {name}: {} ({} map objects of {} types, {} road and {} railway routes)",
+                        "imported {name}: {} ({} map objects of {} types, {} road and {} railway routes, {} water cells at 10 m)",
                         export.theatre,
                         f.objects.len(),
                         f.types.len(),
                         routes(dcs_terrain::features::LineKind::Road),
                         routes(dcs_terrain::features::LineKind::Railway),
+                        export.water.len(),
                     );
                     imported += 1;
                 }

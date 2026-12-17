@@ -23,6 +23,8 @@ pub struct Terrain {
     /// Loaded file-backed grids, most recently used last.
     loaded: Mutex<Vec<(usize, Arc<Grid>)>>,
     capacity: usize,
+    /// Water at 10 m along shores and rivers, where exported.
+    pub water: crate::water::FineWater,
 }
 
 struct Entry {
@@ -48,11 +50,9 @@ impl Terrain {
                 source: Source::File(path),
             })
             .collect();
-        Ok(Terrain::from_entries(
-            theatre,
-            entries,
-            cache.airbases(theatre)?,
-        ))
+        let mut terrain = Terrain::from_entries(theatre, entries, cache.airbases(theatre)?);
+        terrain.water = cache.water(theatre)?;
+        Ok(terrain)
     }
 
     /// Terrain from grids in memory.
@@ -75,6 +75,7 @@ impl Terrain {
             airbases,
             loaded: Mutex::new(Vec::new()),
             capacity: DEFAULT_LOADED_GRIDS,
+            water: Default::default(),
         }
     }
 
@@ -158,8 +159,14 @@ impl Terrain {
     }
 
     /// Surface type at `(x, z)`, from the finest grid there.
+    /// Where water was sampled at 10 m, that decides between land and water.
     pub fn surface(&self, x: f64, z: f64) -> Result<Option<Surface>> {
-        Ok(self.grid_at(x, z)?.and_then(|g| g.surface(x, z)))
+        let surface = self.grid_at(x, z)?.and_then(|g| g.surface(x, z));
+        Ok(match (surface, self.water.is_water(x, z)) {
+            (Some(s), Some(true)) if s.is_ground() => Some(Surface::Water),
+            (Some(s), Some(false)) if !s.is_ground() => Some(Surface::Land),
+            (s, _) => s,
+        })
     }
 }
 

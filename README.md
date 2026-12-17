@@ -116,8 +116,11 @@ reverse engineering them, so dcsm lets DCS itself sample its terrain:
    size) and the roads and railways. DCS has no list of roads, so the mission
    moves the centre of every 1 km cell to the closest road and joins
    neighbouring cells with DCS's route along the roads; the import merges the
-   overlapping routes into one network. Up to about 20 s per tile (Caucasus:
-   267 tiles). Forests are not available to mission scripts.
+   overlapping routes into one network. About 3 s per tile (Caucasus: 14 min for
+   267 tiles). The same missions sample water at 10 m along shores and
+   rivers (following rivers narrower than the 100 m grid from cell to cell),
+   which the map draws instead of the grid's water. Forests are not available
+   to mission scripts.
 
 Queries use the finest grid at a point. The missions need file access for
 mission scripts: in `<DCS install>\Scripts\MissionScripting.lua` comment out

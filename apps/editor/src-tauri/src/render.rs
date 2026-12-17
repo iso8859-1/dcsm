@@ -46,7 +46,24 @@ pub fn render(
                     g
                 }
             };
-            if let (Some(height), Some(water)) = (grid.height(x, z), grid.water(x, z)) {
+            // Water sampled at 10 m along shores and rivers, where there is.
+            // Pixels larger than a sample are water if any sample in them is,
+            // so that rivers narrower than a pixel stay unbroken.
+            let water = grid.water(x, z).map(|coarse| {
+                let fine = &terrain.water;
+                let blend = || fine.water(x, z, |x, z| grid.water(x, z).unwrap_or(coarse));
+                if px.max(py) > 10.0 {
+                    let (hx, hz) = (py / 2.0, px / 2.0);
+                    match fine.any_water(x - hx, z - hz, x + hx, z + hz) {
+                        Some(true) => 1.0,
+                        Some(false) => blend().unwrap_or(coarse),
+                        None => coarse,
+                    }
+                } else {
+                    blend().unwrap_or(coarse)
+                }
+            });
+            if let (Some(height), Some(water)) = (grid.height(x, z), water) {
                 heights[r * sw + c] = height;
                 surfaces[r * sw + c] = match grid.surface(x, z) {
                     _ if water < 0.5 => Some(Surface::Land),

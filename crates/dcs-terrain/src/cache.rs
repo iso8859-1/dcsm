@@ -168,7 +168,14 @@ impl Cache {
     /// Theatres with cached data.
     /// Stores a tile of map features (replacing an earlier export of it).
     pub fn store_features(&self, export: &crate::features::FeatureExport) -> Result<()> {
-        crate::features::store(&theatre_dir(&self.root, &export.theatre)?, export)
+        let dir = theatre_dir(&self.root, &export.theatre)?;
+        crate::water::store(&dir, &export.area, &export.water)?;
+        crate::features::store(&dir, export)
+    }
+
+    /// Water at 10 m along shores and rivers of a map (empty without any).
+    pub fn water(&self, theatre: &str) -> Result<crate::water::FineWater> {
+        crate::water::load(&theatre_dir(&self.root, theatre)?)
     }
 
     /// The map features of a map, all tiles merged (empty without any).
