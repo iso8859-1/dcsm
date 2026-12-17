@@ -324,10 +324,12 @@ export function terrainImageUrl(
   [west, south, east, north]: number[],
   width: number,
   height: number,
+  layer: "terrain" | "forest" | "towns" = "terrain",
 ): string {
   const base = navigator.userAgent.includes("Windows")
     ? "http://terrain.localhost"
     : "terrain://localhost";
   const r = (v: number) => Math.round(v * 100) / 100;
-  return `${base}/${encodeURIComponent(theatre)}/${r(west)}/${r(south)}/${r(east)}/${r(north)}/${width}/${height}`;
+  const prefix = layer === "terrain" ? "" : `/${layer}`;
+  return `${base}${prefix}/${encodeURIComponent(theatre)}/${r(west)}/${r(south)}/${r(east)}/${r(north)}/${width}/${height}`;
 }

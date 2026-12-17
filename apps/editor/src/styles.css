@@ -140,3 +140,11 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 .heading-row { display: flex; align-items: center; gap: 8px; }
 .heading-dial { flex-shrink: 0; touch-action: none; user-select: none; }
 .props-subhead { margin: 10px 0 2px; font-size: 12px; font-weight: 600; color: #3a434d; }
+
+/* Credit for map data shown (licence requirement). */
+.map-credit {
+  position: absolute; right: 4px; bottom: 4px; max-width: 60%;
+  padding: 1px 6px; border-radius: 3px;
+  background: rgba(255, 255, 255, 0.7); color: #333; font-size: 10px;
+  pointer-events: none;
+}

@@ -46,6 +46,17 @@ pub enum Area {
         margin: f64,
     },
     Grid(GridSpec),
+    /// Every map object id in `from..to` (see [`crate::objects`]).
+    Ids {
+        from: u64,
+        to: u64,
+    },
+    /// DCS's conversion to latitude/longitude on this grid, and back on a
+    /// grid of `ll_step` degrees (see [`crate::geo`]).
+    Geo {
+        grid: GridSpec,
+        ll_step: f64,
+    },
 }
 
 /// One export mission.
@@ -65,6 +76,17 @@ pub struct ExportSpec {
     /// [`crate::features`]); the grid's cells are the road search's.
     pub features: bool,
 }
+
+/// Map objects by id: the end of the id range looked up, the cell size of
+/// the counts, and the expected time (about 0.35 us per id, 40 us per object
+/// found, some 15 million objects on Caucasus). The range starts a little
+/// below the lowest map object id the features export found: lower ids are
+/// airfields, units and other live objects, and reading some of those by id
+/// crashes DCS.
+pub const OBJECT_IDS_END: u64 = 1_000_000_000;
+pub const OBJECT_IDS_MARGIN: u64 = 5_000_000;
+pub const OBJECT_CELL: f64 = 100.0;
+const SECONDS_PER_OBJECT_ID: f64 = 1e-6;
 
 /// Map features: road search grid and tile size.
 pub const FEATURE_STEP: f64 = 1000.0;
@@ -129,6 +151,52 @@ impl ExportSpec {
         }
     }
 
+    /// DCS's conversion between map coordinates and latitude/longitude,
+    /// over the area of `overview` (every 10 km, and every 0.1 degrees).
+    pub fn geo(theatre: &str, overview: &GridSpec, out_dir: &Path) -> ExportSpec {
+        const STEP: f64 = 10_000.0;
+        let x0 = (overview.x0 / STEP).floor() * STEP;
+        let z0 = (overview.z0 / STEP).floor() * STEP;
+        let n = |from: f64, to: f64| ((to - from) / STEP).ceil() as usize + 1;
+        let grid = GridSpec {
+            x0,
+            z0,
+            step: STEP,
+            nx: n(x0, overview.x1()),
+            nz: n(z0, overview.z1()),
+        };
+        let stem = format!("{theatre}_geo");
+        ExportSpec {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} geo"),
+            out: out_path(out_dir, &stem),
+            stem,
+            step: STEP,
+            area: Area::Geo { grid, ll_step: 0.1 },
+            airbases: false,
+            features: false,
+        }
+    }
+
+    /// All map objects of a map by id (trees too), counted per cell; ids
+    /// from `first` (see [`OBJECT_IDS_MARGIN`]).
+    pub fn objects(theatre: &str, first: u64, out_dir: &Path) -> ExportSpec {
+        let stem = format!("{theatre}_objects");
+        ExportSpec {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} map objects"),
+            out: out_path(out_dir, &stem),
+            stem,
+            step: OBJECT_CELL,
+            area: Area::Ids {
+                from: first,
+                to: OBJECT_IDS_END.max(first + 1),
+            },
+            airbases: false,
+            features: false,
+        }
+    }
+
     /// Map features of one tile (`grid`: its corners as a point grid; the
     /// export searches its cells).
     pub fn features(theatre: &str, grid: GridSpec, out_dir: &Path) -> ExportSpec {
@@ -170,6 +238,8 @@ impl ExportSpec {
                 Some((g.nx - 1) as f64 * (g.nz - 1) as f64 * SECONDS_PER_FEATURE_CELL)
             }
             Area::Grid(g) => Some(g.points() as f64 / SAMPLES_PER_SECOND),
+            Area::Ids { from, to } => Some((to - from) as f64 * SECONDS_PER_OBJECT_ID),
+            Area::Geo { .. } => Some(5.0),
             Area::Discover { .. } => None,
         }
     }
@@ -194,6 +264,19 @@ impl ExportSpec {
                 d.insert("max", Value::number(*range));
                 d.insert("margin", Value::number(*margin));
                 t.insert("discover", Value::Table(d));
+            }
+            Area::Geo { grid, ll_step } => {
+                t.insert("geo", Value::Bool(true));
+                t.insert("x0", Value::number(grid.x0));
+                t.insert("z0", Value::number(grid.z0));
+                t.insert("nx", Value::Int(grid.nx as i64));
+                t.insert("nz", Value::Int(grid.nz as i64));
+                t.insert("ll_step", Value::number(*ll_step));
+            }
+            Area::Ids { from, to } => {
+                t.insert("objects", Value::Bool(true));
+                t.insert("ids_from", Value::Int(*from as i64));
+                t.insert("ids_to", Value::Int(*to as i64));
             }
             Area::Grid(g) => {
                 // Features: cells between the grid points.
@@ -302,7 +385,7 @@ impl ExportMission {
             .iter()
             .filter_map(|j| match &j.area {
                 Area::Grid(g) => Some(*g),
-                Area::Discover { .. } => None,
+                Area::Discover { .. } | Area::Ids { .. } | Area::Geo { .. } => None,
             })
             .collect();
         let (cx, cz) = if grids.is_empty() {
@@ -327,6 +410,16 @@ impl ExportMission {
         };
         let features = self.jobs.iter().any(|j| j.features);
         let what = match (self.jobs.as_slice(), grids.as_slice()) {
+            ([job], _) if matches!(job.area, Area::Geo { .. }) => {
+                "how DCS converts map coordinates to latitude and longitude and back (to \
+                 place open map data such as forests)"
+                    .to_owned()
+            }
+            ([job], _) if matches!(job.area, Area::Ids { .. }) => {
+                "all map objects of the map by their ids (trees, shrubs, buildings, poles, ...), \
+                 counted per 100 m cell (for the forest layer)"
+                    .to_owned()
+            }
             (_, [g]) if features => format!(
                 "the map objects (buildings, bridges, ...) and the roads and railways in the \
                  area outlined on the map ({} x {} km)",

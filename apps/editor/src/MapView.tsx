@@ -199,6 +199,9 @@ export function MapView(props: {
   /// Map layers: roads and railways; map objects (buildings, ...).
   showRoads: boolean;
   showObjects: boolean;
+  /// Overlays: forests (land cover and DCS's single trees), towns (buildings).
+  showForest: boolean;
+  showTowns: boolean;
   /// Units to highlight (others fade), e.g. those of one mod.
   highlight: ((u: Unit) => boolean) | null;
   onPlace: (east: number, north: number, at: { airbase: Airbase; stand: Stand } | null) => void;
@@ -318,45 +321,49 @@ export function MapView(props: {
   const showStands = zoom > -4 || props.parkingPick || placingAir;
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
 
-  const layers = [
-    terrain &&
-      extent &&
-      new TileLayer<ImageBitmap | null>({
-        id: `terrain-${theatre}`,
-        tileSize: 256,
-        minZoom: -16,
-        maxZoom: 4,
-        extent,
-        maxCacheSize: 400,
-        getTileData: async ({ bbox, signal }) => {
-          const b = bbox as { left: number; top: number; right: number; bottom: number };
-          const box = [
+  // Map images in tiles: the terrain, and the overlays over it.
+  const imageTiles = (layer: "terrain" | "forest" | "towns") =>
+    new TileLayer<ImageBitmap | null>({
+      id: `${layer}-${theatre}`,
+      tileSize: 256,
+      minZoom: -16,
+      maxZoom: 4,
+      extent,
+      maxCacheSize: 400,
+      getTileData: async ({ bbox, signal }) => {
+        const b = bbox as { left: number; top: number; right: number; bottom: number };
+        const box = [
+          Math.min(b.left, b.right),
+          Math.min(b.top, b.bottom),
+          Math.max(b.left, b.right),
+          Math.max(b.top, b.bottom),
+        ];
+        const size = Math.round(256 * dpr);
+        const res = await fetch(terrainImageUrl(theatre, box, size, size, layer), { signal });
+        if (!res.ok) return null;
+        return createImageBitmap(await res.blob());
+      },
+      renderSubLayers: (p) => {
+        const b = p.tile.bbox as { left: number; top: number; right: number; bottom: number };
+        if (!p.data) return null;
+        return new BitmapLayer({
+          id: p.id,
+          image: p.data,
+          bounds: [
             Math.min(b.left, b.right),
             Math.min(b.top, b.bottom),
             Math.max(b.left, b.right),
             Math.max(b.top, b.bottom),
-          ];
-          const size = Math.round(256 * dpr);
-          const res = await fetch(terrainImageUrl(theatre, box, size, size), { signal });
-          if (!res.ok) return null;
-          return createImageBitmap(await res.blob());
-        },
-        renderSubLayers: (p) => {
-          const b = p.tile.bbox as { left: number; top: number; right: number; bottom: number };
-          if (!p.data) return null;
-          return new BitmapLayer({
-            id: p.id,
-            image: p.data,
-            bounds: [
-              Math.min(b.left, b.right),
-              Math.min(b.top, b.bottom),
-              Math.max(b.left, b.right),
-              Math.max(b.top, b.bottom),
-            ],
-            textureParameters: { minFilter: "linear", magFilter: "linear" },
-          });
-        },
-      }),
+          ],
+          textureParameters: { minFilter: "linear", magFilter: "linear" },
+        });
+      },
+    });
+
+  const layers = [
+    terrain && extent && imageTiles("terrain"),
+    props.showForest && extent && imageTiles("forest"),
+    props.showTowns && extent && imageTiles("towns"),
     props.showRoads &&
       new PathLayer<api.FeatureLine>({
         id: "roads",

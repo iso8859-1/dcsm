@@ -18,3 +18,4 @@ dcs-lua.workspace = true
 dcs-miz.workspace = true
 dcs-repo.workspace = true
 dcs-terrain.workspace = true
+ureq = "3.6.0"

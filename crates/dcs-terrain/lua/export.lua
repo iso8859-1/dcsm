@@ -15,6 +15,10 @@
 --                ...) and the roads and railways in the grid's area; the grid
 --                spacing is that of the road search; and water at 10 m
 --                along shores and rivers
+--     geo        true: instead of heights, coord.LOtoLL on the grid, and
+--                coord.LLtoLO on a grid of ll_step degrees over the same area
+--     objects    true: instead of heights, every map object id in
+--                ids_from..ids_to, counted per type and cell of `step` metres
 --
 -- Each job writes its own file, so the jobs finished before DCS is closed
 -- can be imported. Needs `io` in mission scripts: DCS removes it unless
@@ -486,9 +490,117 @@ local function water_steps(g, out, run)
     end)
 end
 
+-- Every map object by id: mission scripts cannot search for trees, but
+-- every map object has an id, and Object.isExist / getTypeName / getPoint
+-- take a table with just that id. Counts objects per type and cell and
+-- writes the counts every few million ids, so the file stays small (some
+-- 15 million objects on Caucasus) and a stopped run keeps what it wrote.
+local function object_steps(job, out, run)
+    local CELL, CHUNK = job.step, 5000000
+    local id, to = job.ids_from, job.ids_to
+    local isExist, getTypeName, getPoint = Object.isExist, Object.getTypeName, Object.getPoint
+    local o = { id_ = 0 }
+    local counts, found = {}, 0
+    local floor = math.floor
+    local function flush()
+        for t, cells in pairs(counts) do
+            local parts, k = { 'c ', t }, 0
+            for key, n in pairs(cells) do
+                parts[#parts + 1] = string.format(' %d %d %d', floor(key / 65536) - 32768, key % 65536 - 32768, n)
+                k = k + 1
+                if k >= 2000 then
+                    out:write(table.concat(parts), '\n')
+                    parts, k = { 'c ', t }, 0
+                end
+            end
+            if k > 0 then out:write(table.concat(parts), '\n') end
+        end
+        counts = {}
+        out:write('p ', string.format('%.0f', id), '\n')
+        out:flush()
+    end
+    out:write(string.format('cells %s\nids %.0f %.0f\n', ser(CELL), id, to))
+    local next_flush = id + CHUNK
+    run(function()
+        local budget, objects = 300000, 4000
+        while id < to and budget > 0 and objects > 0 do
+            o.id_ = id
+            if isExist(o) then
+                objects = objects - 1
+                local okT, t = pcall(getTypeName, o)
+                -- Smoke effects (fires on the map) are objects too.
+                if okT and type(t) == 'string' and t:sub(1, 6) ~= 'Smoke#' then
+                    t = t:gsub('%s', '_')
+                    local okP, p = pcall(getPoint, o)
+                    if okP and p then
+                        local key = (floor(p.x / CELL) + 32768) * 65536 + floor(p.z / CELL) + 32768
+                        local cells = counts[t]
+                        if not cells then
+                            cells = {}
+                            counts[t] = cells
+                        end
+                        cells[key] = (cells[key] or 0) + 1
+                        found = found + 1
+                    end
+                end
+            end
+            id, budget = id + 1, budget - 1
+            if id >= next_flush then
+                flush()
+                next_flush = next_flush + CHUNK
+            end
+        end
+        msg(string.format('%smap objects: %d%% (%d found)', job_label,
+            floor(100 * (id - job.ids_from) / (to - job.ids_from)), found), 5)
+        if id < to then return false end
+        flush()
+        log(found .. ' map objects')
+        return true
+    end)
+end
+
+-- DCS's conversion between map coordinates and latitude/longitude: on the
+-- grid, and back on a grid of latitudes and longitudes around it.
+local function geo_steps(job, out, run)
+    run(function()
+        local g = job
+        out:write(string.format('grid %s %s %s %d %d\n', ser(g.step), ser(g.x0), ser(g.z0), g.nx, g.nz))
+        local minLat, maxLat, minLon, maxLon = 90, -90, 180, -180
+        for i = 0, g.nx - 1 do
+            for j = 0, g.nz - 1 do
+                local lat, lon = coord.LOtoLL({ x = g.x0 + i * g.step, y = 0, z = g.z0 + j * g.step })
+                out:write(string.format('g %.9f %.9f\n', lat, lon))
+                minLat, maxLat = math.min(minLat, lat), math.max(maxLat, lat)
+                minLon, maxLon = math.min(minLon, lon), math.max(maxLon, lon)
+            end
+        end
+        local d = job.ll_step
+        local lat0, lon0 = math.floor(minLat / d) * d, math.floor(minLon / d) * d
+        local nlat = math.ceil((maxLat - lat0) / d) + 1
+        local nlon = math.ceil((maxLon - lon0) / d) + 1
+        out:write(string.format('llgrid %s %.6f %.6f %d %d\n', ser(d), lat0, lon0, nlat, nlon))
+        for a = 0, nlat - 1 do
+            for b = 0, nlon - 1 do
+                local p = coord.LLtoLO(lat0 + a * d, lon0 + b * d, 0)
+                out:write(string.format('l %.3f %.3f\n', p.x, p.z))
+            end
+        end
+        log(string.format('geo: %d map points, %d latitude/longitude points', g.nx * g.nz, nlat * nlon))
+        return true
+    end)
+end
+
 local function job_steps(job, out)
     local steps = {}
     local function run(fn) steps[#steps + 1] = fn end
+    if job.geo then
+        geo_steps(job, out, run)
+        return steps
+    end
+    if job.objects then
+        object_steps(job, out, run)
+        return steps
+    end
     if job.features then
         local g = { x0 = job.x0, z0 = job.z0, step = job.step, nx = job.nx, nz = job.nz }
         out:write(string.format('grid %s %s %s %d %d\n', ser(g.step), ser(g.x0), ser(g.z0), g.nx, g.nz))
@@ -587,7 +699,7 @@ local function start_job()
     out:write('dcsm-terrain ', FORMAT, '\n')
     out:write('theatre ', job.theatre, '\n')
     out:write('name ', job.name, '\n')
-    out:write('kind ', job.features and 'features' or job.discover and 'overview' or 'tile', '\n')
+    out:write('kind ', job.geo and 'geo' or job.objects and 'objects' or job.features and 'features' or job.discover and 'overview' or 'tile', '\n')
     steps, current = job_steps(job, out), 1
     log('start: ' .. job.out)
     return true

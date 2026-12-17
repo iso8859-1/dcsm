@@ -173,6 +173,40 @@ impl Cache {
         crate::features::store(&dir, export)
     }
 
+    /// Stores a map's conversion to latitude/longitude.
+    pub fn store_geo(&self, geo: &crate::geo::Geo) -> Result<()> {
+        crate::geo::store(&theatre_dir(&self.root, &geo.theatre)?, geo)
+    }
+
+    /// A map's conversion to latitude/longitude, if exported.
+    pub fn geo(&self, theatre: &str) -> Result<Option<crate::geo::Geo>> {
+        crate::geo::load(&theatre_dir(&self.root, theatre)?)
+    }
+
+    /// Stores a map's tree cover from land-cover data.
+    pub fn store_landcover(
+        &self,
+        theatre: &str,
+        cover: &crate::landcover::LandCover,
+    ) -> Result<()> {
+        crate::landcover::store(&theatre_dir(&self.root, theatre)?, cover)
+    }
+
+    /// A map's tree cover from land-cover data, if made.
+    pub fn landcover(&self, theatre: &str) -> Result<Option<crate::landcover::LandCover>> {
+        crate::landcover::load(&theatre_dir(&self.root, theatre)?)
+    }
+
+    /// Stores a map's object counts (replacing earlier ones).
+    pub fn store_objects(&self, counts: &crate::objects::ObjectCounts) -> Result<()> {
+        crate::objects::store(&theatre_dir(&self.root, &counts.theatre)?, counts)
+    }
+
+    /// A map's object counts, if exported.
+    pub fn objects(&self, theatre: &str) -> Result<Option<crate::objects::ObjectCounts>> {
+        crate::objects::load(&theatre_dir(&self.root, theatre)?, theatre)
+    }
+
     /// Water at 10 m along shores and rivers of a map (empty without any).
     pub fn water(&self, theatre: &str) -> Result<crate::water::FineWater> {
         crate::water::load(&theatre_dir(&self.root, theatre)?)

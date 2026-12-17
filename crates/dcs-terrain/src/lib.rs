@@ -13,6 +13,9 @@
 //! - [`cache`]: the local cache (compressed grids, airfields per map);
 //! - [`features`]: map objects, roads and railways, exported tile by tile;
 //! - [`water`]: water at 10 m along shores and rivers, from the same export;
+//! - [`objects`]: all map objects by id (trees too), counted per cell;
+//! - [`geo`]: DCS's conversion between map coordinates and latitude/longitude;
+//! - [`landcover`]: forests from ESA WorldCover, per 50 m cell;
 //! - [`Terrain`]: height and surface at a point, from the finest grid there.
 //!
 //! Coordinates are DCS map coordinates in metres: `x` north, `z` east.
@@ -21,7 +24,10 @@ pub mod cache;
 pub mod export;
 pub mod features;
 pub mod file;
+pub mod geo;
 mod grid;
+pub mod landcover;
+pub mod objects;
 mod terrain;
 pub mod water;
 

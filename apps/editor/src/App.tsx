@@ -112,6 +112,8 @@ export function App() {
   // Map layers, remembered.
   const [showRoads, setShowRoads] = useState(() => localStorage.getItem("dcsm.roads") !== "0");
   const [showObjects, setShowObjects] = useState(() => localStorage.getItem("dcsm.objects") !== "0");
+  const [showForest, setShowForest] = useState(() => localStorage.getItem("dcsm.forest") !== "0");
+  const [showTowns, setShowTowns] = useState(() => localStorage.getItem("dcsm.towns") !== "0");
   // A message in the footer for a while, e.g. after a build.
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
@@ -673,6 +675,28 @@ export function App() {
           />{" "}
           Buildings
         </label>
+        <label title="Built-up areas, from the buildings (dcsm terrain missions --features)">
+          <input
+            type="checkbox"
+            checked={showTowns}
+            onChange={(e) => (setShowTowns(e.target.checked), localStorage.setItem("dcsm.towns", e.target.checked ? "1" : "0"))}
+          />{" "}
+          Towns
+        </label>
+        <label
+          title={
+            "Forests (dcsm terrain forest) and DCS's single trees (dcsm terrain missions --objects).\n" +
+            "Forests: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) " +
+            "processed by ESA WorldCover consortium (CC BY 4.0)"
+          }
+        >
+          <input
+            type="checkbox"
+            checked={showForest}
+            onChange={(e) => (setShowForest(e.target.checked), localStorage.setItem("dcsm.forest", e.target.checked ? "1" : "0"))}
+          />{" "}
+          Forest
+        </label>
         <label>
           Map{" "}
           <select
@@ -805,11 +829,19 @@ export function App() {
           highlight={highlight}
           showRoads={showRoads}
           showObjects={showObjects}
+          showForest={showForest}
+          showTowns={showTowns}
           placing={placing ? placing.category : null}
           onPlace={placeGroup}
           parkingPick={parkingPick && selectedGroup != null}
           onParkingPicked={() => setParkingPick(false)}
         />
+        {showForest && (
+          <div className="map-credit">
+            Forests: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed
+            by ESA WorldCover consortium (CC BY 4.0)
+          </div>
+        )}
       </main>
       {selectedGroup && (
         <Splitter

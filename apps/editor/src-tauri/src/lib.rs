@@ -33,7 +33,27 @@ pub struct AppState {
     catalog: Mutex<Option<Arc<catalog::Catalog>>>,
     /// Map objects, roads and railways per map, loaded on first use.
     features: Mutex<HashMap<String, Arc<MapFeatures>>>,
+    /// Forest per map (land cover and DCS's single trees), loaded on first use.
+    forests: Mutex<HashMap<String, Arc<Forest>>>,
+    /// Built-up density per map (from the map objects), made on first use.
+    towns: Mutex<HashMap<String, Arc<dcs_terrain::objects::Density>>>,
 }
+
+/// What the forest overlay draws.
+#[derive(Default)]
+pub struct Forest {
+    /// DCS's single trees per 100 m cell (map objects).
+    pub trees: dcs_terrain::objects::Density,
+    /// Tree cover from ESA WorldCover.
+    pub cover: Option<dcs_terrain::landcover::LandCover>,
+}
+
+/// Buildings: types whose footprint is at least this many square metres
+/// (smaller ones are poles, signs, vehicles, ...).
+const MIN_BUILDING_AREA: f32 = 30.0;
+/// Built-up density: footprint area per 100 m cell, spread over the 3 x 3
+/// cells around it, so that a town is one area rather than its houses.
+const TOWN_CELL: f64 = 100.0;
 
 /// A map's features with the bounds of each line, for area queries.
 pub struct MapFeatures {
@@ -50,7 +70,76 @@ impl AppState {
             doc: Mutex::new(None),
             catalog: Mutex::new(None),
             features: Mutex::new(HashMap::new()),
+            forests: Mutex::new(HashMap::new()),
+            towns: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Built-up density: the share of the ground covered by buildings
+    /// around each 100 m cell.
+    pub fn towns(&self, theatre: &str) -> Result<Arc<dcs_terrain::objects::Density>, String> {
+        if let Some(t) = self
+            .towns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(theatre)
+        {
+            return Ok(t.clone());
+        }
+        let f = self.features(theatre)?;
+        let area: Vec<Option<f32>> = f
+            .features
+            .types
+            .iter()
+            .map(|t| {
+                let bridge = t.name.starts_with("MOST") || t.name.starts_with("MSTIK");
+                let a = t.bounds.map(|[x0, _, z0, x1, _, z1]| (x1 - x0) * (z1 - z0));
+                a.filter(|&a| a >= MIN_BUILDING_AREA && !bridge)
+            })
+            .collect();
+        let mut cells: HashMap<(i32, i32), f32> = HashMap::new();
+        let cell_area = (TOWN_CELL * TOWN_CELL * 9.0) as f32;
+        for o in &f.features.objects {
+            let Some(a) = area[o.kind] else { continue };
+            let (i, j) = (
+                (o.x / TOWN_CELL).floor() as i32,
+                (o.z / TOWN_CELL).floor() as i32,
+            );
+            for di in -1..=1 {
+                for dj in -1..=1 {
+                    *cells.entry((i + di, j + dj)).or_default() += a / cell_area;
+                }
+            }
+        }
+        let towns = Arc::new(dcs_terrain::objects::Density::new(TOWN_CELL, cells));
+        self.towns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(theatre.to_owned(), towns.clone());
+        Ok(towns)
+    }
+
+    pub fn forest(&self, theatre: &str) -> Result<Arc<Forest>, String> {
+        let mut all = self.forests.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = all.get(theatre) {
+            return Ok(f.clone());
+        }
+        let forest = match &self.cache_root {
+            Some(root) => {
+                let cache = dcs_terrain::cache::Cache::new(root);
+                let counts = cache.objects(theatre).map_err(|e| e.to_string())?;
+                Forest {
+                    trees: counts
+                        .map(|c| dcs_terrain::objects::Density::trees(&c))
+                        .unwrap_or_default(),
+                    cover: cache.landcover(theatre).map_err(|e| e.to_string())?,
+                }
+            }
+            None => Forest::default(),
+        };
+        let forest = Arc::new(forest);
+        all.insert(theatre.to_owned(), forest.clone());
+        Ok(forest)
     }
 
     pub fn features(&self, theatre: &str) -> Result<Arc<MapFeatures>, String> {
@@ -1134,6 +1223,14 @@ fn tile_response(state: &AppState, path: &str) -> Response<Vec<u8>> {
             .body(body)
             .unwrap()
     };
+    // `/forest/<tile>`, `/towns/<tile>`: overlays; else the terrain.
+    let (layer, path) = if let Some(rest) = path.strip_prefix("/forest") {
+        ("forest", rest)
+    } else if let Some(rest) = path.strip_prefix("/towns") {
+        ("towns", rest)
+    } else {
+        ("terrain", path)
+    };
     let Some((theatre, bbox, w, h)) = parse_tile_path(path) else {
         return respond(
             StatusCode::BAD_REQUEST,
@@ -1141,9 +1238,19 @@ fn tile_response(state: &AppState, path: &str) -> Response<Vec<u8>> {
             b"bad tile path".to_vec(),
         );
     };
-    let result = state
-        .terrain(&theatre)
-        .and_then(|t| render::render(&t, bbox, w, h).map_err(|e| e.to_string()));
+    let result = if layer == "forest" {
+        state
+            .forest(&theatre)
+            .map(|f| render::render_forest(&f.trees, f.cover.as_ref(), bbox, w, h))
+    } else if layer == "towns" {
+        state
+            .towns(&theatre)
+            .map(|t| render::render_towns(&t, bbox, w, h))
+    } else {
+        state
+            .terrain(&theatre)
+            .and_then(|t| render::render(&t, bbox, w, h).map_err(|e| e.to_string()))
+    };
     match result {
         Ok(rgba) => respond(StatusCode::OK, "image/png", render::png(&rgba, w, h)),
         Err(e) => respond(

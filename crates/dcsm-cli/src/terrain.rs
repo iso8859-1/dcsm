@@ -46,6 +46,14 @@ enum TerrainCommand {
         /// ...), roads and railways, in 50 km tiles with land.
         #[arg(long)]
         features: bool,
+        /// All map objects by id, trees too, counted per 100 m cell (for the
+        /// forest layer): one mission for the whole map.
+        #[arg(long)]
+        objects: bool,
+        /// How DCS converts map coordinates to latitude/longitude (for
+        /// `dcsm terrain forest`): one short mission.
+        #[arg(long)]
+        geo: bool,
         /// Where to put the missions (default: Saved Games\DCS\Missions\dcsm-terrain\<map>).
         #[arg(long)]
         out: Option<PathBuf>,
@@ -66,6 +74,14 @@ enum TerrainCommand {
         #[arg(long)]
         remove: bool,
     },
+
+    /// Forests of a map from ESA WorldCover (open land-cover data, 10 m):
+    /// downloads the tiles the map needs (about 40 MB each, kept for next
+    /// time) and stores the tree cover of every 50 m cell.
+    ///
+    /// Needs the overview and DCS's conversion to latitude/longitude
+    /// (`dcsm terrain missions <map> --geo`).
+    Forest { theatre: String },
 
     /// Show the cached terrain data.
     Info {
@@ -97,9 +113,17 @@ pub fn run(args: TerrainArgs) -> Result<()> {
             tile,
             overview,
             features,
+            objects,
+            geo,
             out,
         } => {
             let saved = saved_games(args.saved_games)?;
+            if geo {
+                return geo_mission(&cache, &saved, &theatre, out);
+            }
+            if objects {
+                return object_mission(&cache, &saved, &theatre, out);
+            }
             if features {
                 return feature_missions(&cache, &saved, &theatre, out);
             }
@@ -113,6 +137,7 @@ pub fn run(args: TerrainArgs) -> Result<()> {
         TerrainCommand::Import => import(&cache, &saved_games(args.saved_games)?),
         TerrainCommand::Hook { remove } => hook(&saved_games(args.saved_games)?, remove),
         TerrainCommand::Info { theatre } => info(&cache, theatre.as_deref()),
+        TerrainCommand::Forest { theatre } => forest(&cache, &theatre),
         TerrainCommand::Height { theatre, x, z } => {
             let t = Terrain::load(&cache.root, &theatre)?;
             match (t.height(x, z)?, t.surface(x, z)?) {
@@ -216,6 +241,141 @@ fn missions(
     println!(
         "The missions need file access for mission scripts: in <DCS install>\\Scripts\\\
          MissionScripting.lua the line sanitizeModule('io') must be commented out."
+    );
+    Ok(())
+}
+
+/// Forests from ESA WorldCover.
+fn forest(cache: &Cache, theatre: &str) -> Result<()> {
+    use dcs_terrain::landcover;
+    let terrain = Terrain::load(&cache.root, theatre)?;
+    let Some(ov) = terrain.overview()? else {
+        bail!("no overview of {theatre} yet: run `dcsm terrain missions {theatre}` first");
+    };
+    let Some(geo) = cache.geo(theatre)? else {
+        bail!(
+            "DCS's conversion to latitude/longitude for {theatre} is missing: run the mission of \
+             `dcsm terrain missions {theatre} --geo` in DCS, then `dcsm terrain import`"
+        );
+    };
+    let tiles = landcover::tiles_for(&ov, &geo);
+    // Downloads next to the terrain cache (not in it: its folders are maps).
+    let dir = cache
+        .root
+        .parent()
+        .unwrap_or(&cache.root)
+        .join("worldcover");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    println!(
+        "{theatre}: {} WorldCover tiles of 3 x 3 degrees (kept in {})",
+        tiles.len(),
+        dir.display()
+    );
+    let mut builder = landcover::Builder::default();
+    for (n, &(lat, lon)) in tiles.iter().enumerate() {
+        let name = landcover::tile_name(lat, lon);
+        let path = dir.join(&name);
+        let missing = dir.join(format!("{name}.none"));
+        if missing.exists() {
+            continue;
+        }
+        if !path.exists() {
+            print!("[{}/{}] downloading {name} ... ", n + 1, tiles.len());
+            std::io::Write::flush(&mut std::io::stdout())?;
+            match download(&landcover::tile_url(lat, lon), &path)? {
+                Some(bytes) => println!("{} MB", bytes / 1_000_000),
+                None => {
+                    // Only sea there: WorldCover has no tile.
+                    println!("no tile (sea)");
+                    std::fs::write(&missing, b"")?;
+                    continue;
+                }
+            }
+        }
+        print!("[{}/{}] reading {name} ... ", n + 1, tiles.len());
+        std::io::Write::flush(&mut std::io::stdout())?;
+        let t0 = std::time::Instant::now();
+        builder
+            .add_tile(&path, &geo, &ov.spec)
+            .with_context(|| format!("reading {}", path.display()))?;
+        println!("{:.0} s", t0.elapsed().as_secs_f64());
+    }
+    let cover = builder.finish();
+    cache.store_landcover(theatre, &cover)?;
+    println!(
+        "stored the tree cover of {theatre}: {} cells of 50 m with trees ({:.0} km2)\n{}",
+        cover.cells(),
+        cover.cells() as f64 * landcover::CELL * landcover::CELL / 1e6,
+        landcover::ATTRIBUTION
+    );
+    Ok(())
+}
+
+/// Downloads `url` to `path` (through a temporary file): the size in
+/// bytes, or `None` if there is no such file.
+fn download(url: &str, path: &Path) -> Result<Option<u64>> {
+    let response = match ureq::get(url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::StatusCode(404 | 403)) => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("downloading {url}")),
+    };
+    let part = path.with_extension("part");
+    let mut file =
+        std::fs::File::create(&part).with_context(|| format!("creating {}", part.display()))?;
+    let bytes = std::io::copy(&mut response.into_body().into_reader(), &mut file)
+        .with_context(|| format!("downloading {url}"))?;
+    drop(file);
+    std::fs::rename(&part, path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(Some(bytes))
+}
+
+/// The mission for DCS's conversion to latitude/longitude, over the overview.
+fn geo_mission(cache: &Cache, saved: &Path, theatre: &str, out: Option<PathBuf>) -> Result<()> {
+    let out_dir = out.unwrap_or_else(|| saved.join("Missions").join("dcsm-terrain").join(theatre));
+    std::fs::create_dir_all(&out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+    let exports = export_dir(saved);
+    std::fs::create_dir_all(&exports).with_context(|| format!("creating {}", exports.display()))?;
+    let terrain = Terrain::load(&cache.root, theatre)?;
+    let Some(ov) = terrain.overview()? else {
+        bail!("no overview of {theatre} yet: run `dcsm terrain missions {theatre}` first");
+    };
+    let spec = ExportSpec::geo(theatre, &ov.spec, &exports);
+    let path = out_dir.join(format!("dcsm-terrain {}.miz", spec.stem));
+    spec.mission()?
+        .save(&path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    println!(
+        "wrote {}\nIt takes a few seconds. Then run `dcsm terrain import`.",
+        path.display()
+    );
+    Ok(())
+}
+
+/// The mission for all map objects of a map by id.
+fn object_mission(cache: &Cache, saved: &Path, theatre: &str, out: Option<PathBuf>) -> Result<()> {
+    // Map object ids start where the features export found the first one.
+    let features = cache.features(theatre)?;
+    let Some(lowest) = features.objects.iter().map(|o| o.id).min() else {
+        bail!(
+            "no map features of {theatre} yet: run the missions of \
+             `dcsm terrain missions {theatre} --features` and import them first"
+        );
+    };
+    let first = lowest.saturating_sub(export::OBJECT_IDS_MARGIN);
+    let out_dir = out.unwrap_or_else(|| saved.join("Missions").join("dcsm-terrain").join(theatre));
+    std::fs::create_dir_all(&out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+    let exports = export_dir(saved);
+    std::fs::create_dir_all(&exports).with_context(|| format!("creating {}", exports.display()))?;
+    let spec = ExportSpec::objects(theatre, first, &exports);
+    let path = out_dir.join(format!("dcsm-terrain {}.miz", spec.stem));
+    spec.mission()?
+        .save(&path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    println!(
+        "wrote {}\nIt looks up every map object id (trees too) and takes about {} min. \
+         Then run `dcsm terrain import`.",
+        path.display(),
+        (spec.estimated_seconds().unwrap_or(0.0) / 60.0).ceil()
     );
     Ok(())
 }
@@ -395,6 +555,75 @@ fn import(cache: &Cache, saved: &Path) -> Result<()> {
             .into_owned();
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
+        if dcs_terrain::geo::is_geo(&text) {
+            match dcs_terrain::geo::parse(&text) {
+                Ok(geo) => {
+                    cache
+                        .store_geo(&geo)
+                        .with_context(|| format!("storing {name}"))?;
+                    std::fs::remove_file(&path)
+                        .with_context(|| format!("deleting {}", path.display()))?;
+                    let (g, l) = (&geo.grid, &geo.ll_grid);
+                    println!(
+                        "imported {name}: {} (latitude/longitude of {} map points, map points of {} latitudes/longitudes, {:.1}..{:.1} N, {:.1}..{:.1} E)",
+                        geo.theatre,
+                        g.nx * g.nz,
+                        l.nlat * l.nlon,
+                        l.lat0,
+                        l.lat0 + (l.nlat - 1) as f64 * l.step,
+                        l.lon0,
+                        l.lon0 + (l.nlon - 1) as f64 * l.step,
+                    );
+                    imported += 1;
+                }
+                Err(e) => {
+                    println!("skipped  {name}: {e}");
+                    skipped += 1;
+                }
+            }
+            continue;
+        }
+        if dcs_terrain::objects::is_objects(&text) {
+            match dcs_terrain::objects::parse(&text) {
+                Ok(counts) => {
+                    cache
+                        .store_objects(&counts)
+                        .with_context(|| format!("storing {name}"))?;
+                    std::fs::remove_file(&path)
+                        .with_context(|| format!("deleting {}", path.display()))?;
+                    let total = |trees: bool| -> u64 {
+                        counts
+                            .types
+                            .iter()
+                            .filter(|(t, _)| dcs_terrain::objects::is_tree(t) == trees)
+                            .map(|(_, c)| c.values().map(|&n| u64::from(n)).sum::<u64>())
+                            .sum()
+                    };
+                    let tree_types: Vec<&str> = counts
+                        .types
+                        .keys()
+                        .filter(|t| dcs_terrain::objects::is_tree(t))
+                        .map(String::as_str)
+                        .collect();
+                    println!(
+                        "imported {name}: {} ({} map objects of {} types: {} trees of {} types ({}), {} others)",
+                        counts.theatre,
+                        counts.total(),
+                        counts.types.len(),
+                        total(true),
+                        tree_types.len(),
+                        tree_types.join(", "),
+                        total(false),
+                    );
+                    imported += 1;
+                }
+                Err(e) => {
+                    println!("skipped  {name}: {e}");
+                    skipped += 1;
+                }
+            }
+            continue;
+        }
         if dcs_terrain::features::is_features(&text) {
             match dcs_terrain::features::parse(&text) {
                 Ok(export) => {

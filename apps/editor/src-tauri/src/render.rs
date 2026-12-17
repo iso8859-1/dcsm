@@ -115,6 +115,72 @@ pub fn render(
     Ok(rgba)
 }
 
+/// Trees per 100 m cell at which the forest shading is full (Caucasus: half
+/// the cells with trees have 1 or 2, the densest about 60).
+const FULL_TREES: f64 = 15.0;
+/// Share of the ground under buildings at which the town shading is full.
+const FULL_TOWN: f64 = 0.08;
+
+/// An overlay image: transparent, `rgb` where `amount(x, z, resolution)`
+/// (0 to 1) is above a trace, more opaque the more.
+fn overlay(
+    [west, south, east, north]: [f64; 4],
+    w: usize,
+    h: usize,
+    rgb: [u8; 3],
+    opacity: f64,
+    amount: impl Fn(f64, f64, f64) -> f64,
+) -> Vec<u8> {
+    let px = (east - west) / w as f64;
+    let py = (north - south) / h as f64;
+    let resolution = px.max(py);
+    let mut rgba = vec![0u8; w * h * 4];
+    for r in 0..h {
+        let x = north - (r as f64 + 0.5) * py;
+        for c in 0..w {
+            let z = west + (c as f64 + 0.5) * px;
+            let a = amount(x, z, resolution).clamp(0.0, 1.0);
+            if a < 0.03 {
+                continue;
+            }
+            let o = (r * w + c) * 4;
+            rgba[o..o + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], (a * opacity) as u8]);
+        }
+    }
+    rgba
+}
+
+/// Forest overlay: green where there is tree cover (ESA WorldCover) or
+/// where DCS has single trees (map objects), whichever is more.
+pub fn render_forest(
+    trees: &dcs_terrain::objects::Density,
+    cover: Option<&dcs_terrain::landcover::LandCover>,
+    bbox: [f64; 4],
+    w: usize,
+    h: usize,
+) -> Vec<u8> {
+    overlay(bbox, w, h, [30, 105, 40], 150.0, |x, z, res| {
+        let single = (trees.density(x, z, res) / FULL_TREES)
+            .clamp(0.0, 1.0)
+            .powf(0.7);
+        let cover = cover.map_or(0.0, |c| c.forest(x, z, res));
+        single.max(cover)
+    })
+}
+
+/// Town overlay: orange where buildings cover the ground.
+pub fn render_towns(
+    towns: &dcs_terrain::objects::Density,
+    bbox: [f64; 4],
+    w: usize,
+    h: usize,
+) -> Vec<u8> {
+    overlay(bbox, w, h, [215, 135, 35], 150.0, |x, z, res| {
+        // Below a third of full, nothing: scattered houses are not a town.
+        ((towns.density(x, z, res) / FULL_TOWN - 0.33) * 1.5).clamp(0.0, 1.0)
+    })
+}
+
 /// Land colour by height.
 fn tint(h: f64) -> [f64; 3] {
     const STOPS: [(f64, [f64; 3]); 6] = [

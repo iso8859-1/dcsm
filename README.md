@@ -31,6 +31,9 @@ dcsm check    <files or dirs...>       round-trip check of all Lua data
 dcsm catalog  <files or dirs...>       every key path in the data, with types and counts (TSV)
 dcsm terrain missions <map> [--step m] export missions for a map (overview first, then tiles)
 dcsm terrain missions <map> --features  export missions for map objects, roads and railways
+dcsm terrain missions <map> --objects   export mission for all map objects by id (single trees)
+dcsm terrain missions <map> --geo       export mission for DCS's latitude/longitude conversion
+dcsm terrain forest <map>               forests from ESA WorldCover (needs --geo)
 dcsm terrain import                    finished exports -> local terrain cache
 dcsm terrain hook [--remove]           DCS hook for parking stand names
 dcsm terrain info [<map>]              cached grids and airfields
@@ -119,8 +122,28 @@ reverse engineering them, so dcsm lets DCS itself sample its terrain:
    overlapping routes into one network. About 3 s per tile (Caucasus: 14 min for
    267 tiles). The same missions sample water at 10 m along shores and
    rivers (following rivers narrower than the 100 m grid from cell to cell),
-   which the map draws instead of the grid's water. Forests are not available
-   to mission scripts.
+   which the map draws instead of the grid's water.
+5. `dcsm terrain missions Caucasus --objects` writes one mission that looks up
+   every map object by its id (2 to 3 minutes): mission scripts cannot search
+   for trees, but every map object has an id. It counts the objects per type
+   and 100 m cell; the editor draws the trees (11 million on Caucasus: those
+   in towns, along roads and fields) on its Forest layer. The ids start a
+   little below the lowest map object of the features export: lower ids are
+   airfields and units, and reading some of those by id crashes DCS.
+6. DCS's forests are not map objects, and mission scripts cannot read them.
+   They follow the real landscape, so `dcsm terrain forest Caucasus` takes them
+   from ESA WorldCover (open land-cover data, 10 m): it downloads the tiles the
+   map needs (Caucasus: 17 tiles, 840 MB, kept in `%LOCALAPPDATA%\dcsm\worldcover`
+   and only needed to run it again) and stores the tree cover of every 50 m
+   cell (4 to 5 minutes). It places them with DCS's own conversion between
+   map coordinates and latitude/longitude, from the short mission of
+   `dcsm terrain missions Caucasus --geo`. Forests: © ESA WorldCover project
+   2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA
+   WorldCover consortium (CC BY 4.0); the editor shows this credit with the
+   Forest layer.
+
+The editor's Towns layer shades built-up areas from the buildings of the
+features export (the share of the ground they cover).
 
 Queries use the finest grid at a point. The missions need file access for
 mission scripts: in `<DCS install>\Scripts\MissionScripting.lua` comment out
