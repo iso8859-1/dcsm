@@ -7,11 +7,16 @@ import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef }
 
 const LAST_PATH = "dcsm.lastPath";
 const LAST_THEATRE = "dcsm.lastTheatre";
-const SIDEBAR = 300;
+const SIDEBAR_WIDTH = "dcsm.sidebarWidth";
+const SIDEBAR_DEFAULT = 300;
+const SIDEBAR_MIN = 160;
+
+/// Current width of the group list, for fitting the map view.
+let sidebarWidth = Number(localStorage.getItem(SIDEBAR_WIDTH)) || SIDEBAR_DEFAULT;
 
 /// A view showing `[west, south, east, north]`.
 function fit([w, s, e, n]: number[], margin = 1.15): ViewState {
-  const width = Math.max(window.innerWidth - SIDEBAR, 200);
+  const width = Math.max(window.innerWidth - sidebarWidth, 200);
   const height = Math.max(window.innerHeight - 60, 200);
   const span = Math.max(e - w, 1) * margin;
   const spanN = Math.max(n - s, 1) * margin;
@@ -36,11 +41,51 @@ const CATEGORY_LABELS: Record<string, string> = {
   static: "Statics",
 };
 
+/// The bar between the group list and the map: drag to resize the list,
+/// double-click for the default width.
+function Splitter(props: { width: number; onResize: (w: number) => void; onDone: (w: number) => void }) {
+  const clamp = (w: number) => Math.round(Math.min(Math.max(w, SIDEBAR_MIN), window.innerWidth * 0.6));
+  return (
+    <div
+      className="splitter"
+      role="separator"
+      aria-orientation="vertical"
+      title="Drag to resize; double-click to reset"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const bar = e.currentTarget;
+        bar.setPointerCapture(e.pointerId);
+        const startX = e.clientX;
+        const startW = props.width;
+        let last = startW;
+        const move = (ev: PointerEvent) => {
+          last = clamp(startW + ev.clientX - startX);
+          props.onResize(last);
+        };
+        const up = () => {
+          bar.removeEventListener("pointermove", move);
+          bar.removeEventListener("pointerup", up);
+          bar.classList.remove("active");
+          props.onDone(last);
+        };
+        bar.classList.add("active");
+        bar.addEventListener("pointermove", move);
+        bar.addEventListener("pointerup", up);
+      }}
+      onDoubleClick={() => {
+        props.onResize(SIDEBAR_DEFAULT);
+        props.onDone(SIDEBAR_DEFAULT);
+      }}
+    />
+  );
+}
+
 export function App() {
   const [theatres, setTheatres] = useState<string[]>([]);
   const [theatre, setTheatre] = useState(localStorage.getItem(LAST_THEATRE) ?? "Caucasus");
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
+  const [sidebar, setSidebar] = useState(sidebarWidth);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [selectedWaypoint, setSelectedWaypoint] = useState<WaypointRef | null>(null);
   const [doc, setDoc] = useState<DocState | null>(null);
@@ -324,7 +369,7 @@ export function App() {
           </select>
         </label>
       </header>
-      <aside style={{ width: SIDEBAR }}>
+      <aside style={{ width: sidebar }}>
         <input placeholder="Filter groups or unit types" value={filter} onChange={(e) => setFilter(e.target.value)} />
         {mission && mission.theatre !== theatre && (
           <p className="note">The mission is on {mission.theatre}; you are looking at {theatre}.</p>
@@ -345,7 +390,7 @@ export function App() {
                       onClick={() => showGroup(g)}
                       title={g.file}
                     >
-                      {g.name}
+                      <span className="name">{g.name}</span>
                       <span className="type">{g.units[0]?.type}{g.units.length > 1 ? ` ×${g.units.length}` : ""}</span>
                     </li>
                   ))}
@@ -361,6 +406,14 @@ export function App() {
           </p>
         )}
       </aside>
+      <Splitter
+        width={sidebar}
+        onResize={(w) => {
+          sidebarWidth = w;
+          setSidebar(w);
+        }}
+        onDone={(w) => localStorage.setItem(SIDEBAR_WIDTH, String(w))}
+      />
       <main>
         <MapView
           theatre={theatre}

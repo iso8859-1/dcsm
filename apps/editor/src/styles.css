@@ -3,7 +3,7 @@ html, body, #root { margin: 0; height: 100%; }
 body { font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color: #1d2228; background: #f4f5f7; }
 .app {
   display: grid; height: 100%;
-  grid-template: "header header" 36px "aside main" 1fr "footer footer" 24px / auto 1fr;
+  grid-template: "header header header" 36px "aside splitter main" 1fr "footer footer footer" 24px / auto 5px 1fr;
 }
 header {
   grid-area: header; display: flex; gap: 8px; align-items: center;
@@ -17,7 +17,14 @@ header button:hover:not(:disabled) { background: #36495f; }
 header button:disabled { opacity: 0.4; cursor: default; }
 header .title { margin-left: 10px; font-weight: 600; }
 header .spacer { flex: 1; }
-aside { grid-area: aside; overflow-y: auto; border-right: 1px solid #d5d9df; background: #fff; padding: 8px; }
+aside { grid-area: aside; overflow-y: auto; overflow-x: hidden; background: #fff; padding: 8px; min-width: 0; }
+aside li .name { overflow: hidden; text-overflow: ellipsis; }
+aside li .type { flex-shrink: 0; max-width: 45%; }
+.splitter {
+  grid-area: splitter; cursor: col-resize; touch-action: none;
+  background: #e3e6ea; border-left: 1px solid #d5d9df; border-right: 1px solid #d5d9df;
+}
+.splitter:hover, .splitter.active { background: #9fb3cc; }
 aside input {
   width: 100%; font: inherit; padding: 5px 8px; margin-bottom: 6px;
   border: 1px solid #cdd3da; border-radius: 4px;
