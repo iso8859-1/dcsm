@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./api";
-import type { DocState, EditResult, Group, Height, Mission, TerrainInfo } from "./api";
+import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
+import { GitPanel, STATUS_LABELS } from "./GitPanel";
 import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
 
 const LAST_PATH = "dcsm.lastPath";
@@ -86,6 +87,8 @@ export function App() {
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [sidebar, setSidebar] = useState(sidebarWidth);
+  const [tab, setTab] = useState<"groups" | "changes">("groups");
+  const [git, setGit] = useState<GitStatus | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [selectedWaypoint, setSelectedWaypoint] = useState<WaypointRef | null>(null);
   const [doc, setDoc] = useState<DocState | null>(null);
@@ -190,6 +193,45 @@ export function App() {
     if (typeof path === "string") load(path);
   };
 
+  /// Reads the git status of the open repository (none for a .miz).
+  const refreshGit = useCallback(() => {
+    api.gitStatus().then(setGit, () => setGit(null));
+  }, []);
+  useEffect(() => {
+    if (doc && !doc.from_miz) refreshGit();
+    else setGit(null);
+    // When the path changes (open, save as), not on every edit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc?.path, doc?.from_miz]);
+  // Commits from a terminal or another tool show up when the window is used again.
+  useEffect(() => {
+    const onFocus = () => {
+      if (docRef.current && !docRef.current.from_miz) refreshGit();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshGit]);
+  const docRef = useRef<DocState | null>(null);
+  docRef.current = doc;
+
+  const gitInit = useCallback(() => {
+    api.gitInit().then(setGit, (e) => setError(String(e)));
+  }, []);
+  const gitCommit = useCallback(async (message: string) => {
+    try {
+      const [edit, status] = await api.gitCommit(message);
+      setDoc(edit.state);
+      setGit(status);
+      setError(null);
+      return true;
+    } catch (e) {
+      setError(String(e));
+      refreshGit();
+      return false;
+    }
+  }, [refreshGit]);
+  const gitChanges = useMemo(() => new Map((git?.changes ?? []).map((c) => [c.path, c.status])), [git]);
+
   /// Puts the changed groups of an edit into the mission.
   const applyEdit = useCallback((r: EditResult) => {
     setDoc(r.state);
@@ -242,7 +284,8 @@ export function App() {
     }
     await run(api.save(to));
     if (to) localStorage.setItem(LAST_PATH, to);
-  }, [doc, run]);
+    else refreshGit();
+  }, [doc, run, refreshGit]);
 
   // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save.
   useEffect(() => {
@@ -370,6 +413,28 @@ export function App() {
         </label>
       </header>
       <aside style={{ width: sidebar }}>
+        <nav className="tabs">
+          <button className={tab === "groups" ? "active" : undefined} onClick={() => setTab("groups")}>
+            Groups
+          </button>
+          <button className={tab === "changes" ? "active" : undefined} onClick={() => setTab("changes")}>
+            Changes{git?.repo && git.changes.length > 0 ? ` (${git.changes.length})` : ""}
+          </button>
+        </nav>
+        {tab === "changes" ? (
+          <GitPanel
+            doc={doc}
+            git={git}
+            groups={mission?.groups ?? []}
+            onInit={gitInit}
+            onCommit={gitCommit}
+            onShowGroup={(file) => {
+              const g = mission?.groups.find((x) => x.file === file);
+              if (g) showGroup(g);
+            }}
+          />
+        ) : (
+        <>
         <input placeholder="Filter groups or unit types" value={filter} onChange={(e) => setFilter(e.target.value)} />
         {mission && mission.theatre !== theatre && (
           <p className="note">The mission is on {mission.theatre}; you are looking at {theatre}.</p>
@@ -390,7 +455,17 @@ export function App() {
                       onClick={() => showGroup(g)}
                       title={g.file}
                     >
-                      <span className="name">{g.name}</span>
+                      <span className="name">
+                        {gitChanges.has(g.file) && (
+                          <span
+                            className={`badge s${gitChanges.get(g.file)}`}
+                            title={`${STATUS_LABELS[gitChanges.get(g.file)!] ?? ""} since the last commit`}
+                          >
+                            {gitChanges.get(g.file)}
+                          </span>
+                        )}
+                        {g.name}
+                      </span>
                       <span className="type">{g.units[0]?.type}{g.units.length > 1 ? ` ×${g.units.length}` : ""}</span>
                     </li>
                   ))}
@@ -404,6 +479,8 @@ export function App() {
           <p className="note">
             No terrain data for {theatre} yet: run <code>dcsm terrain missions {theatre}</code>.
           </p>
+        )}
+        </>
         )}
       </aside>
       <Splitter

@@ -47,3 +47,32 @@ footer {
 }
 footer .error { color: #b3261e; cursor: pointer; }
 code { background: #eef0f3; padding: 0 3px; border-radius: 3px; }
+
+.tabs { display: flex; gap: 2px; margin: -8px -8px 8px; border-bottom: 1px solid #d5d9df; background: #f1f3f6; }
+.tabs button {
+  flex: 1; font: inherit; padding: 6px 0; border: none; border-bottom: 2px solid transparent;
+  background: none; color: #555e69; cursor: pointer;
+}
+.tabs button.active { color: #1d2228; border-bottom-color: #2b6fd6; font-weight: 600; }
+.badge {
+  display: inline-block; width: 15px; margin-right: 5px; border-radius: 3px;
+  font-size: 10px; font-weight: 700; text-align: center; color: #fff; background: #8a929c;
+}
+.badge.sM { background: #c98a12; }
+.badge.sA { background: #2f9e44; }
+.badge.sD { background: #c92a2a; }
+.badge.sR { background: #6741d9; }
+.badge.sU { background: #000; }
+.git .branch { padding: 2px 0 6px; }
+.git h4 { margin: 12px 0 4px; font-size: 12px; color: #555e69; }
+.git li.nolink { cursor: default; }
+.git textarea {
+  width: 100%; font: inherit; padding: 5px 8px; margin-top: 8px; resize: vertical;
+  border: 1px solid #cdd3da; border-radius: 4px;
+}
+.git button {
+  font: inherit; padding: 4px 12px; border: 1px solid #cdd3da; border-radius: 4px; background: #fff; cursor: pointer;
+}
+.git button.primary { width: 100%; margin-top: 4px; background: #2b6fd6; border-color: #2b6fd6; color: #fff; }
+.git button:disabled { opacity: 0.45; cursor: default; }
+.git .log li { cursor: default; }

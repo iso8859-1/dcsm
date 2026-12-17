@@ -9,6 +9,7 @@
 //! `z` (mission `y`), north is DCS `x`.
 
 pub mod doc;
+pub mod git;
 pub mod render;
 
 use std::collections::HashMap;
@@ -393,6 +394,43 @@ fn redo(state: tauri::State<'_, AppState>) -> Result<EditResult, String> {
     })
 }
 
+/// The mission repository folder (none for a mission from a `.miz`).
+fn repo_root(state: &AppState) -> Result<PathBuf, String> {
+    with_doc(state, |doc| match &doc.source {
+        Source::Repo(root) => Ok(root.clone()),
+        Source::Miz(_) => Err("save the mission as a repository first".to_owned()),
+    })
+}
+
+#[tauri::command]
+fn git_status(state: tauri::State<'_, AppState>) -> Result<git::GitStatus, String> {
+    Ok(git::status(&repo_root(&state)?))
+}
+
+#[tauri::command]
+fn git_init(state: tauri::State<'_, AppState>) -> Result<git::GitStatus, String> {
+    let root = repo_root(&state)?;
+    git::init(&root)?;
+    Ok(git::status(&root))
+}
+
+/// Saves unsaved changes, then commits the repository folder.
+#[tauri::command]
+fn git_commit(
+    state: tauri::State<'_, AppState>,
+    message: String,
+) -> Result<(EditResult, git::GitStatus), String> {
+    let root = repo_root(&state)?;
+    let result = with_doc(&state, |doc| {
+        if doc.dirty() {
+            doc.save(None)?;
+        }
+        Ok(edit_result(doc, &[]))
+    })?;
+    git::commit(&root, &message)?;
+    Ok((result, git::status(&root)))
+}
+
 /// Saves the mission; `to` is the folder for a mission from a `.miz`.
 #[tauri::command]
 fn save(state: tauri::State<'_, AppState>, to: Option<String>) -> Result<EditResult, String> {
@@ -496,6 +534,9 @@ pub fn run() {
             undo,
             redo,
             save,
+            git_status,
+            git_init,
+            git_commit,
             terrain_info,
             terrain_height
         ])

@@ -106,6 +106,34 @@ export const deleteWaypoint = (file: string, index: number) =>
 export const undo = () => invoke<EditResult>("undo");
 export const redo = () => invoke<EditResult>("redo");
 export const save = (to: string | null) => invoke<EditResult>("save", { to });
+export interface GitChange {
+  /// Relative to the mission repository folder.
+  path: string;
+  /// M changed, A new, D deleted, R renamed, U conflict.
+  status: string;
+}
+
+export interface GitCommit {
+  hash: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface GitStatus {
+  available: boolean;
+  repo: boolean;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  has_upstream: boolean;
+  changes: GitChange[];
+  log: GitCommit[];
+}
+
+export const gitStatus = () => invoke<GitStatus>("git_status");
+export const gitInit = () => invoke<GitStatus>("git_init");
+export const gitCommit = (message: string) => invoke<[EditResult, GitStatus]>("git_commit", { message });
 export const terrainInfo = (theatre: string) => invoke<TerrainInfo>("terrain_info", { theatre });
 export const terrainHeight = (theatre: string, east: number, north: number) =>
   invoke<Height | null>("terrain_height", { theatre, east, north });

@@ -400,6 +400,11 @@ impl Document {
         {
             local.save(&root).map_err(|e| e.to_string())?;
         }
+        if new_repo {
+            // Keeps the local state (.dcsm/) out of git, also when the folder
+            // is inside a git repository already.
+            dcs_repo::ensure_git_files(&root).map_err(|e| e.to_string())?;
+        }
         self.saved = self
             .groups
             .iter()

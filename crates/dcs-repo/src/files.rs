@@ -134,6 +134,34 @@ fn remove_empty_dirs(dir: &Path) -> Result<bool> {
     Ok(empty)
 }
 
+/// Creates git settings for a mission repository, if missing:
+/// - `.gitignore`: keep per-user state (`.dcsm/`) out of git;
+/// - `.gitattributes`: LF line endings for generated files, and no line-ending
+///   conversion for `files/` (resources must stay byte-identical).
+///
+/// Existing files are only extended, never rewritten.
+pub fn ensure_git_files(root: &Path) -> Result<()> {
+    fn ensure_line(path: &Path, line: &str, present: impl Fn(&str) -> bool) -> Result<()> {
+        let existing = std::fs::read_to_string(path).unwrap_or_default();
+        if !existing.lines().any(|l| present(l.trim())) {
+            let sep = if existing.is_empty() || existing.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            std::fs::write(path, format!("{existing}{sep}{line}\n"))?;
+        }
+        Ok(())
+    }
+    ensure_line(&root.join(".gitignore"), "/.dcsm/", |l| {
+        l.trim_matches('/') == ".dcsm"
+    })?;
+    let attributes = root.join(".gitattributes");
+    ensure_line(&attributes, "* text=auto eol=lf", |l| l.starts_with("* "))?;
+    ensure_line(&attributes, "/files/** -text", |l| l.starts_with("/files/"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

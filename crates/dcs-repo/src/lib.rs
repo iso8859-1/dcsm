@@ -32,7 +32,7 @@ mod names;
 mod warehouses;
 
 pub use build::{Built, RepoGroup, build, groups};
-pub use files::{LocalState, MANAGED_DIRS, RepoFiles};
+pub use files::{LocalState, MANAGED_DIRS, RepoFiles, ensure_git_files};
 pub use import::{group_file, import};
 
 use std::fmt;
