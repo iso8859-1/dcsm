@@ -12,6 +12,9 @@ export interface Unit {
   heading: number;
   skill: string | null;
   alt: number | null;
+  /// Parking spot number and stand name, when parked.
+  parking: number | null;
+  parking_id: string | null;
 }
 
 export interface Waypoint {
@@ -46,7 +49,13 @@ export interface Group {
   /// 0 AM, 1 FM.
   modulation: number | null;
   task: string | null;
+  /// Type of the first waypoint, e.g. TakeOffParking, Turning Point.
+  start: string | null;
+  /// The airfield it starts at.
+  airbase: number | null;
 }
+
+export type Start = "parking" | "parking_hot" | "ground" | "ground_hot" | "air";
 
 export interface GroupProps {
   name?: string;
@@ -107,12 +116,39 @@ export interface Runway {
 }
 
 export interface Airbase {
+  id: number;
   name: string;
   category: number;
   east: number;
   north: number;
   height: number;
   runways: Runway[];
+  /// Parking stands with names (from the dcsm hook).
+  parking: Stand[];
+}
+
+export interface Stand {
+  /// Spot number (a unit's `parking`).
+  index: number;
+  /// Stand name (a unit's `parking_id`).
+  name: string;
+  east: number;
+  north: number;
+  height: number;
+  width: number;
+  length: number;
+  shelter: boolean;
+  helicopters: boolean;
+  airplanes: boolean;
+}
+
+/// A stand as set_parking takes it: x north, y east.
+export interface StandParam {
+  index: number;
+  name: string;
+  x: number;
+  y: number;
+  alt: number;
 }
 
 export interface GridInfo {
@@ -151,6 +187,9 @@ export const setUnitProps = (file: string, index: number, props: UnitProps) =>
   invoke<EditResult>("set_unit_props", { file, index, props });
 export const setWaypointProps = (file: string, index: number, props: WaypointProps) =>
   invoke<EditResult>("set_waypoint_props", { file, index, props });
+export const setStart = (file: string, start: Start) => invoke<EditResult>("set_start", { file, start });
+export const setParking = (file: string, airbase: number, stands: StandParam[]) =>
+  invoke<EditResult>("set_parking", { file, airbase, stands });
 export const undo = () => invoke<EditResult>("undo");
 export const redo = () => invoke<EditResult>("redo");
 export const save = (to: string | null) => invoke<EditResult>("save", { to });

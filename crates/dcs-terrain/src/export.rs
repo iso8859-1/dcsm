@@ -15,6 +15,13 @@ use crate::{Grid, GridSpec, Result, invalid};
 /// The mission script (prefixed with a `DCSM` settings table per mission).
 pub const SCRIPT: &str = include_str!("../lua/export.lua");
 
+/// The DCS user-interface hook that provides parking stand names to export
+/// missions (see `lua/stands_hook.lua`).
+pub const HOOK: &str = include_str!("../lua/stands_hook.lua");
+
+/// File name of the hook in `Saved Games\DCS\Scripts\Hooks`.
+pub const HOOK_FILE: &str = "dcsm-stands.lua";
+
 /// Samples per second DCS manages (height and surface type), for estimates.
 /// Measured on 400 km tiles at 100 m, sampled in 50 km strips: Syria 460,000,
 /// Afghanistan 380,000, GermanyCW 160,000 (Caucasus over long rows: 300,000).

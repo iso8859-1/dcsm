@@ -2,7 +2,8 @@
 // waypoint. Values apply on Enter or when a field is left (one undo step
 // each); Esc reverts the input.
 import { useEffect, useState, type ReactNode } from "react";
-import type { Group, GroupProps, UnitProps, WaypointProps } from "./api";
+import type { Airbase, Group, GroupProps, Stand, Start, UnitProps, WaypointProps } from "./api";
+import { fits, moveUnit, taken } from "./parking";
 
 export type Units = "metric" | "imperial";
 
@@ -13,6 +14,26 @@ const AIR_SKILLS = ["Average", "Good", "High", "Excellent", "Random", "Player", 
 const GROUND_SKILLS = ["Average", "Good", "High", "Excellent", "Random"];
 
 const isAir = (g: Group) => g.category === "plane" || g.category === "helicopter";
+
+/// The start of a group from its first waypoint's type.
+function startOf(g: Group): Start | "runway" | "other" {
+  switch (g.start) {
+    case "TakeOffParking":
+      return "parking";
+    case "TakeOffParkingHot":
+      return "parking_hot";
+    case "TakeOffGround":
+      return "ground";
+    case "TakeOffGroundHot":
+      return "ground_hot";
+    case "TakeOff":
+      return "runway";
+    case null:
+      return "other";
+    default:
+      return g.start.startsWith("TakeOff") || g.start === "Land" ? "other" : "air";
+  }
+}
 
 /// A text or number field that applies its value on Enter or blur.
 function Field(props: {
@@ -70,6 +91,53 @@ function num(text: string, onError: (m: string) => void): number | null {
 
 const round = (v: number, digits = 0) => String(Math.round(v * 10 ** digits) / 10 ** digits);
 
+/// Start type of an aircraft group. Choosing a parking start for a group not
+/// yet parked starts choosing a spot on the map; ground starts are only for
+/// helicopters.
+function StartRow(props: { group: Group; onChange: (s: Start) => void; canPark: boolean; onPick: () => void }) {
+  const g = props.group;
+  const current = startOf(g);
+  const parked = current === "parking" || current === "parking_hot";
+  const heli = g.category === "helicopter";
+  const options: { value: Start | "runway" | "other"; label: string; enabled: boolean }[] = [
+    { value: "parking", label: parked ? "Parking, cold" : "Parking, cold…", enabled: parked || props.canPark },
+    { value: "parking_hot", label: "Parking, hot", enabled: parked },
+    { value: "runway", label: "Runway", enabled: false },
+    { value: "ground", label: "Ground, cold", enabled: heli },
+    { value: "ground_hot", label: "Ground, hot", enabled: heli },
+    { value: "air", label: "In the air", enabled: true },
+  ];
+  return (
+    <Row
+      label="Start"
+      title={
+        parked || current === "runway"
+          ? "Changing to the air or a ground start detaches the group from its airfield, FARP or ship"
+          : props.canPark
+            ? "Parking: then click a parking spot on the map"
+            : "No parking spots known for this map: run its overview mission with the dcsm hook"
+      }
+    >
+      <select
+        value={current}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === current || v === "runway" || v === "other") return;
+          if (v === "parking" && !parked) props.onPick();
+          else props.onChange(v as Start);
+        }}
+      >
+        {current === "other" && <option value="other">{g.start ?? "—"}</option>}
+        {options.map((o) => (
+          <option key={o.value} value={o.value} disabled={!o.enabled && o.value !== current}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </Row>
+  );
+}
+
 export function PropertiesPanel(props: {
   group: Group;
   waypoint: number | null;
@@ -77,6 +145,12 @@ export function PropertiesPanel(props: {
   onUnits: (u: Units) => void;
   onSelectWaypoint: (index: number | null) => void;
   setGroup: (p: GroupProps) => void;
+  setStart: (s: Start) => void;
+  airbases: Airbase[];
+  groups: Group[];
+  parkingPick: boolean;
+  onParkingPick: (on: boolean) => void;
+  park: (airbase: number, stands: Stand[]) => void;
   setUnit: (index: number, p: UnitProps) => void;
   setWaypoint: (index: number, p: WaypointProps) => void;
   onError: (m: string) => void;
@@ -87,6 +161,15 @@ export function PropertiesPanel(props: {
   const unit = g.units[Math.min(unitIndex, g.units.length - 1)];
   const air = isAir(g);
   const wp = props.waypoint != null ? g.route[props.waypoint] : undefined;
+  const airbase = g.airbase != null ? props.airbases.find((a) => a.id === g.airbase && a.parking.length > 0) : undefined;
+  // Stands the selected unit can move to: its own and the free ones that suit it.
+  const unitStandOptions = (() => {
+    if (!airbase || !unit || unit.parking == null) return [];
+    const busy = taken(props.groups, airbase.id);
+    return airbase.parking
+      .filter((s) => s.index === unit.parking || (!busy.has(s.index) && fits(s, g)))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  })();
 
   const metric = units === "metric";
   const altText = (m: number | null) => (m == null ? "" : round(metric ? m : m / FT));
@@ -126,6 +209,29 @@ export function PropertiesPanel(props: {
           onChange={(e) => props.setGroup({ late_activation: e.target.checked })}
         />
       </Row>
+      {air && g.route.length > 0 && (
+        <StartRow
+          group={g}
+          onChange={props.setStart}
+          canPark={props.airbases.some((a) => a.parking.length > 0)}
+          onPick={() => props.onParkingPick(true)}
+        />
+      )}
+      {air && (airbase || props.parkingPick) && (
+        <Row label="Parking">
+          <span className="value">{airbase?.name ?? ""}</span>
+          <button
+            className={props.parkingPick ? "pick active" : "pick"}
+            onClick={(e) => {
+              e.preventDefault();
+              props.onParkingPick(!props.parkingPick);
+            }}
+            title="Click a parking spot on the map: the group's first unit goes there, the others to the nearest free spots. Esc cancels."
+          >
+            {props.parkingPick ? "Click a spot… (Esc)" : "Choose on map"}
+          </button>
+        </Row>
+      )}
       {air && (
         <>
           <Row label="Uncontrolled">
@@ -173,6 +279,27 @@ export function PropertiesPanel(props: {
           <Row label="Type">
             <span className="value">{unit.type}</span>
           </Row>
+          {unitStandOptions.length > 0 && airbase && (
+            <Row label="Parking spot" title="Free spots at this airfield that take this kind of aircraft">
+              <select
+                value={unit.parking ?? ""}
+                onChange={(e) => {
+                  const to = airbase.parking.find((s) => s.index === Number(e.target.value));
+                  if (!to) return;
+                  const result = moveUnit(g, airbase, unitIndex, to, props.groups);
+                  if (typeof result === "string") props.onError(result);
+                  else props.park(airbase.id, result);
+                }}
+              >
+                {unitStandOptions.map((s) => (
+                  <option key={s.index} value={s.index}>
+                    {s.name}
+                    {s.shelter ? " (shelter)" : ""}
+                  </option>
+                ))}
+              </select>
+            </Row>
+          )}
           <Row label="Skill">
             <select value={unit.skill ?? ""} onChange={(e) => props.setUnit(unitIndex, { skill: e.target.value })}>
               {unit.skill == null && <option value="">—</option>}

@@ -102,6 +102,10 @@ pub struct GroupView {
     pub modulation: Option<i64>,
     /// Main task, e.g. `CAP` (read-only for now).
     pub task: Option<String>,
+    /// Type of the first waypoint: how the group starts.
+    pub start: Option<String>,
+    /// The airfield it starts at.
+    pub airbase: Option<i64>,
 }
 
 #[derive(Serialize, Debug)]
@@ -132,6 +136,9 @@ pub struct UnitView {
     pub heading: f64,
     pub skill: Option<String>,
     pub alt: Option<f64>,
+    /// Parking spot number and stand name, when parked.
+    pub parking: Option<i64>,
+    pub parking_id: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -152,6 +159,7 @@ pub struct GridView {
 
 #[derive(Serialize, Debug)]
 pub struct AirbaseView {
+    pub id: i64,
     pub name: String,
     /// 0 airfield, 1 helipad, 2 ship (DCS `Airbase.Category`).
     pub category: i64,
@@ -159,6 +167,24 @@ pub struct AirbaseView {
     pub north: f64,
     pub height: f64,
     pub runways: Vec<RunwayView>,
+    /// Parking stands with names (from the dcsm hook).
+    pub parking: Vec<StandView>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct StandView {
+    /// Spot number (a unit's `parking`).
+    pub index: i64,
+    /// Stand name (a unit's `parking_id`).
+    pub name: String,
+    pub east: f64,
+    pub north: f64,
+    pub height: f64,
+    pub width: f64,
+    pub length: f64,
+    pub shelter: bool,
+    pub helicopters: bool,
+    pub airplanes: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -204,6 +230,12 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
                 heading: u.heading.unwrap_or(0.0).to_degrees().rem_euclid(360.0),
                 skill: u.skill.clone(),
                 alt: u.alt,
+                parking: doc::parking_of(u),
+                parking_id: u
+                    .extra
+                    .get("parking_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             })
             .collect(),
         route: g
@@ -230,6 +262,13 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
         frequency: x.get("frequency").and_then(Value::as_f64),
         modulation: x.get("modulation").and_then(Value::as_i64),
         task: x.get("task").and_then(Value::as_str).map(str::to_owned),
+        airbase: doc::airfield_of(&g.group),
+        start: g
+            .group
+            .route
+            .as_ref()
+            .and_then(|r| r.points.first())
+            .and_then(|p| p.kind.clone()),
     }
 }
 
@@ -304,6 +343,29 @@ pub fn terrain_view(terrain: &Terrain) -> TerrainView {
         .iter()
         .filter_map(Value::as_table)
         .map(|a| AirbaseView {
+            id: a.get("id").and_then(Value::as_i64).unwrap_or(-1),
+            parking: a
+                .get("parking")
+                .and_then(Value::as_table)
+                .map(|p| {
+                    p.sequence()
+                        .filter_map(Value::as_table)
+                        .filter(|s| s.get("name").is_some())
+                        .map(|s| StandView {
+                            index: s.get("index").and_then(Value::as_i64).unwrap_or(-1),
+                            name: text(s, "name"),
+                            east: num(s, "z"),
+                            north: num(s, "x"),
+                            height: num(s, "y"),
+                            width: num(s, "width"),
+                            length: num(s, "length"),
+                            shelter: flag(s, "shelter"),
+                            helicopters: flag(s, "helicopters"),
+                            airplanes: flag(s, "airplanes"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             name: text(a, "name"),
             category: a.get("category").and_then(Value::as_i64).unwrap_or(0),
             east: num(a, "z"),
@@ -452,6 +514,44 @@ fn set_waypoint_props(
 ) -> Result<EditResult, String> {
     with_doc(&state, |doc| {
         let files = doc.set_waypoint_props(&file, index, &props)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+#[tauri::command]
+fn set_start(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    start: doc::Start,
+) -> Result<EditResult, String> {
+    // Terrain height at the start, for ground starts and minimum altitudes.
+    let (theatre, at) = with_doc(&state, |doc| {
+        let g = doc.group(&file).ok_or("no such group")?;
+        let p = g.group.route.as_ref().and_then(|r| r.points.first());
+        Ok((doc.theatre.clone(), p.map(|p| (p.x, p.y))))
+    })?;
+    let ground = match at {
+        Some((x, y)) => state
+            .terrain(&theatre)
+            .ok()
+            .and_then(|t| t.height(x, y).ok().flatten()),
+        None => None,
+    };
+    with_doc(&state, |doc| {
+        let files = doc.set_start(&file, start, ground)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+#[tauri::command]
+fn set_parking(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    airbase: i64,
+    stands: Vec<doc::Stand>,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.set_parking(&file, airbase, &stands)?;
         Ok(edit_result(doc, &files))
     })
 }
@@ -612,6 +712,8 @@ pub fn run() {
             set_group_props,
             set_unit_props,
             set_waypoint_props,
+            set_start,
+            set_parking,
             undo,
             redo,
             save,

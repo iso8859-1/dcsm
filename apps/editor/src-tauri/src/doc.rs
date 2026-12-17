@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use dcs_lua::{Table, Value};
-use dcs_model::{Category, Group, Waypoint};
+use dcs_model::{Category, Group, Unit, Waypoint};
 use dcs_repo::{LocalState, RepoFiles, RepoGroup};
 use serde::Deserialize;
 
@@ -62,8 +62,8 @@ pub fn waypoint_linked(p: &Waypoint) -> bool {
 pub fn locked(group: &Group) -> Option<String> {
     let first = group.route.as_ref()?.points.first()?;
     waypoint_linked(first).then(|| {
-        "starts at an airfield, FARP or ship: moving it would detach it from its parking spot \
-         (not supported yet)"
+        "starts at an airfield, FARP or ship. To move it, change its start (e.g. to \
+         \"in the air\") in the properties panel."
             .to_owned()
     })
 }
@@ -118,6 +118,40 @@ fn new_waypoint(category: Category, like: &Waypoint, x: f64, y: f64) -> Waypoint
     }
 }
 
+/// The airfield a group starts at (`airdromeId` of its first waypoint).
+pub fn airfield_of(group: &Group) -> Option<i64> {
+    let p = group.route.as_ref()?.points.first()?;
+    p.extra.get("airdromeId")?.as_i64()
+}
+
+/// A unit's parking spot number; DCS writes it as a number or a string.
+pub fn parking_of(unit: &Unit) -> Option<i64> {
+    match unit.extra.get("parking")? {
+        Value::Str(s) => s.trim().parse().ok(),
+        v => v.as_i64(),
+    }
+}
+
+/// A parking stand to put a unit on, as the terrain cache knows it.
+#[derive(Deserialize, Debug, Clone)]
+pub struct Stand {
+    /// Spot number (`parking`).
+    pub index: i64,
+    /// Stand name (`parking_id`), e.g. `36`.
+    pub name: String,
+    /// North, east and height of the stand.
+    pub x: f64,
+    pub y: f64,
+    pub alt: f64,
+}
+
+/// Removes a waypoint's link to an airfield, FARP or ship.
+fn detach(p: &mut Waypoint) {
+    for key in ["airdromeId", "helipadId", "linkUnit"] {
+        p.extra.remove(key);
+    }
+}
+
 fn move_group(group: &Group, de: f64, dn: f64, whole_route: bool) -> Group {
     let mut g = group.clone();
     for u in &mut g.units {
@@ -138,6 +172,40 @@ fn move_group(group: &Group, de: f64, dn: f64, whole_route: bool) -> Group {
         }
     }
     g
+}
+
+/// How an aircraft group starts.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    Parking,
+    ParkingHot,
+    Ground,
+    GroundHot,
+    Air,
+}
+
+impl Start {
+    /// Waypoint `type` and `action` for this start.
+    fn kind_action(self) -> (&'static str, &'static str) {
+        match self {
+            Start::Parking => ("TakeOffParking", "From Parking Area"),
+            Start::ParkingHot => ("TakeOffParkingHot", "From Parking Area Hot"),
+            Start::Ground => ("TakeOffGround", "From Ground Area"),
+            Start::GroundHot => ("TakeOffGroundHot", "From Ground Area Hot"),
+            Start::Air => ("Turning Point", "Turning Point"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Start::Parking => "parking, cold",
+            Start::ParkingHot => "parking, hot",
+            Start::Ground => "ground, cold",
+            Start::GroundHot => "ground, hot",
+            Start::Air => "in the air",
+        }
+    }
 }
 
 /// Skills of aircraft, and of ground units and ships.
@@ -604,6 +672,179 @@ impl Document {
         })
     }
 
+    /// Changes how an aircraft group starts. Switching between cold and hot
+    /// keeps everything else. Leaving an airfield, FARP or ship (to the air,
+    /// or for helicopters to a ground start) removes the link and the units'
+    /// parking spots; the group stays where it is. `ground` is the terrain
+    /// height there, if known. Starting at a parking spot from elsewhere is
+    /// not supported yet.
+    pub fn set_start(
+        &mut self,
+        file: &str,
+        start: Start,
+        ground: Option<f64>,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |_, g| {
+            let heli = g.category == Category::Helicopter;
+            if !matches!(g.category, Category::Plane | Category::Helicopter) {
+                return Err("only aircraft have a start type".to_owned());
+            }
+            if matches!(start, Start::Ground | Start::GroundHot) && !heli {
+                return Err("ground starts are for helicopters".to_owned());
+            }
+            let mut after = g.clone();
+            let route = after.group.route.as_mut().ok_or("it has no route")?;
+            let p = route.points.first_mut().ok_or("it has no waypoints")?;
+            let current = p.kind.clone().unwrap_or_default();
+            let parked = current.starts_with("TakeOffParking");
+            let on_ground = current.starts_with("TakeOffGround");
+            let (kind, action) = start.kind_action();
+            let label = format!("Start {} {}", g.group.name, start.label());
+            match start {
+                Start::Parking | Start::ParkingHot if !parked => {
+                    return Err("putting a group on a parking spot is not supported yet".to_owned());
+                }
+                Start::Parking | Start::ParkingHot => {}
+                Start::Ground | Start::GroundHot if on_ground => {}
+                Start::Ground | Start::GroundHot => {
+                    detach(p);
+                    if let Some(h) = ground {
+                        p.alt = Some(h);
+                    }
+                    p.alt_type = Some("BARO".to_owned());
+                }
+                Start::Air => {
+                    detach(p);
+                    let floor = ground.unwrap_or(0.0) + 300.0;
+                    let wanted = if heli { 500.0 } else { 2000.0 };
+                    p.alt = Some(f64::max(wanted, floor));
+                    p.alt_type = Some("BARO".to_owned());
+                }
+            }
+            p.kind = Some(kind.to_owned());
+            p.action = Some(action.to_owned());
+            let (alt, alt_type, detached) = (p.alt, p.alt_type.clone(), !waypoint_linked(p));
+            for u in &mut after.group.units {
+                if detached {
+                    u.extra.remove("parking");
+                    u.extra.remove("parking_id");
+                }
+                if start != Start::Parking && start != Start::ParkingHot {
+                    u.alt = alt;
+                    u.alt_type = alt_type.clone();
+                }
+            }
+            Ok((label, after))
+        })
+    }
+
+    /// Puts an aircraft group on parking stands of airfield `airbase`, one
+    /// stand per unit in order: the units move onto them, the first waypoint
+    /// becomes a parking start there (hot stays hot). Stands taken by other
+    /// groups are refused. Units already on their stand are left as they
+    /// are; at the same airfield altitudes are kept, at another one they
+    /// become the stand height in whole metres, as the DCS editor writes.
+    pub fn set_parking(
+        &mut self,
+        file: &str,
+        airbase: i64,
+        stands: &[Stand],
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |doc, g| {
+            if !matches!(g.category, Category::Plane | Category::Helicopter) {
+                return Err("only aircraft can park".to_owned());
+            }
+            if stands.len() != g.group.units.len() {
+                return Err(format!(
+                    "{} units need {} parking spots, got {}",
+                    g.group.units.len(),
+                    g.group.units.len(),
+                    stands.len()
+                ));
+            }
+            let mut wanted = BTreeMap::new();
+            for s in stands {
+                if wanted.insert(s.index, &s.name).is_some() {
+                    return Err(format!("parking spot {} is given twice", s.name));
+                }
+            }
+            for other in doc.groups() {
+                if other.path == g.path || airfield_of(&other.group) != Some(airbase) {
+                    continue;
+                }
+                for u in &other.group.units {
+                    if let Some(name) = parking_of(u).and_then(|i| wanted.get(&i)) {
+                        return Err(format!(
+                            "parking spot {name} is taken by {}",
+                            other.group.name
+                        ));
+                    }
+                }
+            }
+
+            let same_airfield = airfield_of(&g.group) == Some(airbase);
+            let alt = |s: &Stand| s.alt.round();
+            // DCS writes `parking` as a number or a string; keep the group's way.
+            let as_text = g
+                .group
+                .units
+                .iter()
+                .find_map(|u| u.extra.get("parking"))
+                .is_some_and(|v| matches!(v, Value::Str(_)));
+            let mut after = g.clone();
+            let first = &stands[0];
+            let route = after.group.route.as_mut().ok_or("it has no route")?;
+            let p = route.points.first_mut().ok_or("it has no waypoints")?;
+            let hot = p.kind.as_deref() == Some("TakeOffParkingHot");
+            let (kind, action) = if hot {
+                Start::ParkingHot
+            } else {
+                Start::Parking
+            }
+            .kind_action();
+            detach(p);
+            p.extra.insert("airdromeId", Value::Int(airbase));
+            p.kind = Some(kind.to_owned());
+            p.action = Some(action.to_owned());
+            p.x = first.x;
+            p.y = first.y;
+            if !same_airfield {
+                p.alt = Some(alt(first));
+                p.alt_type = Some("BARO".to_owned());
+            }
+            if after.group.x.is_some() {
+                after.group.x = Some(first.x);
+            }
+            if after.group.y.is_some() {
+                after.group.y = Some(first.y);
+            }
+            for (u, s) in after.group.units.iter_mut().zip(stands) {
+                let on_it = same_airfield
+                    && parking_of(u) == Some(s.index)
+                    && u.extra.get("parking_id").and_then(Value::as_str) == Some(s.name.as_str());
+                if on_it {
+                    continue;
+                }
+                u.x = s.x;
+                u.y = s.y;
+                if !same_airfield {
+                    u.alt = Some(alt(s));
+                    u.alt_type = Some("BARO".to_owned());
+                }
+                let index = if as_text {
+                    Value::Str(s.index.to_string())
+                } else {
+                    Value::Int(s.index)
+                };
+                u.extra.insert("parking", index);
+                u.extra.insert("parking_id", Value::Str(s.name.clone()));
+            }
+            let names: Vec<&str> = stands.iter().map(|s| s.name.as_str()).collect();
+            let label = format!("Park {} on {}", g.group.name, names.join(", "));
+            Ok((label, after))
+        })
+    }
+
     /// The file for group `g` named `name`: in the same folder, named as
     /// `dcsm import` names files (`~<groupId>` if the name is taken).
     fn file_for(&self, g: &RepoGroup, name: &str) -> String {
@@ -721,7 +962,8 @@ mod tests {
         .unwrap();
         let parked = dcs_lua::parse_value(
             r#"{ name = "Parked", groupId = 2, x = 0, y = 0,
-                 units = { { name = "Parked-1", unitId = 2, type = "F-16C_50", x = 0, y = 0 } },
+                 units = { { name = "Parked-1", unitId = 2, type = "F-16C_50", x = 0, y = 0,
+                             parking = 3, parking_id = "12" } },
                  route = { points = {
                    { x = 0, y = 0, alt = 30, type = "TakeOffParking", airdromeId = 25 } } } }"#,
         )
@@ -1025,6 +1267,157 @@ mod tests {
         assert!(!doc.dirty());
         doc.save(None).unwrap();
         assert_eq!(std::fs::read(dir.join(AIR)).unwrap(), original);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn start_types() {
+        let dir = repo_dir("start");
+        let original = std::fs::read(dir.join(PARKED)).unwrap();
+        let mut doc = Document::open(&dir).unwrap();
+        let first = |doc: &Document| {
+            doc.group(PARKED)
+                .unwrap()
+                .group
+                .route
+                .clone()
+                .unwrap()
+                .points[0]
+                .clone()
+        };
+
+        // Cold to hot keeps the link.
+        doc.set_start(PARKED, Start::ParkingHot, None).unwrap();
+        let p = first(&doc);
+        assert_eq!(p.kind.as_deref(), Some("TakeOffParkingHot"));
+        assert_eq!(p.action.as_deref(), Some("From Parking Area Hot"));
+        assert!(p.extra.get("airdromeId").is_some());
+        let unit = |doc: &Document| doc.group(PARKED).unwrap().group.units[0].clone();
+        assert!(unit(&doc).extra.get("parking").is_some());
+        assert!(unit(&doc).extra.get("parking_id").is_some());
+
+        // Planes have no ground start.
+        assert!(
+            doc.set_start(PARKED, Start::Ground, None)
+                .unwrap_err()
+                .contains("helicopters")
+        );
+
+        // To the air: detached, at least 300 m above the ground, movable.
+        doc.set_start(PARKED, Start::Air, Some(1900.0)).unwrap();
+        let p = first(&doc);
+        assert_eq!(p.kind.as_deref(), Some("Turning Point"));
+        assert!(p.extra.get("airdromeId").is_none());
+        assert_eq!(p.alt, Some(2200.0));
+        let g = doc.group(PARKED).unwrap().group.clone();
+        assert_eq!(g.units[0].alt, Some(2200.0));
+        assert!(g.units[0].extra.get("parking").is_none());
+        assert!(g.units[0].extra.get("parking_id").is_none());
+        assert!(locked(&g).is_none());
+        doc.move_group(PARKED, 100.0, 0.0, false).unwrap();
+
+        // Back onto a parking spot is not possible yet.
+        assert!(
+            doc.set_start(PARKED, Start::Parking, None)
+                .unwrap_err()
+                .contains("not supported")
+        );
+
+        while doc.undo_label().is_some() {
+            doc.undo();
+        }
+        doc.save(None).unwrap();
+        assert_eq!(std::fs::read(dir.join(PARKED)).unwrap(), original);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parking() {
+        let dir = repo_dir("parking");
+        let original = std::fs::read(dir.join(PARKED)).unwrap();
+        let mut doc = Document::open(&dir).unwrap();
+        let stand = |index: i64, name: &str, x: f64| Stand {
+            index,
+            name: name.to_owned(),
+            x,
+            y: 500.0,
+            alt: 44.8,
+        };
+
+        assert!(
+            doc.set_parking(PARKED, 25, &[])
+                .unwrap_err()
+                .contains("need 1")
+        );
+        assert!(
+            doc.set_parking(AIR, 25, &[stand(1, "1", 0.0), stand(1, "1", 0.0)])
+                .is_err()
+        );
+
+        // Leave for the air, then park again on another stand.
+        doc.set_start(PARKED, Start::ParkingHot, None).unwrap();
+        doc.set_start(PARKED, Start::Air, None).unwrap();
+        doc.set_parking(PARKED, 25, &[stand(7, "34", 100.0)])
+            .unwrap();
+        let g = doc.group(PARKED).unwrap().group.clone();
+        let p = &g.route.as_ref().unwrap().points[0];
+        assert_eq!(airfield_of(&g), Some(25));
+        assert_eq!(p.kind.as_deref(), Some("TakeOffParking"));
+        // It came back from the air (no airfield): stand height in whole metres.
+        assert_eq!((p.x, p.y, p.alt), (100.0, 500.0, Some(45.0)));
+        let u = &g.units[0];
+        assert_eq!((u.x, u.y, u.alt), (100.0, 500.0, Some(45.0)));
+        assert_eq!(parking_of(u), Some(7));
+        assert_eq!(
+            u.extra.get("parking_id").and_then(Value::as_str),
+            Some("34")
+        );
+        assert_eq!(doc.undo_label(), Some("Park Parked on 34"));
+
+        // Another stand at the same airfield keeps the altitude.
+        doc.set_parking(PARKED, 25, &[stand(8, "35", 150.0)])
+            .unwrap();
+        let g = doc.group(PARKED).unwrap().group.clone();
+        assert_eq!(g.units[0].alt, Some(45.0));
+        assert_eq!(g.units[0].x, 150.0);
+        // The same stand again changes nothing.
+        let label = doc.undo_label().map(str::to_owned);
+        doc.set_parking(PARKED, 25, &[stand(8, "35", 150.0)])
+            .unwrap();
+        assert_eq!(doc.undo_label().map(str::to_owned), label);
+
+        while doc.undo_label().is_some() {
+            doc.undo();
+        }
+        doc.save(None).unwrap();
+        assert_eq!(std::fs::read(dir.join(PARKED)).unwrap(), original);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parking_written_as_text_stays_text() {
+        let dir = repo_dir("parking-text");
+        let mut doc = Document::open(&dir).unwrap();
+        let g = doc.groups.get_mut(PARKED).unwrap();
+        g.group.units[0]
+            .extra
+            .insert("parking", Value::Str("3".to_owned()));
+        assert_eq!(
+            parking_of(&doc.group(PARKED).unwrap().group.units[0]),
+            Some(3)
+        );
+        let stand = Stand {
+            index: 41,
+            name: "14".to_owned(),
+            x: 1.0,
+            y: 2.0,
+            alt: 18.01,
+        };
+        doc.set_parking(PARKED, 25, &[stand]).unwrap();
+        let u = &doc.group(PARKED).unwrap().group.units[0];
+        assert_eq!(u.extra.get("parking"), Some(&Value::Str("41".to_owned())));
+        // Same airfield: the altitude is left alone.
+        assert_eq!(u.alt, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

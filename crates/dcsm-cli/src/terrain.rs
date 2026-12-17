@@ -53,6 +53,16 @@ enum TerrainCommand {
     /// and reported.
     Import,
 
+    /// Install the DCS hook that gives export missions the parking stand
+    /// names (needed to put aircraft on parking spots).
+    ///
+    /// Writes Saved Games\DCS\Scripts\Hooks\dcsm-stands.lua; DCS loads it at
+    /// its next start. It only acts in dcsm export missions. --remove deletes it.
+    Hook {
+        #[arg(long)]
+        remove: bool,
+    },
+
     /// Show the cached terrain data.
     Info {
         /// Only this map.
@@ -93,6 +103,7 @@ pub fn run(args: TerrainArgs) -> Result<()> {
             missions(&cache, &saved, &theatre, step, tile, overview, out)
         }
         TerrainCommand::Import => import(&cache, &saved_games(args.saved_games)?),
+        TerrainCommand::Hook { remove } => hook(&saved_games(args.saved_games)?, remove),
         TerrainCommand::Info { theatre } => info(&cache, theatre.as_deref()),
         TerrainCommand::Height { theatre, x, z } => {
             let t = Terrain::load(&cache.root, &theatre)?;
@@ -201,6 +212,57 @@ fn missions(
     Ok(())
 }
 
+fn hook(saved: &Path, remove: bool) -> Result<()> {
+    let dir = saved.join("Scripts").join("Hooks");
+    let path = dir.join(export::HOOK_FILE);
+    if remove {
+        match std::fs::remove_file(&path) {
+            Ok(()) => println!("removed {}", path.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                println!("not installed: {}", path.display())
+            }
+            Err(e) => return Err(e).with_context(|| format!("deleting {}", path.display())),
+        }
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let current = std::fs::read_to_string(&path).ok();
+    if current.as_deref() == Some(export::HOOK) {
+        println!("already installed: {}", path.display());
+        return Ok(());
+    }
+    std::fs::write(&path, export::HOOK).with_context(|| format!("writing {}", path.display()))?;
+    println!(
+        "{} {}\nRestart DCS to load it. It only acts in dcsm terrain export missions.",
+        if current.is_some() {
+            "updated"
+        } else {
+            "installed"
+        },
+        path.display()
+    );
+    Ok(())
+}
+
+/// Parking spots with stand names, and all parking spots, of an export.
+fn named_stands(airbases: &[dcs_lua::Value]) -> (usize, usize) {
+    let mut named = 0;
+    let mut all = 0;
+    for ab in airbases {
+        let spots = ab
+            .as_table()
+            .and_then(|t| t.get("parking"))
+            .and_then(dcs_lua::Value::as_table);
+        for (_, spot) in spots.into_iter().flat_map(|t| t.iter()) {
+            all += 1;
+            if spot.as_table().is_some_and(|s| s.get("name").is_some()) {
+                named += 1;
+            }
+        }
+    }
+    (named, all)
+}
+
 fn import(cache: &Cache, saved: &Path) -> Result<()> {
     let dir = export_dir(saved);
     let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -242,7 +304,16 @@ fn import(cache: &Cache, saved: &Path) -> Result<()> {
                 let airbases = if export.airbases.is_empty() {
                     String::new()
                 } else {
-                    format!(", {} airfields", export.airbases.len())
+                    // The hook's stand list is now part of the airfields.
+                    let stands = dir.join(format!("{}_stands.lua", export.theatre));
+                    let _ = std::fs::remove_file(stands);
+                    let (named, all) = named_stands(&export.airbases);
+                    let names = if named == 0 && all > 0 {
+                        " without stand names (see: dcsm terrain hook)".to_owned()
+                    } else {
+                        format!(", {named} of {all} parking spots named")
+                    };
+                    format!(", {} airfields{names}", export.airbases.len())
                 };
                 println!("imported {name}: {} ({what}{airbases})", export.theatre);
                 imported += 1;

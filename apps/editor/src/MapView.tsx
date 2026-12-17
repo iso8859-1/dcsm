@@ -10,10 +10,12 @@ import {
   type Airbase,
   type Group,
   type Mission,
+  type Stand,
   type TerrainInfo,
   type Unit,
   type Waypoint,
 } from "./api";
+import { fits, groupStands, isAircraft, moveUnit, standAt, taken } from "./parking";
 
 export type ViewState = OrthographicViewState & { target: [number, number, number]; zoom: number };
 
@@ -83,6 +85,13 @@ interface InsertHandle {
   position: [number, number];
 }
 
+interface StandPoint {
+  airbase: Airbase;
+  stand: Stand;
+  /// Group and unit index on it, if taken.
+  taken: { group: Group; unit: number } | undefined;
+}
+
 interface RunwayLine {
   airbase: Airbase;
   path: [number, number][];
@@ -96,6 +105,7 @@ type Drag = {
   offset: [number, number];
 } & (
   | { kind: "group"; wholeRoute: boolean }
+  | { kind: "unit"; unit: number }
   | { kind: "waypoint"; index: number }
   | { kind: "insert"; index: number; position: [number, number] }
 );
@@ -117,6 +127,11 @@ function preview(g: Group, d: Drag): Group {
         ...g,
         units: g.units.map((u) => ({ ...u, east: u.east + d.offset[0], north: u.north + d.offset[1] })),
         route: g.route.map((p, i) => (i === 0 || d.wholeRoute ? moved(p, d.offset) : p)),
+      };
+    case "unit":
+      return {
+        ...g,
+        units: g.units.map((u, i) => (i === d.unit ? { ...u, east: u.east + d.offset[0], north: u.north + d.offset[1] } : u)),
       };
     case "waypoint":
       return { ...g, route: g.route.map((p, i) => (i === d.index ? moved(p, d.offset) : p)) };
@@ -145,7 +160,12 @@ export interface MapEdits {
   moveGroup: (file: string, east: number, north: number, wholeRoute: boolean) => Promise<unknown>;
   moveWaypoint: (file: string, index: number, east: number, north: number) => Promise<unknown>;
   insertWaypoint: (file: string, index: number, east: number, north: number) => Promise<unknown>;
+  /// Puts a group's units on these stands of airfield `airbase`.
+  park: (file: string, airbase: number, stands: Stand[]) => Promise<unknown>;
 }
+
+/// A parked unit that can be dragged to another stand.
+const parkedUnit = (g: Group, u: Unit) => isAircraft(g) && g.airbase != null && u.parking != null;
 
 export function MapView(props: {
   theatre: string;
@@ -160,6 +180,9 @@ export function MapView(props: {
   onSelectWaypoint: (w: WaypointRef | null) => void;
   edits: MapEdits;
   onError: (message: string) => void;
+  /// Choosing parking for the selected group: a click on a stand puts it there.
+  parkingPick: boolean;
+  onParkingPicked: () => void;
 }) {
   const { theatre, terrain, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -211,6 +234,13 @@ export function MapView(props: {
   );
   const airfields = useMemo(() => (terrain?.airbases ?? []).filter((a) => a.category === 0), [terrain]);
   const pads = useMemo(() => (terrain?.airbases ?? []).filter((a) => a.category !== 0), [terrain]);
+  const stands = useMemo<StandPoint[]>(() => {
+    const all = mission?.groups ?? [];
+    return airfields.flatMap((airbase) => {
+      const busy = taken(all, airbase.id);
+      return airbase.parking.map((stand) => ({ airbase, stand, taken: busy.get(stand.index) }));
+    });
+  }, [airfields, mission]);
   const zoom = viewState.zoom;
   // Recompute placement in steps of a quarter zoom level, not on every pan.
   const zoomStep = Math.round(zoom * 4) / 4;
@@ -238,6 +268,13 @@ export function MapView(props: {
   }, [groups, airfields, selected, zoomStep]);
 
   const selColor = selected ? sideColor(selected.side) : ([0, 0, 0] as [number, number, number]);
+  const parkingFor = selected && isAircraft(selected) ? selected : null;
+  const standColor = (d: StandPoint): [number, number, number, number] => {
+    if (d.taken) return d.taken.group.file === selectedFile ? [255, 220, 0, 230] : [130, 130, 135, 200];
+    if (!parkingFor) return [250, 250, 250, 200];
+    return fits(d.stand, parkingFor) ? [70, 175, 95, 220] : [215, 215, 215, 120];
+  };
+  const showStands = zoom > -4 || props.parkingPick;
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
 
   const layers = [
@@ -288,6 +325,31 @@ export function MapView(props: {
       widthMinPixels: 2,
       getColor: [45, 45, 50],
       capRounded: false,
+    }),
+    new ScatterplotLayer<StandPoint>({
+      id: "stands",
+      data: showStands ? stands : [],
+      getPosition: (d) => [d.stand.east, d.stand.north],
+      getRadius: (d) => Math.max(6, Math.min(d.stand.width, d.stand.length) / 2),
+      radiusUnits: "common",
+      radiusMinPixels: 2.5,
+      getFillColor: standColor,
+      getLineColor: [60, 60, 70, 200],
+      lineWidthUnits: "pixels",
+      getLineWidth: 1,
+      stroked: true,
+      pickable: true,
+      updateTriggers: { getFillColor: [selectedFile, parkingFor] },
+    }),
+    new TextLayer<StandPoint>({
+      id: "stand-names",
+      data: showStands && zoom > -1.5 ? stands : [],
+      getPosition: (d) => [d.stand.east, d.stand.north],
+      getText: (d) => d.stand.name,
+      getSize: 10,
+      getColor: [25, 25, 30],
+      fontWeight: 600,
+      fontFamily: "Segoe UI, system-ui, sans-serif",
     }),
     new ScatterplotLayer<Airbase>({
       id: "pads",
@@ -385,13 +447,15 @@ export function MapView(props: {
     if (id === "units") return { kind: "unit" as const, u: info.object as UnitPoint };
     if (id === "waypoints") return { kind: "waypoint" as const, w: info.object as WaypointPoint };
     if (id === "insert-handles") return { kind: "insert" as const, h: info.object as InsertHandle };
+    if (id === "stands") return { kind: "stand" as const, s: info.object as StandPoint };
     return null;
   };
 
   const draggable = (info: PickingInfo) => {
     const p = picked(info);
     if (!p) return false;
-    if (p.kind === "unit") return !p.u.group.locked;
+    if (p.kind === "unit") return !p.u.group.locked || parkedUnit(p.u.group, p.u.unit);
+    if (p.kind === "stand") return false;
     if (p.kind === "waypoint") return p.w.index === 0 ? !selected?.locked : !p.w.point.linked;
     return true;
   };
@@ -401,8 +465,20 @@ export function MapView(props: {
     const p = picked(info);
     if (!p) return null;
     if (p.kind === "unit") {
-      const lock = p.u.group.locked ? "\nCannot be moved: starts at an airfield, FARP or ship" : "";
-      return `${p.u.group.name}\n${p.u.unit.name}: ${p.u.unit.type}${lock}`;
+      const u = p.u.unit;
+      const lock = parkedUnit(p.u.group, u)
+        ? `\nOn parking spot ${u.parking_id ?? u.parking}: drag onto another free spot`
+        : p.u.group.locked
+          ? "\nStarts at an airfield, FARP or ship: change its start to move it"
+          : "";
+      return `${p.u.group.name}\n${u.name}: ${u.type}${lock}`;
+    }
+    if (p.kind === "stand") {
+      const s = p.s.stand;
+      const kind = s.shelter ? "shelter" : s.airplanes && s.helicopters ? "" : s.helicopters ? "helicopters only" : "aeroplanes only";
+      const by = p.s.taken ? `\ntaken by ${p.s.taken.group.name}` : "";
+      const pick = props.parkingPick && !p.s.taken ? "\nClick to park the group here" : "";
+      return `Parking ${s.name}, ${p.s.airbase.name}\n${Math.round(s.length)} x ${Math.round(s.width)} m${kind ? `, ${kind}` : ""}${by}${pick}`;
     }
     if (p.kind === "waypoint") {
       const w = p.w.point;
@@ -420,6 +496,22 @@ export function MapView(props: {
     if (d.kind === "group") {
       if (de === 0 && dn === 0) return done();
       edits.moveGroup(d.file, de, dn, d.wholeRoute).finally(done);
+    } else if (d.kind === "unit") {
+      const g = mission?.groups.find((x) => x.file === d.file);
+      const u = g?.units[d.unit];
+      const airbase = airfields.find((a) => a.id === g?.airbase);
+      if (!g || !u || !airbase || (de === 0 && dn === 0)) return done();
+      const hit = standAt([airbase], u.east + de, u.north + dn, 12 / 2 ** zoom);
+      if (!hit) {
+        props.onError(`Drop ${u.name} on a parking spot of ${airbase.name}`);
+        return done();
+      }
+      const result = moveUnit(g, airbase, d.unit, hit.stand, mission?.groups ?? []);
+      if (typeof result === "string") {
+        props.onError(result);
+        return done();
+      }
+      edits.park(g.file, airbase.id, result).finally(done);
     } else if (d.kind === "waypoint") {
       if (de === 0 && dn === 0) return done();
       const g = mission?.groups.find((x) => x.file === d.file);
@@ -443,7 +535,7 @@ export function MapView(props: {
       layers={layers}
       getTooltip={tooltip}
       getCursor={({ isDragging }) =>
-        drag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : "default"
+        drag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick ? "crosshair" : "default"
       }
       onHover={(info) => {
         setHoverDraggable(draggable(info));
@@ -465,6 +557,20 @@ export function MapView(props: {
           return;
         }
         if (p?.kind === "insert") return;
+        if (props.parkingPick) {
+          if (p?.kind !== "stand" || !selected) return;
+          const result = groupStands(selected, p.s.airbase, p.s.stand, mission?.groups ?? []);
+          if (typeof result === "string") return props.onError(result);
+          edits.park(selected.file, p.s.airbase.id, result).finally(props.onParkingPicked);
+          return;
+        }
+        if (p?.kind === "stand") {
+          if (p.s.taken) {
+            props.onSelectWaypoint(null);
+            props.onSelect(p.s.taken.group.file);
+          }
+          return;
+        }
         props.onSelectWaypoint(null);
         props.onSelect(p?.kind === "unit" ? p.u.group.file : null);
       }}
@@ -475,6 +581,13 @@ export function MapView(props: {
         let d: Drag;
         if (p.kind === "unit") {
           props.onSelect(p.u.group.file);
+          if (parkedUnit(p.u.group, p.u.unit)) {
+            const unit = p.u.group.units.indexOf(p.u.unit);
+            d = { kind: "unit", file: p.u.group.file, start, offset: [0, 0], unit };
+            dragRef.current = d;
+            setDrag(d);
+            return;
+          }
           if (p.u.group.locked) return props.onError(`${p.u.group.name}: ${p.u.group.locked}`);
           const shift = !!(event.srcEvent as PointerEvent | undefined)?.shiftKey;
           d = { kind: "group", file: p.u.group.file, start, offset: [0, 0], wholeRoute: shift };
@@ -488,8 +601,10 @@ export function MapView(props: {
             );
           }
           d = { kind: "waypoint", file: selected.file, start, offset: [0, 0], index: p.w.index };
-        } else {
+        } else if (p.kind === "insert") {
           d = { kind: "insert", file: selected.file, start, offset: [0, 0], index: p.h.index, position: p.h.position };
+        } else {
+          return;
         }
         dragRef.current = d;
         setDrag(d);

@@ -30,6 +30,7 @@ dcsm check    <files or dirs...>       round-trip check of all Lua data
 dcsm catalog  <files or dirs...>       every key path in the data, with types and counts (TSV)
 dcsm terrain missions <map> [--step m] export missions for a map (overview first, then tiles)
 dcsm terrain import                    finished exports -> local terrain cache
+dcsm terrain hook [--remove]           DCS hook for parking stand names
 dcsm terrain info [<map>]              cached grids and airfields
 dcsm terrain height <map> <x> <z>      height and surface at a point
 ```
@@ -112,6 +113,14 @@ Queries use the finest grid at a point. The missions need file access for
 mission scripts: in `<DCS install>\Scripts\MissionScripting.lua` comment out
 `sanitizeModule('io')` (keep `os` and `lfs` sanitized; DCS updates restore the
 file). Without it, the mission says so on screen and stops.
+
+Parking stand names (the `parking_id` that decides where DCS puts a parked
+aircraft) are not available to mission scripts. `dcsm terrain hook` installs a
+small hook in `Saved Games\DCS\Scripts\Hooks` that asks DCS's terrain module
+for them when a dcsm export mission loads; the overview mission adds them,
+with each spot's size and whether it is a shelter or for helicopters, to its
+airfield data. The hook does nothing in other missions. Without it the
+overview mission says so at the end.
 
 Measured on Caucasus: DCS heights differ from real-world elevation data
 (Copernicus GLO-30) by a median of 3 m on flat ground but 20–30 m in mountains

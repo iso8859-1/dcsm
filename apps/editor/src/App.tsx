@@ -5,6 +5,7 @@ import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
+import { toParam } from "./parking";
 import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
 
 const LAST_PATH = "dcsm.lastPath";
@@ -101,6 +102,8 @@ export function App() {
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [sidebar, setSidebar] = useState(sidebarWidth);
   const [tab, setTab] = useState<"groups" | "changes">("groups");
+  // Choosing parking on the map for the selected group.
+  const [parkingPick, setParkingPick] = useState(false);
   const [propsWidth, setPropsWidth] = useState(Number(localStorage.getItem(PROPS_WIDTH)) || PROPS_DEFAULT);
   const [units, setUnits] = useState<Units>((localStorage.getItem("dcsm.units") as Units) ?? "metric");
   const [git, setGit] = useState<GitStatus | null>(null);
@@ -288,9 +291,11 @@ export function App() {
       moveGroup,
       moveWaypoint: (file, index, east, north) => run(api.moveWaypoint(file, index, east, north)),
       insertWaypoint: (file, index, east, north) => run(api.insertWaypoint(file, index, east, north)),
+      park: (file, airbase, stands) => run(api.setParking(file, airbase, stands.map(toParam))),
     }),
     [moveGroup, run],
   );
+  useEffect(() => setParkingPick(false), [selectedFile]);
   const selectedGroup = useMemo(
     () => mission?.groups.find((g) => g.file === selectedFile) ?? null,
     [mission, selectedFile],
@@ -329,6 +334,7 @@ export function App() {
         return;
       }
       if (e.key === "Escape") {
+        setParkingPick(false);
         setSelectedWaypoint(null);
         return;
       }
@@ -540,6 +546,8 @@ export function App() {
           onSelectWaypoint={setSelectedWaypoint}
           edits={edits}
           onError={setError}
+          parkingPick={parkingPick && selectedGroup != null}
+          onParkingPicked={() => setParkingPick(false)}
         />
       </main>
       {selectedGroup && (
@@ -564,6 +572,12 @@ export function App() {
             }}
             onSelectWaypoint={(i) => setSelectedWaypoint(i == null ? null : { file: selectedGroup.file, index: i })}
             setGroup={(p) => run(api.setGroupProps(selectedGroup.file, p))}
+            setStart={(st) => run(api.setStart(selectedGroup.file, st))}
+            airbases={terrain?.airbases ?? []}
+            groups={mission?.groups ?? []}
+            parkingPick={parkingPick}
+            onParkingPick={setParkingPick}
+            park={(airbase, stands) => run(api.setParking(selectedGroup.file, airbase, stands.map(toParam)))}
             setUnit={(i, p) => run(api.setUnitProps(selectedGroup.file, i, p))}
             setWaypoint={(i, p) => run(api.setWaypointProps(selectedGroup.file, i, p))}
             onError={setError}

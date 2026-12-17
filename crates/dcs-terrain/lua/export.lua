@@ -72,7 +72,36 @@ local function ser(v)
     return 'nil'
 end
 
-local function export_airbases(out)
+-- Parking stands as the dcsm hook wrote them (see stands_hook.lua):
+-- stands[airbase id][stand index], or nil without the hook.
+local stands_status = nil  -- nil: not needed; true: found; false: missing
+
+local function load_stands(out_path, theatre)
+    local path = out_path:match('^(.*[/\\])') .. theatre .. '_stands.lua'
+    local f = io.open(path, 'r')
+    if not f then
+        log('no parking stand names: ' .. path .. ' is missing (dcsm terrain hook)')
+        return nil
+    end
+    local text = f:read('*a')
+    f:close()
+    local chunk = loadstring(text)
+    local ok, list = pcall(chunk or error)
+    if not ok or type(list) ~= 'table' then
+        log('cannot read ' .. path)
+        return nil
+    end
+    local by_index = {}
+    for id, spots in pairs(list) do
+        by_index[id] = {}
+        for _, s in ipairs(spots) do by_index[id][s.index] = s end
+    end
+    return by_index
+end
+
+local function export_airbases(out, job)
+    local stands = load_stands(job.out, job.theatre)
+    if stands_status ~= false then stands_status = stands ~= nil end
     local n = 0
     for _, ab in ipairs(world.getAirbases() or {}) do
         local ok, line = pcall(function()
@@ -101,6 +130,13 @@ local function export_airbases(out)
                     index = s.Term_Index, type = s.Term_Type, aircraft = s.TO_AC,
                     runway_distance = s.fDistToRW, x = q.x, y = q.y, z = q.z,
                 }
+                local stand = stands and stands[record.id] and stands[record.id][s.Term_Index]
+                if stand then
+                    local r = record.parking[i]
+                    r.name, r.shelter = stand.name, stand.shelter
+                    r.helicopters, r.airplanes = stand.helicopters, stand.airplanes
+                    r.width, r.length, r.height = stand.width, stand.length, stand.height
+                end
             end
             return ser(record)
         end)
@@ -222,7 +258,7 @@ local function job_steps(job, out)
 
     if job.airbases then
         run(function()
-            log(export_airbases(out) .. ' airbases')
+            log(export_airbases(out, job) .. ' airbases')
             return true
         end)
     end
@@ -275,6 +311,10 @@ local function tick()
     end
     if current > #steps and not start_job() then
         local text = failed == 0 and 'Done.' or string.format('Finished; %d of %d exports failed (see dcs.log).', failed, #jobs)
+        if stands_status == false then
+            text = text .. '\n\nParking stand names are missing (needed to put aircraft on parking '
+                .. 'spots). Run\n    dcsm terrain hook\nonce, restart DCS and run this mission again.'
+        end
         msg(text .. ' You can quit now and run:\n    dcsm terrain import', 600)
         return nil
     end
