@@ -20,12 +20,29 @@ export interface Group {
   file: string;
   units: Unit[];
   route: [number, number][];
+  /// Why the group cannot be moved, if it cannot.
+  locked: string | null;
+}
+
+export interface DocState {
+  path: string;
+  /// Came from a .miz: saving needs a folder for a new repository.
+  from_miz: boolean;
+  dirty: boolean;
+  undo: string | null;
+  redo: string | null;
 }
 
 export interface Mission {
-  path: string;
   theatre: string;
   groups: Group[];
+  state: DocState;
+}
+
+/// The groups an edit changed, and the edit state.
+export interface EditResult {
+  groups: Group[];
+  state: DocState;
 }
 
 export interface Runway {
@@ -68,6 +85,11 @@ export interface Height {
 
 export const theatres = () => invoke<string[]>("theatres");
 export const openMission = (path: string) => invoke<Mission>("open_mission", { path });
+export const moveGroup = (file: string, east: number, north: number, wholeRoute: boolean) =>
+  invoke<EditResult>("move_group", { file, east, north, wholeRoute });
+export const undo = () => invoke<EditResult>("undo");
+export const redo = () => invoke<EditResult>("redo");
+export const save = (to: string | null) => invoke<EditResult>("save", { to });
 export const terrainInfo = (theatre: string) => invoke<TerrainInfo>("terrain_info", { theatre });
 export const terrainHeight = (theatre: string, east: number, north: number) =>
   invoke<Height | null>("terrain_height", { theatre, east, north });

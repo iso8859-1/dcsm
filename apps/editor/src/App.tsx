@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./api";
-import type { Group, Height, Mission, TerrainInfo } from "./api";
+import type { DocState, EditResult, Group, Height, Mission, TerrainInfo } from "./api";
 import { MapView, SIDE_COLORS, type ViewState } from "./MapView";
 
 const LAST_PATH = "dcsm.lastPath";
@@ -40,7 +41,10 @@ export function App() {
   const [theatre, setTheatre] = useState(localStorage.getItem(LAST_THEATRE) ?? "Caucasus");
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
-  const [selected, setSelected] = useState<Group | null>(null);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [doc, setDoc] = useState<DocState | null>(null);
+  // Counts opened missions: the view is fitted when a mission opens, not on edits.
+  const [opened, setOpened] = useState(0);
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [viewState, setViewState] = useState<ViewState>({ target: [0, 0, 0], zoom: -12 });
@@ -61,7 +65,7 @@ export function App() {
       (t) => {
         if (cancelled) return;
         setTerrain(t);
-        const groups = mission?.theatre === theatre ? mission.groups : [];
+        const groups = missionRef.current?.theatre === theatre ? missionRef.current.groups : [];
         const b =
           bounds(groups.flatMap((g) => g.units.map((u) => [u.east, u.north] as [number, number]))) ??
           bounds(t.grids.flatMap((g) => [[g.west, g.south], [g.east, g.north]] as [number, number][]));
@@ -72,14 +76,42 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [theatre, mission]);
+  }, [theatre, opened]);
+
+  const missionRef = useRef<Mission | null>(null);
+  missionRef.current = mission;
+  const dirtyRef = useRef(false);
+  dirtyRef.current = !!doc?.dirty;
+
+  /// Asks before unsaved changes are lost; true to go on.
+  const discardChanges = useCallback(async () => {
+    if (!dirtyRef.current) return true;
+    return ask("The mission has unsaved changes. Discard them?", {
+      title: "Unsaved changes",
+      kind: "warning",
+      okLabel: "Discard",
+      cancelLabel: "Cancel",
+    });
+  }, []);
+
+  // Ask before closing the window with unsaved changes.
+  useEffect(() => {
+    const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
+      if (!(await discardChanges())) event.preventDefault();
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [discardChanges]);
 
   const load = useCallback(async (path: string) => {
     try {
       const m = await api.openMission(path);
       setMission(m);
-      setSelected(null);
+      setDoc(m.state);
+      setSelectedFile(null);
       setError(null);
+      setOpened((n) => n + 1);
       setTheatre(m.theatre);
       localStorage.setItem(LAST_PATH, path);
       localStorage.setItem(LAST_THEATRE, m.theatre);
@@ -89,13 +121,70 @@ export function App() {
   }, []);
 
   const openRepo = async () => {
+    if (!(await discardChanges())) return;
     const path = await open({ directory: true, title: "Open a mission repository" });
     if (typeof path === "string") load(path);
   };
   const openMiz = async () => {
+    if (!(await discardChanges())) return;
     const path = await open({ filters: [{ name: "DCS mission", extensions: ["miz"] }], title: "Open a .miz" });
     if (typeof path === "string") load(path);
   };
+
+  /// Puts the changed groups of an edit into the mission.
+  const applyEdit = useCallback((r: EditResult) => {
+    setDoc(r.state);
+    if (r.groups.length === 0) return;
+    const changed = new Map(r.groups.map((g) => [g.file, g]));
+    setMission((m) => m && { ...m, groups: m.groups.map((g) => changed.get(g.file) ?? g) });
+  }, []);
+  const run = useCallback(
+    (edit: Promise<EditResult>) =>
+      edit.then(
+        (r) => {
+          applyEdit(r);
+          setError(null);
+        },
+        (e) => setError(String(e)),
+      ),
+    [applyEdit],
+  );
+  const moveGroup = useCallback(
+    (file: string, east: number, north: number, wholeRoute: boolean) =>
+      run(api.moveGroup(file, east, north, wholeRoute)),
+    [run],
+  );
+  const undo = useCallback(() => run(api.undo()), [run]);
+  const redo = useCallback(() => run(api.redo()), [run]);
+  const save = useCallback(async () => {
+    if (!missionRef.current) return;
+    let to: string | null = null;
+    if (doc?.from_miz) {
+      const picked = await open({
+        directory: true,
+        title: "Save as a mission repository (choose a new or empty folder)",
+      });
+      if (typeof picked !== "string") return;
+      to = picked;
+    }
+    await run(api.save(to));
+    if (to) localStorage.setItem(LAST_PATH, to);
+  }, [doc, run]);
+
+  // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || (e.target as HTMLElement).tagName === "INPUT") return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) undo();
+      else if (k === "y" || (k === "z" && e.shiftKey)) redo();
+      else if (k === "s") save();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undo, redo, save]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -128,9 +217,10 @@ export function App() {
     [query],
   );
 
-  const select = (g: Group | null) => {
-    setSelected(g);
-    if (g && g.units.length > 0) {
+  /// Selects a group from the list and centres the map on it.
+  const showGroup = (g: Group) => {
+    setSelectedFile(g.file);
+    if (g.units.length > 0) {
       const u = g.units[0];
       setViewState((v) => ({ target: [u.east, u.north, 0], zoom: Math.max(v.zoom, -6) }));
     }
@@ -151,14 +241,34 @@ export function App() {
     return out;
   }, [mission, filter]);
 
-  const missionName = mission?.path.split(/[\\/]/).pop();
+  const missionName = doc?.path.split(/[\\/]/).pop();
 
   return (
     <div className="app">
       <header>
         <button onClick={openRepo}>Open repository…</button>
         <button onClick={openMiz}>Open .miz…</button>
-        <span className="title">{missionName ?? "No mission open"}</span>
+        <span className="title">
+          {missionName ?? "No mission open"}
+          {doc?.dirty && <span title="Unsaved changes"> •</span>}
+        </span>
+        {doc && (
+          <>
+            <button onClick={undo} disabled={!doc.undo} title={doc.undo ? `Undo: ${doc.undo} (Ctrl+Z)` : "Nothing to undo"}>
+              Undo
+            </button>
+            <button onClick={redo} disabled={!doc.redo} title={doc.redo ? `Redo: ${doc.redo} (Ctrl+Y)` : "Nothing to redo"}>
+              Redo
+            </button>
+            <button
+              onClick={save}
+              disabled={!doc.dirty && !doc.from_miz}
+              title={doc.from_miz ? "Save as a new mission repository" : "Save changed group files (Ctrl+S)"}
+            >
+              {doc.from_miz ? "Save as repository…" : "Save"}
+            </button>
+          </>
+        )}
         <span className="spacer" />
         <label>
           Map{" "}
@@ -192,8 +302,8 @@ export function App() {
                   {groups.map((g) => (
                     <li
                       key={g.file}
-                      className={g === selected ? "selected" : undefined}
-                      onClick={() => select(g)}
+                      className={g.file === selectedFile ? "selected" : undefined}
+                      onClick={() => showGroup(g)}
                       title={g.file}
                     >
                       {g.name}
@@ -217,11 +327,13 @@ export function App() {
           theatre={theatre}
           terrain={terrain}
           mission={mission?.theatre === theatre ? mission : null}
-          selected={selected}
+          selectedFile={selectedFile}
           viewState={viewState}
           onViewState={setViewState}
           onHover={onHover}
-          onSelect={select}
+          onSelect={setSelectedFile}
+          onMove={moveGroup}
+          onError={setError}
         />
       </main>
       <footer>

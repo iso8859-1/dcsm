@@ -1,6 +1,6 @@
 // The map: terrain images, airfields, groups and routes, in flat map metres
 // (east, north) as DCS uses them.
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
 import DeckGL from "@deck.gl/react";
 import { OrthographicView, type OrthographicViewState, type PickingInfo } from "@deck.gl/core";
 import { BitmapLayer, PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
@@ -68,6 +68,25 @@ interface RunwayLine {
   width: number;
 }
 
+/// A group being dragged: the offset so far, in metres.
+interface Drag {
+  file: string;
+  start: [number, number];
+  offset: [number, number];
+  wholeRoute: boolean;
+}
+
+/// The group as it looks while dragged: units and start waypoint (or the
+/// whole route) shifted, as the backend will move it.
+function shifted(g: Group, d: Drag): Group {
+  const [de, dn] = d.offset;
+  return {
+    ...g,
+    units: g.units.map((u) => ({ ...u, east: u.east + de, north: u.north + dn })),
+    route: g.route.map((p, i) => (i === 0 || d.wholeRoute ? [p[0] + de, p[1] + dn] : p)),
+  };
+}
+
 /// Ends of a runway from its centre, heading and length.
 function runwayPath(r: { east: number; north: number; heading: number; length: number }): [number, number][] {
   const a = (r.heading * Math.PI) / 180;
@@ -83,14 +102,27 @@ export function MapView(props: {
   theatre: string;
   terrain: TerrainInfo | null;
   mission: Mission | null;
-  selected: Group | null;
+  selectedFile: string | null;
   viewState: ViewState;
   onViewState: (v: ViewState) => void;
   onHover: (coordinate: [number, number] | null) => void;
-  onSelect: (g: Group | null) => void;
+  onSelect: (file: string | null) => void;
+  /// Moves a group; resolves when the backend has done it.
+  onMove: (file: string, east: number, north: number, wholeRoute: boolean) => Promise<unknown>;
+  onError: (message: string) => void;
 }) {
-  const { theatre, terrain, mission, selected, viewState } = props;
+  const { theatre, terrain, mission, selectedFile, viewState } = props;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  // A movable unit under the pointer: dragging moves it instead of the map.
+  const [hoverMovable, setHoverMovable] = useState(false);
+
+  const groups = useMemo(
+    () => (mission?.groups ?? []).map((g) => (drag && g.file === drag.file ? shifted(g, drag) : g)),
+    [mission, drag],
+  );
+  const selected = useMemo(() => groups.find((g) => g.file === selectedFile) ?? null, [groups, selectedFile]);
 
   // Only request images where there is terrain data.
   const extent = useMemo(() => {
@@ -105,8 +137,8 @@ export function MapView(props: {
   }, [terrain]);
 
   const units = useMemo<UnitPoint[]>(
-    () => (mission?.groups ?? []).flatMap((group) => group.units.map((unit) => ({ group, unit }))),
-    [mission],
+    () => groups.flatMap((group) => group.units.map((unit) => ({ group, unit }))),
+    [groups],
   );
   const runways = useMemo<RunwayLine[]>(
     () =>
@@ -121,7 +153,7 @@ export function MapView(props: {
   // Recompute placement in steps of a quarter zoom level, not on every pan.
   const zoomStep = Math.round(zoom * 4) / 4;
   const labels = useMemo(() => {
-    const groups = (mission?.groups ?? []).filter((g) => g.units.length > 0);
+    const named = groups.filter((g) => g.units.length > 0);
     const groupLabel = (g: Group): Label => ({
       text: g.name,
       position: [g.units[0].east, g.units[0].north],
@@ -138,10 +170,10 @@ export function MapView(props: {
         dy: 16,
         bold: true,
       })),
-      ...(zoomStep > -8 ? groups.filter((g) => g !== selected).map(groupLabel) : []),
+      ...(zoomStep > -8 ? named.filter((g) => g !== selected).map(groupLabel) : []),
     ];
     return placeLabels(candidates, zoomStep);
-  }, [mission, airfields, selected, zoomStep]);
+  }, [groups, airfields, selected, zoomStep]);
 
   const layers = [
     terrain &&
@@ -225,15 +257,15 @@ export function MapView(props: {
       id: "units",
       data: units,
       getPosition: (d) => [d.unit.east, d.unit.north],
-      getRadius: (d) => (d.group === selected ? 6 : 4.5),
+      getRadius: (d) => (d.group.file === selectedFile ? 6 : 4.5),
       radiusUnits: "pixels",
       getFillColor: (d) => sideColor(d.group.side),
-      getLineColor: (d) => (d.group === selected ? [255, 220, 0] : [255, 255, 255]),
+      getLineColor: (d) => (d.group.file === selectedFile ? [255, 220, 0] : [255, 255, 255]),
       lineWidthUnits: "pixels",
-      getLineWidth: (d) => (d.group === selected ? 2.5 : 1),
+      getLineWidth: (d) => (d.group.file === selectedFile ? 2.5 : 1),
       stroked: true,
       pickable: true,
-      updateTriggers: { getRadius: selected, getLineColor: selected, getLineWidth: selected },
+      updateTriggers: { getRadius: selectedFile, getLineColor: selectedFile, getLineWidth: selectedFile },
     }),
     new TextLayer<Label>({
       id: "labels",
@@ -253,23 +285,68 @@ export function MapView(props: {
   ];
 
   const tooltip = (info: PickingInfo) => {
-    const o = info.object as UnitPoint | Group | undefined;
-    if (!o) return null;
-    if ("unit" in o) return `${o.group.name}\n${o.unit.name}: ${o.unit.type}`;
-    return o.name;
+    if (dragRef.current) return null;
+    const o = info.object as UnitPoint | undefined;
+    if (!o || !("unit" in o)) return null;
+    const lock = o.group.locked ? "\nCannot be moved: starts at an airfield, FARP or ship" : "";
+    return `${o.group.name}\n${o.unit.name}: ${o.unit.type}${lock}`;
+  };
+
+  const unitAt = (info: PickingInfo) => {
+    const o = info.object as UnitPoint | undefined;
+    return o && "unit" in o ? o : null;
   };
 
   return (
     <DeckGL
       views={VIEW}
       viewState={viewState}
+      controller={{ dragPan: !hoverMovable && !drag }}
       onViewStateChange={({ viewState: v }) => props.onViewState(v as ViewState)}
       layers={layers}
       getTooltip={tooltip}
-      onHover={(info) => props.onHover(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null)}
-      onClick={(info) => {
-        const o = info.object as UnitPoint | Group | undefined;
-        props.onSelect(o ? ("unit" in o ? o.group : o) : null);
+      getCursor={({ isDragging }) => (drag ? "grabbing" : hoverMovable ? "grab" : isDragging ? "grabbing" : "default")}
+      onHover={(info) => {
+        const u = unitAt(info);
+        setHoverMovable(!!u && !u.group.locked);
+        props.onHover(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
+      }}
+      onClick={(info) => props.onSelect(unitAt(info)?.group.file ?? null)}
+      onDragStart={(info, event) => {
+        const u = unitAt(info);
+        if (!u || !info.coordinate) return;
+        props.onSelect(u.group.file);
+        if (u.group.locked) {
+          props.onError(`${u.group.name}: ${u.group.locked}`);
+          return;
+        }
+        const d: Drag = {
+          file: u.group.file,
+          start: [info.coordinate[0], info.coordinate[1]],
+          offset: [0, 0],
+          wholeRoute: !!(event.srcEvent as PointerEvent | undefined)?.shiftKey,
+        };
+        dragRef.current = d;
+        setDrag(d);
+      }}
+      onDrag={(info) => {
+        const d = dragRef.current;
+        if (!d || !info.coordinate) return;
+        const next = { ...d, offset: [info.coordinate[0] - d.start[0], info.coordinate[1] - d.start[1]] as [number, number] };
+        dragRef.current = next;
+        setDrag(next);
+      }}
+      onDragEnd={() => {
+        const d = dragRef.current;
+        dragRef.current = null;
+        if (!d) return;
+        const [de, dn] = d.offset;
+        if (de === 0 && dn === 0) {
+          setDrag(null);
+          return;
+        }
+        // Keep the preview until the backend has moved the group.
+        props.onMove(d.file, de, dn, d.wholeRoute).finally(() => setDrag(null));
       }}
       style={{ background: "#d8dde3" }}
     />

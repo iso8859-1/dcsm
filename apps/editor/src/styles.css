@@ -13,7 +13,8 @@ header button, header select {
   font: inherit; padding: 3px 10px; border: 1px solid #3c4d62; border-radius: 4px;
   background: #2b3a4d; color: inherit; cursor: pointer;
 }
-header button:hover { background: #36495f; }
+header button:hover:not(:disabled) { background: #36495f; }
+header button:disabled { opacity: 0.4; cursor: default; }
 header .title { margin-left: 10px; font-weight: 600; }
 header .spacer { flex: 1; }
 aside { grid-area: aside; overflow-y: auto; border-right: 1px solid #d5d9df; background: #fff; padding: 8px; }

@@ -1,11 +1,14 @@
 //! dcsm editor backend: opens missions, serves terrain images and queries.
 //!
-//! The UI gets the mission as plain data (`open_mission`) and terrain images
+//! The open mission lives here ([`doc::Document`]); the UI gets it as plain
+//! data (`open_mission`), sends edits (`move_group`, `undo`, `redo`, `save`)
+//! and gets back the changed groups. Terrain images come
 //! from the `terrain` URI scheme:
 //! `terrain://localhost/<theatre>/<west>/<south>/<east>/<north>/<width>/<height>`
 //! (`http://terrain.localhost/...` on Windows), in map metres: east is DCS
 //! `z` (mission `y`), north is DCS `x`.
 
+pub mod doc;
 pub mod render;
 
 use std::collections::HashMap;
@@ -13,15 +16,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dcs_lua::{Table, Value};
-use dcs_repo::RepoFiles;
+use dcs_repo::RepoGroup;
 use dcs_terrain::Terrain;
+use doc::{Document, Source};
 use serde::Serialize;
 use tauri::http::{Response, StatusCode};
 
-/// Shared state: the terrain cache, maps opened so far.
+/// Shared state: the open mission, the terrain cache, maps opened so far.
 pub struct AppState {
     cache_root: Option<PathBuf>,
     terrains: Mutex<HashMap<String, Arc<Terrain>>>,
+    doc: Mutex<Option<Document>>,
 }
 
 impl AppState {
@@ -29,6 +34,7 @@ impl AppState {
         AppState {
             cache_root,
             terrains: Mutex::new(HashMap::new()),
+            doc: Mutex::new(None),
         }
     }
 
@@ -50,9 +56,27 @@ impl AppState {
 
 #[derive(Serialize, Debug)]
 pub struct MissionView {
-    pub path: String,
     pub theatre: String,
     pub groups: Vec<GroupView>,
+    pub state: DocState,
+}
+
+/// Edit state of the open mission.
+#[derive(Serialize, Debug)]
+pub struct DocState {
+    pub path: String,
+    /// The mission came from a `.miz`: saving needs a folder.
+    pub from_miz: bool,
+    pub dirty: bool,
+    pub undo: Option<String>,
+    pub redo: Option<String>,
+}
+
+/// Result of an edit: the groups it changed, and the edit state.
+#[derive(Serialize, Debug)]
+pub struct EditResult {
+    pub groups: Vec<GroupView>,
+    pub state: DocState,
 }
 
 #[derive(Serialize, Debug)]
@@ -66,6 +90,8 @@ pub struct GroupView {
     pub units: Vec<UnitView>,
     /// Waypoints as `[east, north]`.
     pub route: Vec<[f64; 2]>,
+    /// Why the group cannot be moved, if it cannot.
+    pub locked: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -125,50 +151,67 @@ pub struct HeightView {
     pub step: f64,
 }
 
-/// Opens a mission repository folder or a `.miz` file.
-pub fn load_mission(path: &Path) -> Result<MissionView, String> {
-    let repo = if path.is_dir() {
-        RepoFiles::load(path).map_err(|e| e.to_string())?
-    } else {
-        let miz = dcs_miz::Miz::open(path).map_err(|e| e.to_string())?;
-        dcs_repo::import(&miz, None).map_err(|e| e.to_string())?.0
+pub fn group_view(g: &RepoGroup) -> GroupView {
+    GroupView {
+        name: g.group.name.clone(),
+        side: g.side.clone(),
+        country: g.country.clone(),
+        category: g.category.key().to_owned(),
+        file: g.path.clone(),
+        units: g
+            .group
+            .units
+            .iter()
+            .map(|u| UnitView {
+                name: u.name.clone(),
+                type_name: u.type_name.clone(),
+                east: u.y,
+                north: u.x,
+                heading: u.heading.unwrap_or(0.0).to_degrees(),
+            })
+            .collect(),
+        route: g
+            .group
+            .route
+            .iter()
+            .flat_map(|r| &r.points)
+            .map(|p| [p.y, p.x])
+            .collect(),
+        locked: doc::locked(&g.group),
+    }
+}
+
+pub fn doc_state(doc: &Document) -> DocState {
+    let (path, from_miz) = match &doc.source {
+        Source::Repo(p) => (p, false),
+        Source::Miz(p) => (p, true),
     };
-    let theatre = repo.theatre().unwrap_or("Caucasus").to_owned();
-    let groups = dcs_repo::groups(&repo)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|g| GroupView {
-            name: g.group.name.clone(),
-            side: g.side,
-            country: g.country,
-            category: g.category.key().to_owned(),
-            file: g.path,
-            units: g
-                .group
-                .units
-                .iter()
-                .map(|u| UnitView {
-                    name: u.name.clone(),
-                    type_name: u.type_name.clone(),
-                    east: u.y,
-                    north: u.x,
-                    heading: u.heading.unwrap_or(0.0).to_degrees(),
-                })
-                .collect(),
-            route: g
-                .group
-                .route
-                .iter()
-                .flat_map(|r| &r.points)
-                .map(|p| [p.y, p.x])
-                .collect(),
-        })
-        .collect();
-    Ok(MissionView {
+    DocState {
         path: path.display().to_string(),
-        theatre,
-        groups,
-    })
+        from_miz,
+        dirty: doc.dirty(),
+        undo: doc.undo_label().map(str::to_owned),
+        redo: doc.redo_label().map(str::to_owned),
+    }
+}
+
+pub fn mission_view(doc: &Document) -> MissionView {
+    MissionView {
+        theatre: doc.theatre.clone(),
+        groups: doc.groups().map(group_view).collect(),
+        state: doc_state(doc),
+    }
+}
+
+fn edit_result(doc: &Document, files: &[String]) -> EditResult {
+    EditResult {
+        groups: files
+            .iter()
+            .filter_map(|f| doc.group(f))
+            .map(group_view)
+            .collect(),
+        state: doc_state(doc),
+    }
 }
 
 fn num(t: &Table, key: &str) -> f64 {
@@ -244,9 +287,60 @@ fn theatres(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
     }
 }
 
+/// Opens a mission, replacing the open one (the UI asks about unsaved changes).
 #[tauri::command]
-fn open_mission(path: String) -> Result<MissionView, String> {
-    load_mission(Path::new(&path))
+fn open_mission(state: tauri::State<'_, AppState>, path: String) -> Result<MissionView, String> {
+    let doc = Document::open(Path::new(&path))?;
+    let view = mission_view(&doc);
+    *state.doc.lock().unwrap_or_else(|e| e.into_inner()) = Some(doc);
+    Ok(view)
+}
+
+fn with_doc<T>(
+    state: &AppState,
+    f: impl FnOnce(&mut Document) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut doc = state.doc.lock().unwrap_or_else(|e| e.into_inner());
+    f(doc.as_mut().ok_or("no mission is open")?)
+}
+
+#[tauri::command]
+fn move_group(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    east: f64,
+    north: f64,
+    whole_route: bool,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let file = doc.move_group(&file, east, north, whole_route)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+#[tauri::command]
+fn undo(state: tauri::State<'_, AppState>) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.undo();
+        Ok(edit_result(doc, &files))
+    })
+}
+
+#[tauri::command]
+fn redo(state: tauri::State<'_, AppState>) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.redo();
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// Saves the mission; `to` is the folder for a mission from a `.miz`.
+#[tauri::command]
+fn save(state: tauri::State<'_, AppState>, to: Option<String>) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        doc.save(to.as_deref().map(Path::new))?;
+        Ok(edit_result(doc, &[]))
+    })
 }
 
 #[tauri::command]
@@ -336,6 +430,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             theatres,
             open_mission,
+            move_group,
+            undo,
+            redo,
+            save,
             terrain_info,
             terrain_height
         ])

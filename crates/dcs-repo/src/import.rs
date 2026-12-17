@@ -131,6 +131,11 @@ fn extract_groups(mission: &mut Table) -> Result<BTreeMap<Slot, Vec<Group>>> {
     Ok(out)
 }
 
+/// The content of a group's file.
+pub fn group_file(group: &Group) -> String {
+    dcs_lua::write_chunk_repo([("group", &Value::Table(group.to_table()))])
+}
+
 /// Writes one file per group. Names that collide (case-insensitively) after
 /// sanitizing get `~<groupId>` appended, in `groupId` order.
 fn write_groups(repo: &mut RepoFiles, slot: &Slot, mut groups: Vec<Group>) {
@@ -146,10 +151,6 @@ fn write_groups(repo: &mut RepoFiles, slot: &Slot, mut groups: Vec<Group>) {
             used.insert(collision_key(&alt));
             alt
         };
-        let table = Value::Table(group.to_table());
-        repo.insert(
-            format!("{dir}/{file}.lua"),
-            dcs_lua::write_chunk_repo([("group", &table)]),
-        );
+        repo.insert(format!("{dir}/{file}.lua"), group_file(&group));
     }
 }
