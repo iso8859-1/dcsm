@@ -547,9 +547,11 @@ export function MapView(props: {
         ? `\nOn parking spot ${u.parking_id ?? u.parking}: drag onto another free spot`
         : p.u.group.locked
           ? "\nStarts at an airfield, FARP or ship: change its start to move it"
-          : p.u.group.units.length > 1
-            ? "\nDrag: move the group · Alt+drag: move this unit alone"
-            : "";
+          : p.u.group.units.length < 2
+            ? ""
+            : p.u.group.units.indexOf(u) === 0
+              ? "\nDrag: move the group (Shift: with its route) · Ctrl+drag: only this unit"
+              : "\nDrag: move this unit";
       return `${p.u.group.name}\n${u.name}: ${u.type}${lock}`;
     }
     if (p.kind === "stand") {
@@ -686,9 +688,11 @@ export function MapView(props: {
             return;
           }
           if (p.u.group.locked) return props.onError(`${p.u.group.name}: ${p.u.group.locked}`);
+          // As in the DCS editor: the first unit moves the group (Ctrl: only
+          // itself), any other unit only itself.
           const src = event.srcEvent as PointerEvent | undefined;
-          if (src?.altKey && p.u.group.units.length > 1) {
-            const unit = p.u.group.units.indexOf(p.u.unit);
+          const unit = p.u.group.units.indexOf(p.u.unit);
+          if (unit > 0 || (src?.ctrlKey && p.u.group.units.length > 1)) {
             d = { kind: "unit", file: p.u.group.file, start, offset: [0, 0], unit, free: true };
             dragRef.current = d;
             setDrag(d);

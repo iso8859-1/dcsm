@@ -400,7 +400,7 @@ export function PropertiesPanel(props: {
             </button>
           </div>
           {!air && g.units.length > 1 && (
-            <p className="note hint">Alt+drag a unit on the map to move it alone.</p>
+            <p className="note hint">On the map, drag unit 1 to move the group (Ctrl: only unit 1); other units move alone.</p>
           )}
         </>
       )}

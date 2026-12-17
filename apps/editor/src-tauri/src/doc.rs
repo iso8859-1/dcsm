@@ -1346,9 +1346,9 @@ impl Document {
         })
     }
 
-    /// Moves unit `index` alone to (`east`, `north`). The first unit takes
-    /// the group's position and first waypoint along if they were at it,
-    /// as in the DCS editor.
+    /// Moves unit `index` alone to (`east`, `north`); the group's position
+    /// and route stay (in the DCS editor: dragging a wingman, or the leader
+    /// with Ctrl).
     pub fn move_unit(
         &mut self,
         file: &str,
@@ -1360,37 +1360,14 @@ impl Document {
             if let Some(reason) = locked(&g.group) {
                 return Err(reason);
             }
-            let old = g
-                .group
-                .units
-                .get(index)
-                .ok_or_else(|| format!("it has no unit {}", index + 1))?;
-            let (ox, oy) = (old.x, old.y);
-            let near = |x: f64, y: f64| (x - ox).abs() < 0.5 && (y - oy).abs() < 0.5;
+            if index >= g.group.units.len() {
+                return Err(format!("it has no unit {}", index + 1));
+            }
             let mut after = g.clone();
             let u = &mut after.group.units[index];
             u.x = north;
             u.y = east;
-            let name = u.name.clone();
-            if index == 0 {
-                if let (Some(x), Some(y)) = (after.group.x, after.group.y)
-                    && near(x, y)
-                {
-                    after.group.x = Some(north);
-                    after.group.y = Some(east);
-                }
-                if let Some(p) = after
-                    .group
-                    .route
-                    .as_mut()
-                    .and_then(|r| r.points.first_mut())
-                    && near(p.x, p.y)
-                {
-                    p.x = north;
-                    p.y = east;
-                }
-            }
-            Ok((format!("Move {name}"), after))
+            Ok((format!("Move {}", u.name), after))
         })
     }
 
@@ -2857,13 +2834,13 @@ mod tests {
         let g = doc.group(&site).unwrap();
         assert_eq!((g.group.units[1].y, g.group.units[1].x), (2100.0, 1100.0));
         assert_eq!((g.group.y, g.group.x), (Some(2000.0), Some(1000.0)));
-        // Moving the launcher (first unit) takes the group and waypoint 0 along.
+        // The first unit alone (Ctrl in the DCS editor): the route stays.
         doc.move_unit(&site, 0, 2050.0, 950.0).unwrap();
         let g = doc.group(&site).unwrap();
-        assert_eq!((g.group.y, g.group.x), (Some(2050.0), Some(950.0)));
+        assert_eq!((g.group.units[0].y, g.group.units[0].x), (2050.0, 950.0));
+        assert_eq!((g.group.y, g.group.x), (Some(2000.0), Some(1000.0)));
         let p = &g.group.route.as_ref().unwrap().points[0];
-        assert_eq!((p.y, p.x), (2050.0, 950.0));
-        assert_eq!((g.group.units[1].y, g.group.units[1].x), (2100.0, 1100.0));
+        assert_eq!((p.y, p.x), (2000.0, 1000.0));
         // A parked unit is moved by its parking spot, not freely.
         assert!(doc.move_unit(PARKED, 0, 0.0, 0.0).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
