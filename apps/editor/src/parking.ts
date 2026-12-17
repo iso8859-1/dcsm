@@ -1,12 +1,32 @@
 // Parking stands: which are taken, which suit a group, and which stands a
 // group gets when it is put on one.
-import type { Airbase, Group, Stand, StandParam } from "./api";
+import type { AircraftSize, Airbase, Group, Stand, StandParam } from "./api";
+
+export type Sizes = Record<string, AircraftSize>;
 
 export const isAircraft = (g: Group) => g.category === "plane" || g.category === "helicopter";
 
-/// Whether a stand takes this group's aircraft. The aircraft's own size is
-/// not known yet; only helicopter or aeroplane stands are told apart.
-export const fits = (s: Stand, g: Group) => (g.category === "helicopter" ? s.helicopters : s.airplanes);
+/// Why a unit's aircraft does not fit a stand, or null if it does. Uses the
+/// aircraft's size from DCS (span, length, height; a stand height of 0 has
+/// no limit) when known, and the stand's helicopter/aeroplane flag.
+export function misfit(s: Stand, g: Group, unit: number, sizes: Sizes): string | null {
+  if (g.category === "helicopter" ? !s.helicopters : !s.airplanes)
+    return g.category === "helicopter" ? "not for helicopters" : "not for aeroplanes";
+  const type = g.units[unit]?.type;
+  const size = type ? sizes[type] : undefined;
+  if (!size) return null;
+  const too = (what: string, a: number | null, b: number) => (a != null && b > 0 && a > b + 0.01 ? what : null);
+  const r = [too("span", size.span, s.width), too("length", size.length, s.length), too("height", size.height, s.height)].filter(
+    (x) => x,
+  );
+  return r.length ? `too small for ${type} (${r.join(", ")})` : null;
+}
+
+/// Whether a stand takes one unit (or, without `unit`, every unit) of a group.
+export function fits(s: Stand, g: Group, sizes: Sizes, unit?: number): boolean {
+  if (unit != null) return misfit(s, g, unit, sizes) == null;
+  return g.units.every((_, i) => misfit(s, g, i, sizes) == null);
+}
 
 /// Stands of airfield `airbase` taken by units, by spot number.
 export function taken(groups: Group[], airbase: number): Map<number, { group: Group; unit: number }> {
@@ -33,26 +53,42 @@ export function unitStands(g: Group, airbase: Airbase): Stand[] | string {
 
 /// Stands for a whole group put on `first`: the first unit there, the others
 /// on the nearest free stands that suit them.
-export function groupStands(g: Group, airbase: Airbase, first: Stand, groups: Group[]): Stand[] | string {
+export function groupStands(g: Group, airbase: Airbase, first: Stand, groups: Group[], sizes: Sizes): Stand[] | string {
   const busy = taken(groups, airbase.id);
   const free = (s: Stand) => {
     const t = busy.get(s.index);
     return !t || t.group.file === g.file;
   };
-  if (!fits(first, g)) return `stand ${first.name} is not for ${g.category === "helicopter" ? "helicopters" : "aeroplanes"}`;
+  const why = misfit(first, g, 0, sizes);
+  if (why) return `stand ${first.name} is ${why}`;
   if (!free(first)) return `stand ${first.name} is taken by ${busy.get(first.index)!.group.name}`;
-  const others = airbase.parking
-    .filter((s) => s !== first && fits(s, g) && free(s))
-    .sort((a, b) => dist(a, first) - dist(b, first));
-  if (others.length < g.units.length - 1) return `not enough free parking spots at ${airbase.name}`;
-  return [first, ...others.slice(0, g.units.length - 1)];
+  // Each further unit takes the nearest free stand that fits its aircraft.
+  const used = new Set([first.index]);
+  const out = [first];
+  for (let i = 1; i < g.units.length; i++) {
+    const next = airbase.parking
+      .filter((s) => !used.has(s.index) && free(s) && misfit(s, g, i, sizes) == null)
+      .sort((a, b) => dist(a, first) - dist(b, first))[0];
+    if (!next) return `not enough free parking spots for ${g.units[i].type} at ${airbase.name}`;
+    used.add(next.index);
+    out.push(next);
+  }
+  return out;
 }
 
 /// Stands with one unit moved to `to`, or a message why not.
-export function moveUnit(g: Group, airbase: Airbase, unit: number, to: Stand, groups: Group[]): Stand[] | string {
+export function moveUnit(
+  g: Group,
+  airbase: Airbase,
+  unit: number,
+  to: Stand,
+  groups: Group[],
+  sizes: Sizes,
+): Stand[] | string {
   const current = unitStands(g, airbase);
   if (typeof current === "string") return current;
-  if (!fits(to, g)) return `stand ${to.name} is not for ${g.category === "helicopter" ? "helicopters" : "aeroplanes"}`;
+  const why = misfit(to, g, unit, sizes);
+  if (why) return `stand ${to.name} is ${why}`;
   const t = taken(groups, airbase.id).get(to.index);
   if (t && !(t.group.file === g.file && t.unit === unit)) return `stand ${to.name} is taken by ${t.group.name}`;
   return current.map((s, i) => (i === unit ? to : s));

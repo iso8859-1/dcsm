@@ -26,6 +26,8 @@ const MAGIC: &[u8; 8] = b"DCSMGRID";
 const VERSION: u32 = 1;
 const HEADER: usize = 8 + 4 + 3 * 8 + 2 * 4;
 const AIRBASES: &str = "airbases.lua";
+/// Aircraft sizes, the same for all maps: `<root>/aircraft.lua`.
+const AIRCRAFT: &str = "aircraft.lua";
 
 /// The default cache folder: `%LOCALAPPDATA%\dcsm\terrain` on Windows,
 /// `$XDG_CACHE_HOME/dcsm/terrain` or `~/.cache/dcsm/terrain` elsewhere.
@@ -238,11 +240,61 @@ impl Cache {
             })
             .unwrap_or_default())
     }
+
+    /// Stores aircraft sizes (type name -> table), replacing earlier ones.
+    pub fn store_aircraft(&self, aircraft: &Table) -> Result<()> {
+        std::fs::create_dir_all(&self.root)?;
+        let text = dcs_lua::write_chunk_repo([("aircraft", &Value::Table(aircraft.clone()))]);
+        std::fs::write(self.root.join(AIRCRAFT), text)?;
+        Ok(())
+    }
+
+    /// Aircraft sizes by type name: `span`, `length`, `height` in metres
+    /// (any may be missing). Empty without data.
+    pub fn aircraft(&self) -> Result<Table> {
+        let path = self.root.join(AIRCRAFT);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Table::new()),
+            Err(e) => return Err(e.into()),
+        };
+        parse_aircraft(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))
+    }
+}
+
+/// The `aircraft` table of an aircraft size file.
+pub fn parse_aircraft(text: &str) -> std::result::Result<Table, String> {
+    let chunk = dcs_lua::parse_chunk(text).map_err(|e| e.to_string())?;
+    chunk
+        .into_iter()
+        .find(|(n, _)| n == "aircraft")
+        .and_then(|(_, v)| match v {
+            Value::Table(t) => Some(t),
+            _ => None,
+        })
+        .ok_or_else(|| "no aircraft table".to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aircraft_sizes() {
+        let root = std::env::temp_dir().join(format!("dcsm-aircraft-{}", std::process::id()));
+        let cache = Cache::new(&root);
+        assert!(cache.aircraft().unwrap().is_empty());
+        let t = parse_aircraft(
+            "-- from the hook\naircraft = {\n[\"F-15C\"] = { category = \"plane\", span = 13.05, \
+             length = 19.43, height = 5.63, dcs = { [\"wing_span\"] = 13.05 } },\n}\n",
+        )
+        .unwrap();
+        cache.store_aircraft(&t).unwrap();
+        let back = cache.aircraft().unwrap();
+        let f15 = back.get("F-15C").and_then(Value::as_table).unwrap();
+        assert_eq!(f15.get("span").and_then(Value::as_f64), Some(13.05));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn grid_file_round_trip() {

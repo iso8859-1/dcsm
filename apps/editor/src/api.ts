@@ -127,6 +127,13 @@ export interface Airbase {
   parking: Stand[];
 }
 
+export interface AircraftSize {
+  /// Wing span or rotor diameter, length and height, in metres.
+  span: number | null;
+  length: number | null;
+  height: number | null;
+}
+
 export interface Stand {
   /// Spot number (a unit's `parking`).
   index: number;
@@ -163,6 +170,8 @@ export interface TerrainInfo {
   theatre: string;
   grids: GridInfo[];
   airbases: Airbase[];
+  /// Aircraft sizes by type (from the dcsm hook; the same for all maps).
+  aircraft: Record<string, AircraftSize>;
 }
 
 export interface Height {

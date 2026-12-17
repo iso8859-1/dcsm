@@ -574,6 +574,7 @@ export function App() {
             setGroup={(p) => run(api.setGroupProps(selectedGroup.file, p))}
             setStart={(st) => run(api.setStart(selectedGroup.file, st))}
             airbases={terrain?.airbases ?? []}
+            sizes={terrain?.aircraft ?? {}}
             groups={mission?.groups ?? []}
             parkingPick={parkingPick}
             onParkingPick={setParkingPick}

@@ -3,7 +3,7 @@
 // each); Esc reverts the input.
 import { useEffect, useState, type ReactNode } from "react";
 import type { Airbase, Group, GroupProps, Stand, Start, UnitProps, WaypointProps } from "./api";
-import { fits, moveUnit, taken } from "./parking";
+import { fits, moveUnit, taken, type Sizes } from "./parking";
 
 export type Units = "metric" | "imperial";
 
@@ -151,6 +151,7 @@ export function PropertiesPanel(props: {
   parkingPick: boolean;
   onParkingPick: (on: boolean) => void;
   park: (airbase: number, stands: Stand[]) => void;
+  sizes: Sizes;
   setUnit: (index: number, p: UnitProps) => void;
   setWaypoint: (index: number, p: WaypointProps) => void;
   onError: (m: string) => void;
@@ -167,7 +168,7 @@ export function PropertiesPanel(props: {
     if (!airbase || !unit || unit.parking == null) return [];
     const busy = taken(props.groups, airbase.id);
     return airbase.parking
-      .filter((s) => s.index === unit.parking || (!busy.has(s.index) && fits(s, g)))
+      .filter((s) => s.index === unit.parking || (!busy.has(s.index) && fits(s, g, props.sizes, unitIndex)))
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   })();
 
@@ -286,7 +287,7 @@ export function PropertiesPanel(props: {
                 onChange={(e) => {
                   const to = airbase.parking.find((s) => s.index === Number(e.target.value));
                   if (!to) return;
-                  const result = moveUnit(g, airbase, unitIndex, to, props.groups);
+                  const result = moveUnit(g, airbase, unitIndex, to, props.groups, props.sizes);
                   if (typeof result === "string") props.onError(result);
                   else props.park(airbase.id, result);
                 }}

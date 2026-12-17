@@ -146,6 +146,38 @@ pub struct TerrainView {
     pub theatre: String,
     pub grids: Vec<GridView>,
     pub airbases: Vec<AirbaseView>,
+    /// Aircraft sizes by type (from the dcsm hook; the same for all maps).
+    pub aircraft: HashMap<String, SizeView>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct SizeView {
+    /// Wing span or rotor diameter, length and height, in metres.
+    pub span: Option<f64>,
+    pub length: Option<f64>,
+    pub height: Option<f64>,
+}
+
+/// Aircraft sizes from the cache's `aircraft` table.
+pub fn aircraft_sizes(t: &Table) -> HashMap<String, SizeView> {
+    t.iter()
+        .filter_map(|(k, v)| {
+            let name = match k {
+                dcs_lua::Key::Str(s) => s.clone(),
+                _ => return None,
+            };
+            let a = v.as_table()?;
+            let n = |key: &str| a.get(key).and_then(Value::as_f64);
+            Some((
+                name,
+                SizeView {
+                    span: n("span"),
+                    length: n("length"),
+                    height: n("height"),
+                },
+            ))
+        })
+        .collect()
 }
 
 #[derive(Serialize, Debug)]
@@ -395,6 +427,7 @@ pub fn terrain_view(terrain: &Terrain) -> TerrainView {
         theatre: terrain.theatre.clone(),
         grids,
         airbases,
+        aircraft: HashMap::new(),
     }
 }
 
@@ -620,7 +653,14 @@ fn save(state: tauri::State<'_, AppState>, to: Option<String>) -> Result<EditRes
 
 #[tauri::command]
 fn terrain_info(state: tauri::State<'_, AppState>, theatre: String) -> Result<TerrainView, String> {
-    Ok(terrain_view(&*state.terrain(&theatre)?))
+    let mut view = terrain_view(&*state.terrain(&theatre)?);
+    if let Some(root) = &state.cache_root {
+        let sizes = dcs_terrain::cache::Cache::new(root)
+            .aircraft()
+            .map_err(|e| e.to_string())?;
+        view.aircraft = aircraft_sizes(&sizes);
+    }
+    Ok(view)
 }
 
 #[tauri::command]

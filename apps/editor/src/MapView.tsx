@@ -15,7 +15,7 @@ import {
   type Unit,
   type Waypoint,
 } from "./api";
-import { fits, groupStands, isAircraft, moveUnit, standAt, taken } from "./parking";
+import { fits, groupStands, isAircraft, misfit, moveUnit, standAt, taken } from "./parking";
 
 export type ViewState = OrthographicViewState & { target: [number, number, number]; zoom: number };
 
@@ -269,10 +269,11 @@ export function MapView(props: {
 
   const selColor = selected ? sideColor(selected.side) : ([0, 0, 0] as [number, number, number]);
   const parkingFor = selected && isAircraft(selected) ? selected : null;
+  const sizes = terrain?.aircraft ?? {};
   const standColor = (d: StandPoint): [number, number, number, number] => {
     if (d.taken) return d.taken.group.file === selectedFile ? [255, 220, 0, 230] : [130, 130, 135, 200];
     if (!parkingFor) return [250, 250, 250, 200];
-    return fits(d.stand, parkingFor) ? [70, 175, 95, 220] : [215, 215, 215, 120];
+    return fits(d.stand, parkingFor, sizes) ? [70, 175, 95, 220] : [215, 215, 215, 120];
   };
   const showStands = zoom > -4 || props.parkingPick;
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
@@ -339,7 +340,7 @@ export function MapView(props: {
       getLineWidth: 1,
       stroked: true,
       pickable: true,
-      updateTriggers: { getFillColor: [selectedFile, parkingFor] },
+      updateTriggers: { getFillColor: [selectedFile, parkingFor, sizes] },
     }),
     new TextLayer<StandPoint>({
       id: "stand-names",
@@ -477,8 +478,10 @@ export function MapView(props: {
       const s = p.s.stand;
       const kind = s.shelter ? "shelter" : s.airplanes && s.helicopters ? "" : s.helicopters ? "helicopters only" : "aeroplanes only";
       const by = p.s.taken ? `\ntaken by ${p.s.taken.group.name}` : "";
+      const why = !p.s.taken && parkingFor ? misfit(s, parkingFor, 0, sizes) : null;
+      const unfit = why ? `\n${why[0].toUpperCase()}${why.slice(1)}` : "";
       const pick = props.parkingPick && !p.s.taken ? "\nClick to park the group here" : "";
-      return `Parking ${s.name}, ${p.s.airbase.name}\n${Math.round(s.length)} x ${Math.round(s.width)} m${kind ? `, ${kind}` : ""}${by}${pick}`;
+      return `Parking ${s.name}, ${p.s.airbase.name}\n${Math.round(s.length)} x ${Math.round(s.width)} m${kind ? `, ${kind}` : ""}${by}${unfit}${why ? "" : pick}`;
     }
     if (p.kind === "waypoint") {
       const w = p.w.point;
@@ -506,7 +509,7 @@ export function MapView(props: {
         props.onError(`Drop ${u.name} on a parking spot of ${airbase.name}`);
         return done();
       }
-      const result = moveUnit(g, airbase, d.unit, hit.stand, mission?.groups ?? []);
+      const result = moveUnit(g, airbase, d.unit, hit.stand, mission?.groups ?? [], sizes);
       if (typeof result === "string") {
         props.onError(result);
         return done();
@@ -559,7 +562,7 @@ export function MapView(props: {
         if (p?.kind === "insert") return;
         if (props.parkingPick) {
           if (p?.kind !== "stand" || !selected) return;
-          const result = groupStands(selected, p.s.airbase, p.s.stand, mission?.groups ?? []);
+          const result = groupStands(selected, p.s.airbase, p.s.stand, mission?.groups ?? [], sizes);
           if (typeof result === "string") return props.onError(result);
           edits.park(selected.file, p.s.airbase.id, result).finally(props.onParkingPicked);
           return;

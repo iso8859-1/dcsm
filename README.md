@@ -119,8 +119,11 @@ aircraft) are not available to mission scripts. `dcsm terrain hook` installs a
 small hook in `Saved Games\DCS\Scripts\Hooks` that asks DCS's terrain module
 for them when a dcsm export mission loads; the overview mission adds them,
 with each spot's size and whether it is a shelter or for helicopters, to its
-airfield data. The hook does nothing in other missions. Without it the
-overview mission says so at the end.
+airfield data. It also writes the sizes of all aircraft types (span,
+length, height) from DCS's unit database, which import keeps for all maps,
+so that the editor only offers stands an aircraft fits on. The hook does
+nothing in other missions. Without it the overview mission says so at the
+end.
 
 Measured on Caucasus: DCS heights differ from real-world elevation data
 (Copernicus GLO-30) by a median of 3 m on flat ground but 20–30 m in mountains

@@ -8,6 +8,10 @@
 -- scripts cannot get. It writes them to
 --   Saved Games\DCS\dcsm-terrain\<theatre>_stands.lua
 -- where the export mission reads them and adds them to its airfield data.
+-- It also writes the sizes of all aircraft types from DCS's unit database
+-- (wing span or rotor diameter, length, height) to
+--   Saved Games\DCS\dcsm-terrain\aircraft.lua
+-- for `dcsm terrain import`, so that only stands that fit are offered.
 -- Everything runs protected; problems go to dcs.log.
 
 local MARKER = 'dcsm terrain export'
@@ -20,6 +24,84 @@ end
 
 local function num(v)
     return tonumber(v) or 0
+end
+
+-- Size fields of a unit type: numbers whose key names a dimension.
+local SIZE_WORDS = { 'span', 'length', 'height', 'width', 'diameter', 'radius' }
+
+local function size_fields(u)
+    local out = {}
+    for k, v in pairs(u) do
+        if type(k) == 'string' and type(v) == 'number' then
+            local lk = k:lower()
+            for _, w in ipairs(SIZE_WORDS) do
+                if lk:find(w, 1, true) then out[k] = v break end
+            end
+        end
+    end
+    return out
+end
+
+-- The mission editor's unit database, wherever this DCS version keeps it.
+local function unit_db(report)
+    local candidates = {}
+    local ok, m = pcall(require, 'me_db_api')
+    report[#report + 1] = 'require me_db_api: ' .. (ok and type(m) or tostring(m))
+    if ok and type(m) == 'table' then
+        candidates[#candidates + 1] = m.db
+        candidates[#candidates + 1] = m
+    end
+    candidates[#candidates + 1] = rawget(_G, 'db')
+    candidates[#candidates + 1] = rawget(_G, 'DB')
+    for _, c in ipairs(candidates) do
+        if type(c) == 'table' and type(c.Units) == 'table' then return c end
+    end
+    if ok and type(m) == 'table' then
+        local keys = {}
+        for k in pairs(m) do keys[#keys + 1] = tostring(k) end
+        table.sort(keys)
+        report[#report + 1] = 'me_db_api keys: ' .. table.concat(keys, ' ')
+    end
+end
+
+local function export_aircraft(dir)
+    local report = {}
+    local db = unit_db(report)
+    local lines = {}
+    local count = 0
+    local function add(list, category)
+        for _, u in ipairs(list or {}) do
+            if type(u) == 'table' and type(u.type) == 'string' then
+                local f = size_fields(u)
+                local span = f.wing_span or f.WingSpan or f.rotor_diameter or f.width
+                count = count + 1
+                local raw = {}
+                for k, v in pairs(f) do raw[#raw + 1] = string.format('[%q] = %.3f', k, v) end
+                table.sort(raw)
+                lines[#lines + 1] = string.format(
+                    '[%q] = { category = %q, span = %s, length = %s, height = %s, dcs = { %s } },',
+                    u.type, category, span and string.format('%.3f', span) or 'nil',
+                    f.length and string.format('%.3f', f.length) or 'nil',
+                    f.height and string.format('%.3f', f.height) or 'nil', table.concat(raw, ', '))
+            end
+        end
+    end
+    if db then
+        local planes = db.Units.Planes and db.Units.Planes.Plane
+        local helis = db.Units.Helicopters and db.Units.Helicopters.Helicopter
+        report[#report + 1] = string.format('planes: %s, helicopters: %s', type(planes), type(helis))
+        add(planes, 'plane')
+        add(helis, 'helicopter')
+    else
+        report[#report + 1] = 'no unit database found'
+    end
+    report[#report + 1] = count .. ' aircraft types'
+    local f = assert(io.open(dir .. 'aircraft.lua', 'w'))
+    f:write('-- dcsm terrain: aircraft sizes from DCS, written by the dcsm hook\n')
+    for _, r in ipairs(report) do f:write('-- ', r, '\n') end
+    f:write('aircraft = {\n', table.concat(lines, '\n'), '\n}\n')
+    f:close()
+    log_info('aircraft sizes: ' .. table.concat(report, '; '))
 end
 
 local function export()
@@ -60,6 +142,8 @@ local function export()
 
     local dir = lfs.writedir() .. 'dcsm-terrain/'
     lfs.mkdir(dir)
+    local okA, errA = pcall(export_aircraft, dir)
+    if not okA then log_info('aircraft sizes failed: ' .. tostring(errA)) end
     local path = dir .. theatre .. '_stands.lua'
     local f = assert(io.open(path, 'w'))
     f:write(table.concat(lines, '\n'), '\n')

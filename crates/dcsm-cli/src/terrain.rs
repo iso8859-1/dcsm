@@ -274,6 +274,20 @@ fn import(cache: &Cache, saved: &Path) -> Result<()> {
         Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
     };
     files.sort();
+    // Aircraft sizes from the dcsm hook, the same for all maps.
+    let sizes = dir.join("aircraft.lua");
+    if let Ok(text) = std::fs::read_to_string(&sizes) {
+        match dcs_terrain::cache::parse_aircraft(&text) {
+            Ok(t) if !t.is_empty() => {
+                cache.store_aircraft(&t).context("storing aircraft sizes")?;
+                std::fs::remove_file(&sizes)
+                    .with_context(|| format!("deleting {}", sizes.display()))?;
+                println!("imported aircraft.lua: sizes of {} aircraft types", t.len());
+            }
+            Ok(_) => println!("skipped  aircraft.lua: no aircraft types (see the comments in it)"),
+            Err(e) => println!("skipped  aircraft.lua: {e}"),
+        }
+    }
     if files.is_empty() {
         println!("no exports in {}", dir.display());
         return Ok(());
