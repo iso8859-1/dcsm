@@ -373,6 +373,10 @@ export function PropertiesPanel(props: {
             ))}
           </div>
           {!wp && <p className="note">Select a waypoint here or on the map.</p>}
+          <p className="note hint">
+            Ctrl+click on the map adds a waypoint at the end
+            {g.route.length > 1 ? "; drag a handle between two waypoints to insert one" : ""}.
+          </p>
           {wp && props.waypoint != null && (
             <>
               <Row label="Name">

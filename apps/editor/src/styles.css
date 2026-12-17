@@ -116,3 +116,4 @@ code { background: #eef0f3; padding: 0 3px; border-radius: 3px; }
   border: 1px solid #cdd3da; border-radius: 3px; background: #fff; cursor: pointer;
 }
 .props .actions button:hover:not(:disabled) { background: #eef2f6; }
+.props .note.hint { font-size: 11px; color: #8a929c; margin: 4px 0; }
