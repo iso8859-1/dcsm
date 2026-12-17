@@ -10,6 +10,8 @@ export interface Unit {
   east: number;
   north: number;
   heading: number;
+  skill: string | null;
+  alt: number | null;
 }
 
 export interface Waypoint {
@@ -20,6 +22,10 @@ export interface Waypoint {
   alt: number | null;
   /// At an airfield, FARP or ship: cannot be moved yet.
   linked: boolean;
+  alt_type: string | null;
+  /// Metres per second.
+  speed: number | null;
+  action: string | null;
 }
 
 export interface Group {
@@ -32,6 +38,40 @@ export interface Group {
   route: Waypoint[];
   /// Why the group cannot be moved, if it cannot.
   locked: string | null;
+  hidden: boolean;
+  late_activation: boolean;
+  uncontrolled: boolean;
+  /// MHz.
+  frequency: number | null;
+  /// 0 AM, 1 FM.
+  modulation: number | null;
+  task: string | null;
+}
+
+export interface GroupProps {
+  name?: string;
+  hidden?: boolean;
+  late_activation?: boolean;
+  uncontrolled?: boolean;
+  frequency?: number;
+  modulation?: number;
+}
+
+export interface UnitProps {
+  name?: string;
+  skill?: string;
+  /// Degrees.
+  heading?: number;
+}
+
+export interface WaypointProps {
+  /// Empty removes the name.
+  name?: string;
+  /// Metres.
+  alt?: number;
+  alt_type?: string;
+  /// Metres per second.
+  speed?: number;
 }
 
 export interface DocState {
@@ -52,6 +92,8 @@ export interface Mission {
 /// The groups an edit changed, and the edit state.
 export interface EditResult {
   groups: Group[];
+  /// Files that no longer hold a group (the old file of a renamed group).
+  removed: string[];
   state: DocState;
 }
 
@@ -103,6 +145,12 @@ export const insertWaypoint = (file: string, index: number, east: number, north:
   invoke<EditResult>("insert_waypoint", { file, index, east, north });
 export const deleteWaypoint = (file: string, index: number) =>
   invoke<EditResult>("delete_waypoint", { file, index });
+export const setGroupProps = (file: string, props: GroupProps) =>
+  invoke<EditResult>("set_group_props", { file, props });
+export const setUnitProps = (file: string, index: number, props: UnitProps) =>
+  invoke<EditResult>("set_unit_props", { file, index, props });
+export const setWaypointProps = (file: string, index: number, props: WaypointProps) =>
+  invoke<EditResult>("set_waypoint_props", { file, index, props });
 export const undo = () => invoke<EditResult>("undo");
 export const redo = () => invoke<EditResult>("redo");
 export const save = (to: string | null) => invoke<EditResult>("save", { to });

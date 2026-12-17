@@ -1,9 +1,10 @@
 //! The open mission: its repository files, its groups, and the undo/redo
 //! history of edits.
 //!
-//! An edit stores the groups it changed before and after, not how to reverse
-//! it: undo restores the exact earlier values, so a file that is edited and
-//! then undone saves byte for byte as before.
+//! An edit stores the groups it changed before and after (with their files:
+//! a rename changes the file), not how to reverse it: undo restores the exact
+//! earlier values, so a file that is edited and then undone saves byte for
+//! byte as before.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use dcs_lua::{Table, Value};
 use dcs_model::{Category, Group, Waypoint};
 use dcs_repo::{LocalState, RepoFiles, RepoGroup};
+use serde::Deserialize;
 
 /// Where the mission came from.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,8 +27,8 @@ pub enum Source {
 struct Edit {
     id: u64,
     label: String,
-    /// `(file, before, after)` per changed group.
-    changes: Vec<(String, Group, Group)>,
+    /// `(before, after)` per changed group; the file may differ.
+    changes: Vec<(RepoGroup, RepoGroup)>,
 }
 
 pub struct Document {
@@ -138,6 +140,61 @@ fn move_group(group: &Group, de: f64, dn: f64, whole_route: bool) -> Group {
     g
 }
 
+/// Skills of aircraft, and of ground units and ships.
+const AIR_SKILLS: &[&str] = &[
+    "Average",
+    "Good",
+    "High",
+    "Excellent",
+    "Random",
+    "Player",
+    "Client",
+];
+const GROUND_SKILLS: &[&str] = &["Average", "Good", "High", "Excellent", "Random"];
+
+/// Group properties to change (unset fields stay).
+#[derive(Deserialize, Debug, Default)]
+pub struct GroupProps {
+    pub name: Option<String>,
+    pub hidden: Option<bool>,
+    pub late_activation: Option<bool>,
+    pub uncontrolled: Option<bool>,
+    /// MHz.
+    pub frequency: Option<f64>,
+    /// 0 AM, 1 FM.
+    pub modulation: Option<i64>,
+}
+
+/// Unit properties to change.
+#[derive(Deserialize, Debug, Default)]
+pub struct UnitProps {
+    pub name: Option<String>,
+    pub skill: Option<String>,
+    /// Degrees, clockwise from north.
+    pub heading: Option<f64>,
+}
+
+/// Waypoint properties to change.
+#[derive(Deserialize, Debug, Default)]
+pub struct WaypointProps {
+    /// Empty removes the name.
+    pub name: Option<String>,
+    /// Metres.
+    pub alt: Option<f64>,
+    /// `BARO` or `RADIO`.
+    pub alt_type: Option<String>,
+    /// Metres per second.
+    pub speed: Option<f64>,
+}
+
+/// Sets a field of `extra`. A field the group does not have yet is only
+/// added for a value other than DCS's default, so no-op edits leave no trace.
+fn set_extra(extra: &mut Table, key: &str, value: Value, default: Value) {
+    if extra.get(key).is_some() || !value.semantic_eq(&default) {
+        extra.insert(key, value);
+    }
+}
+
 impl Document {
     /// Opens a mission repository folder or a `.miz` file.
     pub fn open(path: &Path) -> Result<Document, String> {
@@ -191,18 +248,15 @@ impl Document {
         dn: f64,
         whole_route: bool,
     ) -> Result<String, String> {
-        let g = self
-            .groups
-            .get(file)
-            .ok_or_else(|| format!("no group in {file}"))?;
-        if let Some(reason) = locked(&g.group) {
-            return Err(format!("{}: {reason}", g.group.name));
-        }
-        let before = g.group.clone();
-        let after = move_group(&before, de, dn, whole_route);
-        let label = format!("Move {}", before.name);
-        self.apply(label, vec![(file.to_owned(), before, after)]);
-        Ok(file.to_owned())
+        self.change(file, |_, g| {
+            if let Some(reason) = locked(&g.group) {
+                return Err(reason);
+            }
+            let mut after = g.clone();
+            after.group = move_group(&g.group, de, dn, whole_route);
+            Ok((format!("Move {}", g.group.name), after))
+        })
+        .map(|_| file.to_owned())
     }
 
     /// Changes a group's route with `f`, as one edit.
@@ -212,20 +266,13 @@ impl Document {
         label: impl FnOnce(&Group) -> String,
         f: impl FnOnce(Category, &mut Vec<Waypoint>) -> Result<(), String>,
     ) -> Result<String, String> {
-        let g = self
-            .groups
-            .get(file)
-            .ok_or_else(|| format!("no group in {file}"))?;
-        let before = g.group.clone();
-        let mut after = before.clone();
-        let route = after
-            .route
-            .as_mut()
-            .ok_or_else(|| format!("{} has no route", before.name))?;
-        f(g.category, &mut route.points).map_err(|e| format!("{}: {e}", before.name))?;
-        let label = label(&before);
-        self.apply(label, vec![(file.to_owned(), before, after)]);
-        Ok(file.to_owned())
+        self.change(file, |_, g| {
+            let mut after = g.clone();
+            let route = after.group.route.as_mut().ok_or("it has no route")?;
+            f(g.category, &mut route.points)?;
+            Ok((label(&g.group), after))
+        })
+        .map(|_| file.to_owned())
     }
 
     /// Moves waypoint `index` (not the first: that moves the group) to
@@ -307,47 +354,276 @@ impl Document {
         )
     }
 
-    fn apply(&mut self, label: String, changes: Vec<(String, Group, Group)>) {
-        for (file, _, after) in &changes {
-            if let Some(g) = self.groups.get_mut(file) {
-                g.group = after.clone();
-            }
+    /// One edit of one group: `f` gets the document and the group, and
+    /// returns the label and the group after the edit (its `path` may
+    /// differ: a rename). Errors name the group. Returns the affected files.
+    fn change(
+        &mut self,
+        file: &str,
+        f: impl FnOnce(&Document, &RepoGroup) -> Result<(String, RepoGroup), String>,
+    ) -> Result<Vec<String>, String> {
+        let before = self
+            .groups
+            .get(file)
+            .ok_or_else(|| format!("no group in {file}"))?
+            .clone();
+        let (label, after) = f(self, &before).map_err(|e| format!("{}: {e}", before.group.name))?;
+        if after.path == before.path && after.group == before.group {
+            return Ok(Vec::new());
         }
+        let files = self.set_groups([(&before, &after)]);
         let id = self.next_id;
         self.next_id += 1;
-        self.undo.push(Edit { id, label, changes });
+        self.undo.push(Edit {
+            id,
+            label,
+            changes: vec![(before, after)],
+        });
         self.redo.clear();
+        Ok(files)
     }
 
-    /// Undoes the newest edit; returns the changed files.
+    /// Replaces groups (`from` by `to`, possibly under another file);
+    /// returns the affected files.
+    fn set_groups<'a>(
+        &mut self,
+        changes: impl IntoIterator<Item = (&'a RepoGroup, &'a RepoGroup)>,
+    ) -> Vec<String> {
+        let mut files = Vec::new();
+        for (from, to) in changes {
+            self.groups.remove(&from.path);
+            self.groups.insert(to.path.clone(), to.clone());
+            files.push(from.path.clone());
+            if to.path != from.path {
+                files.push(to.path.clone());
+            }
+        }
+        files
+    }
+
+    /// Undoes the newest edit; returns the affected files.
     pub fn undo(&mut self) -> Vec<String> {
         let Some(edit) = self.undo.pop() else {
             return Vec::new();
         };
-        let files = self.set(edit.changes.iter().map(|(f, before, _)| (f, before)));
+        let files = self.set_groups(edit.changes.iter().rev().map(|(b, a)| (a, b)));
         self.redo.push(edit);
         files
     }
 
-    /// Redoes the newest undone edit; returns the changed files.
+    /// Redoes the newest undone edit; returns the affected files.
     pub fn redo(&mut self) -> Vec<String> {
         let Some(edit) = self.redo.pop() else {
             return Vec::new();
         };
-        let files = self.set(edit.changes.iter().map(|(f, _, after)| (f, after)));
+        let files = self.set_groups(edit.changes.iter().map(|(b, a)| (b, a)));
         self.undo.push(edit);
         files
     }
 
-    fn set<'a>(&mut self, values: impl Iterator<Item = (&'a String, &'a Group)>) -> Vec<String> {
-        values
-            .map(|(file, group)| {
-                if let Some(g) = self.groups.get_mut(file) {
-                    g.group = group.clone();
+    /// Changes group properties; returns the affected files (two for a
+    /// rename: the old and the new file).
+    pub fn set_group_props(
+        &mut self,
+        file: &str,
+        props: &GroupProps,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |doc, g| {
+            let mut after = g.clone();
+            let mut label = format!("Change {}", g.group.name);
+            if let Some(name) = &props.name {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("a group name cannot be empty".to_owned());
                 }
-                file.clone()
+                if name != g.group.name {
+                    if doc
+                        .groups
+                        .values()
+                        .any(|o| o.path != g.path && o.group.name == name)
+                    {
+                        return Err(format!("there is already a group named \"{name}\""));
+                    }
+                    after.group.name = name.to_owned();
+                    after.path = doc.file_for(g, name);
+                    label = format!("Rename {} to {name}", g.group.name);
+                }
+            }
+            let air = matches!(g.category, Category::Plane | Category::Helicopter);
+            let x = &mut after.group.extra;
+            if let Some(v) = props.hidden {
+                set_extra(x, "hidden", Value::Bool(v), Value::Bool(false));
+            }
+            if let Some(v) = props.late_activation {
+                set_extra(x, "lateActivation", Value::Bool(v), Value::Bool(false));
+            }
+            if air {
+                if let Some(v) = props.uncontrolled {
+                    set_extra(x, "uncontrolled", Value::Bool(v), Value::Bool(false));
+                }
+                if let Some(v) = props.frequency {
+                    if !(v > 0.0 && v < 1000.0) {
+                        return Err(format!("{v} MHz is not a radio frequency"));
+                    }
+                    set_extra(x, "frequency", Value::number(v), Value::Bool(false));
+                }
+                if let Some(v) = props.modulation {
+                    if !(0..=1).contains(&v) {
+                        return Err("modulation is 0 (AM) or 1 (FM)".to_owned());
+                    }
+                    set_extra(x, "modulation", Value::Int(v), Value::Int(0));
+                }
+            }
+            Ok((label, after))
+        })
+    }
+
+    /// Changes properties of unit `index` of a group.
+    pub fn set_unit_props(
+        &mut self,
+        file: &str,
+        index: usize,
+        props: &UnitProps,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |doc, g| {
+            let mut after = g.clone();
+            let unit = after
+                .group
+                .units
+                .get_mut(index)
+                .ok_or(format!("no unit {index}"))?;
+            if let Some(name) = &props.name {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("a unit name cannot be empty".to_owned());
+                }
+                if name != unit.name {
+                    let taken = doc.groups.values().any(|o| {
+                        o.group
+                            .units
+                            .iter()
+                            .enumerate()
+                            .any(|(i, u)| u.name == name && !(o.path == g.path && i == index))
+                    });
+                    if taken {
+                        return Err(format!("there is already a unit named \"{name}\""));
+                    }
+                    unit.name = name.to_owned();
+                }
+            }
+            if let Some(skill) = &props.skill {
+                let air = matches!(g.category, Category::Plane | Category::Helicopter);
+                let allowed: &[&str] = if air { AIR_SKILLS } else { GROUND_SKILLS };
+                if !allowed.contains(&skill.as_str()) {
+                    return Err(format!("skill {skill} is not possible here"));
+                }
+                if skill == "Player" {
+                    let other = doc.groups.values().any(|o| {
+                        o.group.units.iter().enumerate().any(|(i, u)| {
+                            u.skill.as_deref() == Some("Player")
+                                && !(o.path == g.path && i == index)
+                        })
+                    });
+                    if other {
+                        return Err(
+                            "another unit is already the player (use Client for more)".to_owned()
+                        );
+                    }
+                }
+                unit.skill = Some(skill.clone());
+            }
+            if let Some(deg) = props.heading {
+                if !deg.is_finite() {
+                    return Err("invalid heading".to_owned());
+                }
+                let rad = deg.rem_euclid(360.0).to_radians();
+                unit.heading = Some(rad);
+                // Aircraft also store the heading as `psi`, counter-clockwise.
+                if unit.extra.get("psi").is_some() {
+                    unit.extra.insert("psi", Value::number(-rad));
+                }
+            }
+            let label = format!("Change {}", g.group.units[index].name);
+            Ok((label, after))
+        })
+    }
+
+    /// Changes properties of waypoint `index`. The altitude of waypoint 0
+    /// is the units' altitude, as in the DCS editor.
+    pub fn set_waypoint_props(
+        &mut self,
+        file: &str,
+        index: usize,
+        props: &WaypointProps,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |_, g| {
+            let mut after = g.clone();
+            let air = matches!(g.category, Category::Plane | Category::Helicopter);
+            let route = after.group.route.as_mut().ok_or("it has no route")?;
+            let p = route
+                .points
+                .get_mut(index)
+                .ok_or(format!("no waypoint {index}"))?;
+            if let Some(name) = &props.name {
+                let name = name.trim();
+                p.name = (!name.is_empty()).then(|| name.to_owned());
+            }
+            if let Some(alt) = props.alt {
+                if !(-500.0..=30_000.0).contains(&alt) {
+                    return Err(format!("{alt} m is not a usable altitude"));
+                }
+                p.alt = Some(alt);
+            }
+            if let Some(t) = &props.alt_type {
+                if t != "BARO" && t != "RADIO" {
+                    return Err(format!("altitude type {t} is neither BARO nor RADIO"));
+                }
+                p.alt_type = Some(t.clone());
+            }
+            if let Some(v) = props.speed {
+                if !(0.0..=1500.0).contains(&v) {
+                    return Err(format!("{v} m/s is not a usable speed"));
+                }
+                p.speed = Some(v);
+            }
+            let (alt, alt_type) = (p.alt, p.alt_type.clone());
+            if index == 0 && air {
+                for u in &mut after.group.units {
+                    if props.alt.is_some() {
+                        u.alt = alt;
+                    }
+                    if props.alt_type.is_some() {
+                        u.alt_type = alt_type.clone();
+                    }
+                }
+            }
+            Ok((
+                format!("Change waypoint {index} of {}", g.group.name),
+                after,
+            ))
+        })
+    }
+
+    /// The file for group `g` named `name`: in the same folder, named as
+    /// `dcsm import` names files (`~<groupId>` if the name is taken).
+    fn file_for(&self, g: &RepoGroup, name: &str) -> String {
+        let dir = g.path.rsplit_once('/').map_or("", |(d, _)| d);
+        let taken = |file: &str| {
+            let key = dcs_repo::collision_key(file);
+            self.groups.keys().any(|p| {
+                p != &g.path
+                    && p.rsplit_once('/').is_some_and(|(d, f)| {
+                        d == dir && dcs_repo::collision_key(f.trim_end_matches(".lua")) == key
+                    })
             })
-            .collect()
+        };
+        let base = dcs_repo::sanitize(name);
+        let file = if taken(&base) {
+            format!("{base}~{}", g.group.group_id)
+        } else {
+            base
+        };
+        format!("{dir}/{file}.lua")
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -388,6 +664,13 @@ impl Document {
             if self.saved.get(file) != Some(&g.group) || to.is_some() {
                 self.repo
                     .insert(file.clone(), dcs_repo::group_file(&g.group));
+                written += 1;
+            }
+        }
+        // Files of renamed groups.
+        for file in self.saved.keys() {
+            if !self.groups.contains_key(file) {
+                self.repo.remove(file);
                 written += 1;
             }
         }
@@ -596,6 +879,152 @@ mod tests {
         assert_eq!(p[1].alt, Some(2000.0));
         // The take-off waypoint itself is linked.
         assert!(doc.move_waypoint(PARKED, 0, 1.0, 1.0).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_moves_the_file() {
+        let dir = repo_dir("rename");
+        let mut doc = Document::open(&dir).unwrap();
+        let new = "groups/blue/usa/plane/Viper.lua";
+        let props = GroupProps {
+            name: Some(" Viper ".into()),
+            ..GroupProps::default()
+        };
+        assert_eq!(
+            doc.set_group_props(AIR, &props).unwrap(),
+            vec![AIR.to_owned(), new.to_owned()]
+        );
+        assert!(doc.group(AIR).is_none());
+        assert_eq!(doc.group(new).unwrap().group.name, "Viper");
+        assert_eq!(doc.undo_label(), Some("Rename Air to Viper"));
+        doc.save(None).unwrap();
+        assert!(!dir.join(AIR).exists());
+        assert!(dir.join(new).exists());
+
+        // Undo brings the old file back.
+        doc.undo();
+        assert!(doc.group(AIR).is_some() && doc.group(new).is_none());
+        doc.save(None).unwrap();
+        assert!(dir.join(AIR).exists() && !dir.join(new).exists());
+
+        // Names must be unique; a name taken case-insensitively by a file
+        // gets the group id appended.
+        let taken = GroupProps {
+            name: Some("Parked".into()),
+            ..GroupProps::default()
+        };
+        assert!(
+            doc.set_group_props(AIR, &taken)
+                .unwrap_err()
+                .contains("already")
+        );
+        let similar = GroupProps {
+            name: Some("PARKED".into()),
+            ..GroupProps::default()
+        };
+        let files = doc.set_group_props(AIR, &similar).unwrap();
+        assert_eq!(files[1], "groups/blue/usa/plane/PARKED~1.lua");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn group_unit_and_waypoint_props() {
+        let dir = repo_dir("props");
+        let original = std::fs::read(dir.join(AIR)).unwrap();
+        let mut doc = Document::open(&dir).unwrap();
+        let g = |doc: &Document| doc.group(AIR).unwrap().group.clone();
+
+        // Setting the default of an absent field changes nothing.
+        let none = GroupProps {
+            hidden: Some(false),
+            ..GroupProps::default()
+        };
+        assert!(doc.set_group_props(AIR, &none).unwrap().is_empty());
+        assert!(!doc.dirty());
+        let props = GroupProps {
+            hidden: Some(true),
+            late_activation: Some(true),
+            frequency: Some(251.0),
+            modulation: Some(0),
+            ..GroupProps::default()
+        };
+        doc.set_group_props(AIR, &props).unwrap();
+        let x = g(&doc).extra;
+        assert_eq!(x.get("hidden").and_then(Value::as_bool), Some(true));
+        assert_eq!(x.get("lateActivation").and_then(Value::as_bool), Some(true));
+        assert_eq!(x.get("frequency").and_then(Value::as_f64), Some(251.0));
+        assert!(x.get("modulation").is_none(), "0 is the default");
+        let bad = GroupProps {
+            frequency: Some(-1.0),
+            ..GroupProps::default()
+        };
+        assert!(doc.set_group_props(AIR, &bad).is_err());
+
+        let unit = UnitProps {
+            name: Some("Air-lead".into()),
+            skill: Some("Player".into()),
+            heading: Some(90.0),
+        };
+        doc.set_unit_props(AIR, 0, &unit).unwrap();
+        let u = &g(&doc).units[0];
+        assert_eq!(
+            (u.name.as_str(), u.skill.as_deref()),
+            ("Air-lead", Some("Player"))
+        );
+        assert!((u.heading.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        // Only one player; unit names are unique.
+        let player = UnitProps {
+            skill: Some("Player".into()),
+            ..UnitProps::default()
+        };
+        assert!(
+            doc.set_unit_props(PARKED, 0, &player)
+                .unwrap_err()
+                .contains("player")
+        );
+        let dup = UnitProps {
+            name: Some("Air-lead".into()),
+            ..UnitProps::default()
+        };
+        assert!(
+            doc.set_unit_props(PARKED, 0, &dup)
+                .unwrap_err()
+                .contains("already")
+        );
+
+        let wp = WaypointProps {
+            name: Some("IP".into()),
+            alt: Some(4500.0),
+            alt_type: Some("RADIO".into()),
+            speed: Some(200.0),
+        };
+        doc.set_waypoint_props(AIR, 0, &wp).unwrap();
+        let after = g(&doc);
+        let p = &after.route.as_ref().unwrap().points[0];
+        assert_eq!(
+            (p.name.as_deref(), p.alt, p.speed),
+            (Some("IP"), Some(4500.0), Some(200.0))
+        );
+        assert_eq!(
+            after.units[0].alt,
+            Some(4500.0),
+            "waypoint 0 sets the units' altitude"
+        );
+        assert_eq!(after.units[0].alt_type.as_deref(), Some("RADIO"));
+        let clear = WaypointProps {
+            name: Some(String::new()),
+            ..WaypointProps::default()
+        };
+        doc.set_waypoint_props(AIR, 0, &clear).unwrap();
+        assert_eq!(g(&doc).route.unwrap().points[0].name, None);
+
+        while doc.undo_label().is_some() {
+            doc.undo();
+        }
+        assert!(!doc.dirty());
+        doc.save(None).unwrap();
+        assert_eq!(std::fs::read(dir.join(AIR)).unwrap(), original);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

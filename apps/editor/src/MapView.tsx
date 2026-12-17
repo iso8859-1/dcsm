@@ -123,7 +123,7 @@ function preview(g: Group, d: Drag): Group {
     case "insert": {
       const [east, north] = add(d.position, d.offset);
       const route = [...g.route];
-      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false });
+      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false, alt_type: null, speed: null, action: null });
       return { ...g, route };
     }
   }

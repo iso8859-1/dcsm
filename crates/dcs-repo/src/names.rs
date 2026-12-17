@@ -1,7 +1,7 @@
 //! File names derived from DCS names.
 
 /// Turns a DCS name into a file name that is valid on Windows, macOS and Linux.
-pub(crate) fn sanitize(name: &str) -> String {
+pub fn sanitize(name: &str) -> String {
     let mut s: String = name
         .chars()
         .map(|c| match c {
@@ -40,7 +40,7 @@ pub(crate) fn sanitize(name: &str) -> String {
 }
 
 /// Key for detecting collisions on case-insensitive file systems.
-pub(crate) fn collision_key(file_name: &str) -> String {
+pub fn collision_key(file_name: &str) -> String {
     file_name.to_lowercase()
 }
 

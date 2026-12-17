@@ -34,6 +34,7 @@ mod warehouses;
 pub use build::{Built, RepoGroup, build, groups};
 pub use files::{LocalState, MANAGED_DIRS, RepoFiles, ensure_git_files};
 pub use import::{group_file, import};
+pub use names::{collision_key, sanitize};
 
 use std::fmt;
 

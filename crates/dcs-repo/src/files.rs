@@ -20,6 +20,11 @@ impl RepoFiles {
         self.files.get(path).map(Vec::as_slice)
     }
 
+    /// Removes a file; saving then deletes it.
+    pub fn remove(&mut self, path: &str) -> Option<Vec<u8>> {
+        self.files.remove(path)
+    }
+
     pub fn insert(&mut self, path: impl Into<String>, data: impl Into<Vec<u8>>) {
         self.files.insert(path.into(), data.into());
     }

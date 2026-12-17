@@ -77,6 +77,8 @@ pub struct DocState {
 #[derive(Serialize, Debug)]
 pub struct EditResult {
     pub groups: Vec<GroupView>,
+    /// Files that no longer hold a group (the old file of a renamed group).
+    pub removed: Vec<String>,
     pub state: DocState,
 }
 
@@ -92,6 +94,14 @@ pub struct GroupView {
     pub route: Vec<WaypointView>,
     /// Why the group cannot be moved, if it cannot.
     pub locked: Option<String>,
+    pub hidden: bool,
+    pub late_activation: bool,
+    pub uncontrolled: bool,
+    /// Radio frequency in MHz and modulation (0 AM, 1 FM), for aircraft.
+    pub frequency: Option<f64>,
+    pub modulation: Option<i64>,
+    /// Main task, e.g. `CAP` (read-only for now).
+    pub task: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -105,6 +115,10 @@ pub struct WaypointView {
     pub alt: Option<f64>,
     /// At an airfield, FARP or ship: cannot be moved yet.
     pub linked: bool,
+    pub alt_type: Option<String>,
+    /// Metres per second.
+    pub speed: Option<f64>,
+    pub action: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -116,6 +130,8 @@ pub struct UnitView {
     pub north: f64,
     /// Degrees, clockwise from north.
     pub heading: f64,
+    pub skill: Option<String>,
+    pub alt: Option<f64>,
 }
 
 #[derive(Serialize, Debug)]
@@ -164,7 +180,12 @@ pub struct HeightView {
     pub step: f64,
 }
 
+fn flag(t: &Table, key: &str) -> bool {
+    t.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
 pub fn group_view(g: &RepoGroup) -> GroupView {
+    let x = &g.group.extra;
     GroupView {
         name: g.group.name.clone(),
         side: g.side.clone(),
@@ -180,7 +201,9 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
                 type_name: u.type_name.clone(),
                 east: u.y,
                 north: u.x,
-                heading: u.heading.unwrap_or(0.0).to_degrees(),
+                heading: u.heading.unwrap_or(0.0).to_degrees().rem_euclid(360.0),
+                skill: u.skill.clone(),
+                alt: u.alt,
             })
             .collect(),
         route: g
@@ -195,9 +218,18 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
                 kind: p.kind.clone(),
                 alt: p.alt,
                 linked: doc::waypoint_linked(p),
+                alt_type: p.alt_type.clone(),
+                speed: p.speed,
+                action: p.action.clone(),
             })
             .collect(),
         locked: doc::locked(&g.group),
+        hidden: flag(x, "hidden"),
+        late_activation: flag(x, "lateActivation"),
+        uncontrolled: flag(x, "uncontrolled"),
+        frequency: x.get("frequency").and_then(Value::as_f64),
+        modulation: x.get("modulation").and_then(Value::as_i64),
+        task: x.get("task").and_then(Value::as_str).map(str::to_owned),
     }
 }
 
@@ -224,11 +256,19 @@ pub fn mission_view(doc: &Document) -> MissionView {
 }
 
 fn edit_result(doc: &Document, files: &[String]) -> EditResult {
+    let mut files = files.to_vec();
+    files.sort();
+    files.dedup();
     EditResult {
         groups: files
             .iter()
             .filter_map(|f| doc.group(f))
             .map(group_view)
+            .collect(),
+        removed: files
+            .iter()
+            .filter(|f| doc.group(f).is_none())
+            .cloned()
             .collect(),
         state: doc_state(doc),
     }
@@ -375,6 +415,44 @@ fn delete_waypoint(
     with_doc(&state, |doc| {
         let file = doc.delete_waypoint(&file, index)?;
         Ok(edit_result(doc, &[file]))
+    })
+}
+
+#[tauri::command]
+fn set_group_props(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    props: doc::GroupProps,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.set_group_props(&file, &props)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+#[tauri::command]
+fn set_unit_props(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    index: usize,
+    props: doc::UnitProps,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.set_unit_props(&file, index, &props)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+#[tauri::command]
+fn set_waypoint_props(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    index: usize,
+    props: doc::WaypointProps,
+) -> Result<EditResult, String> {
+    with_doc(&state, |doc| {
+        let files = doc.set_waypoint_props(&file, index, &props)?;
+        Ok(edit_result(doc, &files))
     })
 }
 
@@ -531,6 +609,9 @@ pub fn run() {
             move_waypoint,
             insert_waypoint,
             delete_waypoint,
+            set_group_props,
+            set_unit_props,
+            set_waypoint_props,
             undo,
             redo,
             save,

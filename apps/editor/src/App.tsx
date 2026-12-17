@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
+import { PropertiesPanel, type Units } from "./PropertiesPanel";
 import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
 
 const LAST_PATH = "dcsm.lastPath";
@@ -11,6 +12,9 @@ const LAST_THEATRE = "dcsm.lastTheatre";
 const SIDEBAR_WIDTH = "dcsm.sidebarWidth";
 const SIDEBAR_DEFAULT = 300;
 const SIDEBAR_MIN = 160;
+const PROPS_WIDTH = "dcsm.propsWidth";
+const PROPS_DEFAULT = 270;
+const PROPS_MIN = 200;
 
 /// Current width of the group list, for fitting the map view.
 let sidebarWidth = Number(localStorage.getItem(SIDEBAR_WIDTH)) || SIDEBAR_DEFAULT;
@@ -42,13 +46,22 @@ const CATEGORY_LABELS: Record<string, string> = {
   static: "Statics",
 };
 
-/// The bar between the group list and the map: drag to resize the list,
-/// double-click for the default width.
-function Splitter(props: { width: number; onResize: (w: number) => void; onDone: (w: number) => void }) {
-  const clamp = (w: number) => Math.round(Math.min(Math.max(w, SIDEBAR_MIN), window.innerWidth * 0.6));
+/// A bar beside a panel: drag to resize the panel, double-click for its
+/// default width. `side` is where the panel is: dragging towards the map
+/// makes it wider.
+function Splitter(props: {
+  side: "left" | "right";
+  width: number;
+  min: number;
+  defaultWidth: number;
+  onResize: (w: number) => void;
+  onDone: (w: number) => void;
+}) {
+  const clamp = (w: number) => Math.round(Math.min(Math.max(w, props.min), window.innerWidth * 0.6));
+  const sign = props.side === "left" ? 1 : -1;
   return (
     <div
-      className="splitter"
+      className={`splitter ${props.side}`}
       role="separator"
       aria-orientation="vertical"
       title="Drag to resize; double-click to reset"
@@ -60,7 +73,7 @@ function Splitter(props: { width: number; onResize: (w: number) => void; onDone:
         const startW = props.width;
         let last = startW;
         const move = (ev: PointerEvent) => {
-          last = clamp(startW + ev.clientX - startX);
+          last = clamp(startW + sign * (ev.clientX - startX));
           props.onResize(last);
         };
         const up = () => {
@@ -74,8 +87,8 @@ function Splitter(props: { width: number; onResize: (w: number) => void; onDone:
         bar.addEventListener("pointerup", up);
       }}
       onDoubleClick={() => {
-        props.onResize(SIDEBAR_DEFAULT);
-        props.onDone(SIDEBAR_DEFAULT);
+        props.onResize(props.defaultWidth);
+        props.onDone(props.defaultWidth);
       }}
     />
   );
@@ -88,6 +101,8 @@ export function App() {
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [sidebar, setSidebar] = useState(sidebarWidth);
   const [tab, setTab] = useState<"groups" | "changes">("groups");
+  const [propsWidth, setPropsWidth] = useState(Number(localStorage.getItem(PROPS_WIDTH)) || PROPS_DEFAULT);
+  const [units, setUnits] = useState<Units>((localStorage.getItem("dcsm.units") as Units) ?? "metric");
   const [git, setGit] = useState<GitStatus | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [selectedWaypoint, setSelectedWaypoint] = useState<WaypointRef | null>(null);
@@ -235,9 +250,22 @@ export function App() {
   /// Puts the changed groups of an edit into the mission.
   const applyEdit = useCallback((r: EditResult) => {
     setDoc(r.state);
-    if (r.groups.length === 0) return;
+    if (r.groups.length === 0 && r.removed.length === 0) return;
     const changed = new Map(r.groups.map((g) => [g.file, g]));
-    setMission((m) => m && { ...m, groups: m.groups.map((g) => changed.get(g.file) ?? g) });
+    const removed = new Set(r.removed);
+    setMission((m) => {
+      if (!m) return m;
+      const known = new Set(m.groups.map((g) => g.file));
+      const groups = m.groups.filter((g) => !removed.has(g.file)).map((g) => changed.get(g.file) ?? g);
+      groups.push(...r.groups.filter((g) => !known.has(g.file)));
+      return { ...m, groups };
+    });
+    // A renamed group lives in a new file: the selection follows it.
+    if (removed.size > 0 && r.groups.length === 1) {
+      const to = r.groups[0].file;
+      setSelectedFile((f) => (f && removed.has(f) ? to : f));
+      setSelectedWaypoint((w) => (w && removed.has(w.file) ? { ...w, file: to } : w));
+    }
   }, []);
   const run = useCallback(
     (edit: Promise<EditResult>) =>
@@ -262,6 +290,10 @@ export function App() {
       insertWaypoint: (file, index, east, north) => run(api.insertWaypoint(file, index, east, north)),
     }),
     [moveGroup, run],
+  );
+  const selectedGroup = useMemo(
+    () => mission?.groups.find((g) => g.file === selectedFile) ?? null,
+    [mission, selectedFile],
   );
   const deleteWaypoint = useCallback(() => {
     const w = selectedWaypoint;
@@ -484,6 +516,9 @@ export function App() {
         )}
       </aside>
       <Splitter
+        side="left"
+        min={SIDEBAR_MIN}
+        defaultWidth={SIDEBAR_DEFAULT}
         width={sidebar}
         onResize={(w) => {
           sidebarWidth = w;
@@ -507,6 +542,34 @@ export function App() {
           onError={setError}
         />
       </main>
+      {selectedGroup && (
+        <Splitter
+          side="right"
+          min={PROPS_MIN}
+          defaultWidth={PROPS_DEFAULT}
+          width={propsWidth}
+          onResize={setPropsWidth}
+          onDone={(w) => localStorage.setItem(PROPS_WIDTH, String(w))}
+        />
+      )}
+      {selectedGroup && (
+        <section className="props-panel" style={{ width: propsWidth }}>
+          <PropertiesPanel
+            group={selectedGroup}
+            waypoint={selectedWaypoint?.file === selectedGroup.file ? selectedWaypoint.index : null}
+            units={units}
+            onUnits={(u) => {
+              setUnits(u);
+              localStorage.setItem("dcsm.units", u);
+            }}
+            onSelectWaypoint={(i) => setSelectedWaypoint(i == null ? null : { file: selectedGroup.file, index: i })}
+            setGroup={(p) => run(api.setGroupProps(selectedGroup.file, p))}
+            setUnit={(i, p) => run(api.setUnitProps(selectedGroup.file, i, p))}
+            setWaypoint={(i, p) => run(api.setWaypointProps(selectedGroup.file, i, p))}
+            onError={setError}
+          />
+        </section>
+      )}
       <footer>
         {error ? (
           <span className="error" onClick={() => setError(null)}>
