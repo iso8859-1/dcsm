@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use dcs_terrain::Terrain;
 use dcs_terrain::cache::Cache;
 use dcs_terrain::export::{self, ExportMission, ExportSpec};
+use dcs_terrain::{GridSpec, Terrain};
 
 #[derive(Args)]
 pub struct TerrainArgs {
@@ -54,6 +54,16 @@ enum TerrainCommand {
         /// `dcsm terrain forest`): one short mission.
         #[arg(long)]
         geo: bool,
+        /// Everything after the overview in one mission: the latitude/longitude
+        /// conversion, the 100 m tiles, the map features and all map objects
+        /// by id. Afterwards `dcsm terrain import` and `dcsm terrain forest`.
+        #[arg(long)]
+        everything: bool,
+        /// With --features or --everything: roads from 1 km cells only, without
+        /// the second pass at 250 m (side roads, second tracks). For large
+        /// maps, where DCS's route search is slow: about half the time.
+        #[arg(long)]
+        coarse_roads: bool,
         /// Where to put the missions (default: Saved Games\DCS\Missions\dcsm-terrain\<map>).
         #[arg(long)]
         out: Option<PathBuf>,
@@ -115,9 +125,14 @@ pub fn run(args: TerrainArgs) -> Result<()> {
             features,
             objects,
             geo,
+            everything,
+            coarse_roads,
             out,
         } => {
             let saved = saved_games(args.saved_games)?;
+            if everything {
+                return everything_mission(&cache, &saved, &theatre, coarse_roads, out);
+            }
             if geo {
                 return geo_mission(&cache, &saved, &theatre, out);
             }
@@ -125,7 +140,7 @@ pub fn run(args: TerrainArgs) -> Result<()> {
                 return object_mission(&cache, &saved, &theatre, out);
             }
             if features {
-                return feature_missions(&cache, &saved, &theatre, out);
+                return feature_missions(&cache, &saved, &theatre, coarse_roads, out);
             }
             let tile = match tile {
                 Some(km) if km * 1000.0 >= step => km * 1000.0,
@@ -329,6 +344,108 @@ fn download(url: &str, path: &Path) -> Result<Option<u64>> {
     Ok(Some(bytes))
 }
 
+/// Everything after the overview in one mission.
+fn everything_mission(
+    cache: &Cache,
+    saved: &Path,
+    theatre: &str,
+    coarse_roads: bool,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    let out_dir = out.unwrap_or_else(|| saved.join("Missions").join("dcsm-terrain").join(theatre));
+    std::fs::create_dir_all(&out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+    let exports = export_dir(saved);
+    std::fs::create_dir_all(&exports).with_context(|| format!("creating {}", exports.display()))?;
+    let terrain = Terrain::load(&cache.root, theatre)?;
+    let Some(ov) = terrain.overview()? else {
+        bail!(
+            "no overview of {theatre} yet: run the mission of `dcsm terrain missions {theatre}` \
+             (a few minutes), `dcsm terrain import`, then this again"
+        );
+    };
+    let step = 100.0;
+    let all_heights = export::plan_tiles(&ov, step, export::tile_size(step));
+    let all_features = export::plan_tiles(&ov, export::FEATURE_STEP, export::FEATURE_TILE);
+    if all_heights.is_empty() {
+        bail!("the overview of {theatre} has no land");
+    }
+    // What a run before already did is left out.
+    let grids = cache.grid_files(theatre)?;
+    let heights: Vec<GridSpec> = all_heights
+        .iter()
+        .filter(|t| {
+            !grids.iter().any(|(g, _)| {
+                g.step <= t.step
+                    && g.x0 <= t.x0
+                    && g.z0 <= t.z0
+                    && g.x1() >= t.x1()
+                    && g.z1() >= t.z1()
+            })
+        })
+        .copied()
+        .collect();
+    let mut features = Vec::new();
+    for t in &all_features {
+        if !cache.has_features_tile(theatre, t)? {
+            features.push(*t);
+        }
+    }
+    let geo = cache.geo(theatre)?.is_none();
+    let objects = cache.objects(theatre)?.is_none();
+    if heights.is_empty() && features.is_empty() && !geo && !objects {
+        println!("everything of {theatre} is exported already");
+        return Ok(());
+    }
+    let mut mission = ExportMission::everything(
+        theatre, &ov.spec, &heights, &features, geo, objects, &exports,
+    );
+    for j in &mut mission.jobs {
+        j.fine_roads &= !coarse_roads;
+    }
+    let path = out_dir.join(format!("dcsm-terrain {}.miz", mission.stem));
+    mission
+        .mission()?
+        .save(&path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    let seconds = mission.estimated_seconds().unwrap_or(0.0);
+    let part = |which: &dyn Fn(&ExportSpec) -> bool| {
+        mission
+            .jobs
+            .iter()
+            .filter(|j| which(j))
+            .filter_map(ExportSpec::estimated_seconds)
+            .sum::<f64>()
+            / 3600.0
+            + 0.0 // not -0.0 for none
+    };
+    println!(
+        "wrote {}\n\
+         It exports {}{} of {} height tiles at 100 m, {} of {} map feature tiles{}: up to about {:.1} h (heights {:.1} h, features at \
+         most {:.1} h, likely much less, objects {:.1} h). A stopped run keeps the jobs it \
+         finished. Then run `dcsm terrain import` and `dcsm terrain forest {theatre}`.",
+        path.display(),
+        if geo {
+            "the latitude/longitude conversion, "
+        } else {
+            ""
+        },
+        heights.len(),
+        all_heights.len(),
+        features.len(),
+        all_features.len(),
+        if objects {
+            " and all map objects by id"
+        } else {
+            ""
+        },
+        seconds / 3600.0,
+        part(&|j| matches!(j.area, export::Area::Grid(_)) && !j.features),
+        part(&|j| j.features),
+        part(&|j| matches!(j.area, export::Area::Ids { .. })),
+    );
+    Ok(())
+}
+
 /// The mission for DCS's conversion to latitude/longitude, over the overview.
 fn geo_mission(cache: &Cache, saved: &Path, theatre: &str, out: Option<PathBuf>) -> Result<()> {
     let out_dir = out.unwrap_or_else(|| saved.join("Missions").join("dcsm-terrain").join(theatre));
@@ -385,6 +502,7 @@ fn feature_missions(
     cache: &Cache,
     saved: &Path,
     theatre: &str,
+    coarse_roads: bool,
     out: Option<PathBuf>,
 ) -> Result<()> {
     let out_dir = out.unwrap_or_else(|| saved.join("Missions").join("dcsm-terrain").join(theatre));
@@ -399,7 +517,10 @@ fn feature_missions(
     if tiles.is_empty() {
         bail!("the overview of {theatre} has no land");
     }
-    let write = |mission: &ExportMission| -> Result<()> {
+    let write = |mission: &mut ExportMission| -> Result<()> {
+        for j in &mut mission.jobs {
+            j.fine_roads &= !coarse_roads;
+        }
         let path = out_dir.join(format!("dcsm-terrain {}.miz", mission.stem));
         mission
             .mission()?
@@ -407,12 +528,12 @@ fn feature_missions(
             .with_context(|| format!("writing {}", path.display()))
     };
     for g in &tiles {
-        write(&ExportMission::single(ExportSpec::features(
+        write(&mut ExportMission::single(ExportSpec::features(
             theatre, *g, &exports,
         )))?;
     }
-    let all = ExportMission::all_features(theatre, &tiles, &exports);
-    write(&all)?;
+    let mut all = ExportMission::all_features(theatre, &tiles, &exports);
+    write(&mut all)?;
     let seconds = all.estimated_seconds().unwrap_or(0.0);
     println!(
         "wrote {} map feature missions for {theatre} ({} km tiles), and one mission with all of \

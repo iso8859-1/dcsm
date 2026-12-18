@@ -159,6 +159,8 @@ local function export_airbases(out, job)
 end
 
 -- Progress text of the current job, set by `start_job`.
+-- The lowest id of a map object the features jobs found (see object_steps).
+local lowest_feature_id = nil
 local job_label = ''
 
 -- A step that samples a grid; true when finished. It works through the grid
@@ -305,10 +307,48 @@ local function road_steps(g, out, run, kind)
         return false
     end
     -- Writes DCS's route from a to b unless it is a detour; true if written.
+    -- Time spent in DCS's route search, by outcome (only where the clock
+    -- is available: os is sanitized by default).
+    local clock = os and os.clock
+    local timing = { found = { 0, 0 }, detour = { 0, 0 }, none = { 0, 0 }, skipped = { 0, 0 } }
+    local function timed(outcome, t0)
+        if clock then
+            local e = timing[outcome]
+            e[1], e[2] = e[1] + 1, e[2] + clock() - t0
+        end
+    end
+    local function timing_text()
+        if not clock then return '' end
+        local parts = {}
+        for _, k in ipairs({ 'found', 'detour', 'none', 'skipped' }) do
+            local e = timing[k]
+            if e[1] > 0 then
+                parts[#parts + 1] = string.format('%s %d x %.0f ms', k, e[1], 1000 * e[2] / e[1])
+            end
+        end
+        timing = { found = { 0, 0 }, detour = { 0, 0 }, none = { 0, 0 }, skipped = { 0, 0 } }
+        return ' (' .. table.concat(parts, ', ') .. ')'
+    end
+    local closest
     local function route(a, b)
         local d = math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2)
+        local t0 = clock and clock()
+        -- Points on the same road have that road near their midpoint; if
+        -- not, they are on different roads, and DCS's search for a route
+        -- between them is slow (a detour or none, both left out): skipped.
+        if d > 60 then
+            local mx, mz = (a[1] + b[1]) / 2, (a[2] + b[2]) / 2
+            local reach = math.max(25, 0.25 * d)
+            if not closest(mx, mz, reach) then
+                timed('skipped', t0)
+                return false
+            end
+        end
         local ok, path = pcall(land.findPathOnRoads, kind, a[1], a[2], b[1], b[2])
-        if not (ok and type(path) == 'table' and #path >= 2) then return false end
+        if not (ok and type(path) == 'table' and #path >= 2) then
+            timed('none', t0)
+            return false
+        end
         local len, pts = 0, {}
         for m, q in ipairs(path) do
             if m > 1 then
@@ -318,7 +358,11 @@ local function road_steps(g, out, run, kind)
             pts[#pts + 1] = string.format('%.1f %.1f', q.x, q.y)
         end
         -- A long detour means the points are not directly connected.
-        if len > 2.5 * d + 200 then return false end
+        if len > 2.5 * d + 200 then
+            timed('detour', t0)
+            return false
+        end
+        timed('found', t0)
         out:write('r ', kind, ' ', table.concat(pts, ' '), '\n')
         add_route(path)
         return true
@@ -328,7 +372,7 @@ local function road_steps(g, out, run, kind)
         return s == land.SurfaceType.WATER or s == land.SurfaceType.SHALLOW_WATER
     end
     -- The closest road point to (cx, cz), if within `reach` on both axes.
-    local function closest(cx, cz, reach)
+    closest = function(cx, cz, reach)
         local ok, rx, rz = pcall(land.getClosestPointOnRoads, kind, cx, cz)
         if ok and type(rx) == 'number' and math.abs(rx - cx) <= reach and math.abs(rz - cz) <= reach then
             return { rx, rz }
@@ -387,7 +431,9 @@ local function road_steps(g, out, run, kind)
                     if bpt and not seen[key] then
                         seen[key] = true
                         local d = math.sqrt((a[1] - bpt[1]) ^ 2 + (a[2] - bpt[2]) ^ 2)
-                        if d > 1 and d < 3 * g.step then
+                        -- Both ends on traced roads: nothing to add (the
+                        -- network is made from the lines, not the routes).
+                        if d > 1 and d < 3 * g.step and not (known(a[1], a[2]) and known(bpt[1], bpt[2])) then
                             budget = budget - 1
                             if route(a, bpt) then routes = routes + 1 end
                         end
@@ -399,11 +445,13 @@ local function road_steps(g, out, run, kind)
         end
         msg(string.format('%s%s: %d%%', job_label, kind, math.floor(100 * pi / g.nx)), 5)
         if pi >= g.nx then
-            log(routes .. ' ' .. kind .. ' routes')
+            log(routes .. ' ' .. kind .. ' routes' .. timing_text())
             return true
         end
         return false
     end)
+
+    if g.fine_roads == false then return end
 
     -- Fine road points: in coarse cells with a road within a cell size of
     -- their centre (others have none inside), including the extra row and
@@ -451,8 +499,11 @@ local function road_steps(g, out, run, kind)
         end
         return false
     end)
-    -- Fine routes: from each new point to its fine neighbours (all eight:
-    -- a road may cross a cell corner), each pair once.
+    -- Fine routes: from each new point to its new fine neighbours (all
+    -- eight directions: a road may cross a cell corner), each pair once;
+    -- where it has at most one new neighbour (the end of a new stretch),
+    -- also to its nearest neighbour on a traced road (a junction). DCS's
+    -- route search is slow on large maps, so no more than that.
     local fi, fj, froutes = 0, 0, 0
     run(function()
         if not any then return true end
@@ -460,23 +511,33 @@ local function road_steps(g, out, run, kind)
         while fi < fnx and budget > 0 do
             local a = fine[fi * fnz + fj]
             if a and a[3] then
+                local new_neighbours, nearest, nearest_d = 0, nil, math.huge
                 for di = -1, 1 do
                     for dj = -1, 1 do
                         local ni, nj = fi + di, fj + dj
                         local b = (di ~= 0 or dj ~= 0) and ni >= 0 and nj >= 0 and ni < fnx and nj < fnz
                             and fine[ni * fnz + nj]
-                        -- A pair of new points once (from the first).
-                        local first = not (b and b[3]) or ni * fnz + nj > fi * fnz + fj
-                        -- Skip if a's point is now on a traced route (an
-                        -- earlier fine route passed it) and so is b's.
-                        if b and first then
+                        if b then
                             local d = math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2)
-                            if d > 1 and not (known(a[1], a[2]) and known(b[1], b[2])) then
-                                budget = budget - 1
-                                if route(a, b) then froutes = froutes + 1 end
+                            if b[3] then
+                                new_neighbours = new_neighbours + 1
+                                -- A pair of new points once (from the
+                                -- first); skipped if both are on routes
+                                -- traced since.
+                                if ni * fnz + nj > fi * fnz + fj and d > 1
+                                    and not (known(a[1], a[2]) and known(b[1], b[2])) then
+                                    budget = budget - 1
+                                    if route(a, b) then froutes = froutes + 1 end
+                                end
+                            elseif d > 1 and d < nearest_d then
+                                nearest, nearest_d = b, d
                             end
                         end
                     end
+                end
+                if new_neighbours <= 1 and nearest then
+                    budget = budget - 1
+                    if route(a, nearest) then froutes = froutes + 1 end
                 end
             end
             fj = fj + 1
@@ -488,7 +549,7 @@ local function road_steps(g, out, run, kind)
             end
         end
         if fi >= fnx then
-            log(froutes .. ' more ' .. kind .. ' routes')
+            log(froutes .. ' more ' .. kind .. ' routes' .. timing_text())
             return true
         end
         return false
@@ -531,7 +592,10 @@ local function feature_steps(g, out, run)
                     end
                 end
                 local heading = math.atan2(pos.x.z, pos.x.x)
-                out:write(string.format('o %s %s %.1f %.1f %.4f\n', tostring(obj:getName()), t, p.x, p.z, heading))
+                local name = tostring(obj:getName())
+                out:write(string.format('o %s %s %.1f %.1f %.4f\n', name, t, p.x, p.z, heading))
+                local idn = tonumber(name)
+                if idn and (lowest_feature_id == nil or idn < lowest_feature_id) then lowest_feature_id = idn end
                 objects = objects + 1
                 return true
             end)
@@ -659,6 +723,14 @@ end
 -- 15 million objects on Caucasus) and a stopped run keeps what it wrote.
 local function object_steps(job, out, run)
     local CELL, CHUNK = job.step, 5000000
+    -- ids_from 0: start a margin below the lowest map object the features
+    -- jobs of this mission found (lower ids are airfields and units).
+    if job.ids_from == 0 then
+        if lowest_feature_id == nil then
+            error('no map objects found by the features jobs before this one')
+        end
+        job.ids_from = math.max(1, lowest_feature_id - job.ids_margin)
+    end
     local id, to = job.ids_from, job.ids_to
     local isExist, getTypeName, getPoint = Object.isExist, Object.getTypeName, Object.getPoint
     local o = { id_ = 0 }
@@ -764,7 +836,7 @@ local function job_steps(job, out)
         return steps
     end
     if job.features then
-        local g = { x0 = job.x0, z0 = job.z0, step = job.step, nx = job.nx, nz = job.nz }
+        local g = { x0 = job.x0, z0 = job.z0, step = job.step, nx = job.nx, nz = job.nz, fine_roads = job.fine_roads }
         out:write(string.format('grid %s %s %s %d %d\n', ser(g.step), ser(g.x0), ser(g.z0), g.nx, g.nz))
         feature_steps(g, out, run)
         water_steps(g, out, run)

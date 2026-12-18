@@ -33,6 +33,9 @@ dcsm terrain missions <map> [--step m] export missions for a map (overview first
 dcsm terrain missions <map> --features  export missions for map objects, roads and railways
 dcsm terrain missions <map> --objects   export mission for all map objects by id (single trees)
 dcsm terrain missions <map> --geo       export mission for DCS's latitude/longitude conversion
+dcsm terrain missions <map> --everything  one mission for all of the above after the overview
+                                          (resumes: leaves out what is imported already;
+                                          --coarse-roads: roads from 1 km cells only)
 dcsm terrain forest <map>               forests from ESA WorldCover (needs --geo)
 dcsm terrain import                    finished exports -> local terrain cache
 dcsm terrain hook [--remove]           DCS hook for parking stand names
@@ -122,7 +125,10 @@ reverse engineering them, so dcsm lets DCS itself sample its terrain:
    is only one road, so each 1 km cell with a road nearby is sampled again
    every 250 m: points off the roads traced so far (side roads, the second
    track of a railway) are joined to their neighbours by routes too. The
-   import merges the overlapping routes into one network. The same missions sample water at 10 m along shores and
+   import merges the overlapping routes into one network. DCS's route search
+   is slow on large maps (Cold War Germany: 20 to 50 ms a route, against
+   about 2 ms on Caucasus); there `--coarse-roads` leaves out the 250 m pass
+   and halves the time (Cold War Germany: some 4 to 6 hours for the features). The same missions sample water at 10 m along shores and
    rivers (following rivers narrower than the 100 m grid from cell to cell),
    which the map draws instead of the grid's water.
 5. `dcsm terrain missions Caucasus --objects` writes one mission that looks up

@@ -213,6 +213,14 @@ impl Cache {
     }
 
     /// The map features of a map, all tiles merged (empty without any).
+    /// Whether a features tile of a map is stored.
+    pub fn has_features_tile(&self, theatre: &str, area: &GridSpec) -> Result<bool> {
+        Ok(crate::features::has_tile(
+            &theatre_dir(&self.root, theatre)?,
+            area,
+        ))
+    }
+
     pub fn features(&self, theatre: &str) -> Result<crate::features::Features> {
         crate::features::load(&theatre_dir(&self.root, theatre)?)
     }

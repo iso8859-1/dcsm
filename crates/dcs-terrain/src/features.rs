@@ -313,6 +313,11 @@ fn file_name(area: &GridSpec) -> String {
     format!("x{}_z{}_{}.txt.z", area.x0, area.z0, area.step)
 }
 
+/// Whether the tile of `area` is stored.
+pub fn has_tile(dir: &Path, area: &GridSpec) -> bool {
+    dir.join("features").join(file_name(area)).exists()
+}
+
 /// Stores a tile's features (replacing an earlier export of the same tile).
 pub fn store(dir: &Path, export: &FeatureExport) -> Result<()> {
     let dir = dir.join("features");

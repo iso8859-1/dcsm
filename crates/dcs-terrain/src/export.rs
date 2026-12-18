@@ -75,6 +75,10 @@ pub struct ExportSpec {
     /// Map objects, roads and railways instead of heights (see
     /// [`crate::features`]); the grid's cells are the road search's.
     pub features: bool,
+    /// With features: also the second road pass at 250 m (side roads,
+    /// second tracks). DCS's route search is slow on large maps (Cold War
+    /// Germany: 30 to 1000 ms a route), where this doubles the time.
+    pub fine_roads: bool,
 }
 
 /// Map objects by id: the end of the id range looked up, the cell size of
@@ -149,6 +153,7 @@ impl ExportSpec {
             },
             airbases: true,
             features: false,
+            fine_roads: false,
         }
     }
 
@@ -176,11 +181,14 @@ impl ExportSpec {
             area: Area::Geo { grid, ll_step: 0.1 },
             airbases: false,
             features: false,
+            fine_roads: false,
         }
     }
 
     /// All map objects of a map by id (trees too), counted per cell; ids
-    /// from `first` (see [`OBJECT_IDS_MARGIN`]).
+    /// from `first` (see [`OBJECT_IDS_MARGIN`]), or with 0 from the margin
+    /// below the lowest map object that features jobs before it in the same
+    /// mission found.
     pub fn objects(theatre: &str, first: u64, out_dir: &Path) -> ExportSpec {
         let stem = format!("{theatre}_objects");
         ExportSpec {
@@ -195,6 +203,7 @@ impl ExportSpec {
             },
             airbases: false,
             features: false,
+            fine_roads: false,
         }
     }
 
@@ -212,6 +221,7 @@ impl ExportSpec {
             area: Area::Grid(grid),
             airbases: false,
             features: true,
+            fine_roads: true,
         }
     }
 
@@ -229,6 +239,7 @@ impl ExportSpec {
             area: Area::Grid(grid),
             airbases: false,
             features: false,
+            fine_roads: false,
         }
     }
 
@@ -278,6 +289,7 @@ impl ExportSpec {
                 t.insert("objects", Value::Bool(true));
                 t.insert("ids_from", Value::Int(*from as i64));
                 t.insert("ids_to", Value::Int(*to as i64));
+                t.insert("ids_margin", Value::Int(OBJECT_IDS_MARGIN as i64));
             }
             Area::Grid(g) => {
                 // Features: cells between the grid points.
@@ -290,6 +302,7 @@ impl ExportSpec {
         }
         if self.features {
             t.insert("features", Value::Bool(true));
+            t.insert("fine_roads", Value::Bool(self.fine_roads));
         }
         t
     }
@@ -351,6 +364,44 @@ impl ExportMission {
                 .iter()
                 .map(|g| ExportSpec::features(theatre, *g, out_dir))
                 .collect(),
+        }
+    }
+
+    /// Everything of a map after its overview, in one mission: DCS's
+    /// latitude/longitude conversion (with `geo`), the height tiles, the map
+    /// features, and (with `objects`) all map objects by id, starting from
+    /// the features found (so only with feature tiles).
+    pub fn everything(
+        theatre: &str,
+        overview: &GridSpec,
+        height_tiles: &[GridSpec],
+        feature_tiles: &[GridSpec],
+        geo: bool,
+        objects: bool,
+        out_dir: &Path,
+    ) -> ExportMission {
+        let mut jobs = Vec::new();
+        if geo {
+            jobs.push(ExportSpec::geo(theatre, overview, out_dir));
+        }
+        jobs.extend(
+            height_tiles
+                .iter()
+                .map(|g| ExportSpec::tile(theatre, *g, out_dir)),
+        );
+        jobs.extend(
+            feature_tiles
+                .iter()
+                .map(|g| ExportSpec::features(theatre, *g, out_dir)),
+        );
+        if objects && !feature_tiles.is_empty() {
+            jobs.push(ExportSpec::objects(theatre, 0, out_dir));
+        }
+        ExportMission {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} everything"),
+            stem: format!("{theatre}_everything"),
+            jobs,
         }
     }
 
