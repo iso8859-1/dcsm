@@ -282,7 +282,50 @@ export interface BuildResult {
   warnings: string[];
 }
 /// Builds a .miz from the saved repository (as dcsm build does).
-export const buildMiz = (to: string) => invoke<BuildResult>("build_miz", { to });
+/// `externalScripts`: the .miz runs the scripts from the repository's scripts/ folder.
+export const buildMiz = (to: string, externalScripts = false) =>
+  invoke<BuildResult>("build_miz", { to, externalScripts });
+
+export interface ScriptInfo {
+  name: string;
+  size: number;
+  /// Trigger rules that load it.
+  loadedBy: number[];
+}
+export interface ScriptRule {
+  index: number;
+  comment: string;
+  /// "mission start", "once", "on event dead", ...
+  when: string;
+  conditions: boolean;
+  scripts: string[];
+  otherActions: number;
+  /// Framework key for rules dcsm manages.
+  framework: string | null;
+}
+export interface FrameworkInfo {
+  key: string;
+  title: string;
+  summary: string;
+  homepage: string;
+  /// "MOOSE 2.9.19" when in the mission.
+  installed: string | null;
+}
+export interface ScriptsView {
+  /// The repository's scripts folder; null for an unsaved .miz.
+  folder: string | null;
+  scripts: ScriptInfo[];
+  rules: ScriptRule[];
+  ruleCount: number;
+  frameworks: FrameworkInfo[];
+  state: DocState;
+}
+export const missionScripts = () => invoke<ScriptsView>("mission_scripts");
+export const addFramework = (key: string) => invoke<ScriptsView>("add_framework", { key });
+export const removeFramework = (key: string) => invoke<ScriptsView>("remove_framework", { key });
+export const newScript = (name: string) => invoke<ScriptsView>("new_script", { name });
+export const removeScriptRule = (index: number) => invoke<ScriptsView>("remove_script_rule", { index });
+export const openInVscode = (file: string | null) => invoke<void>("open_in_vscode", { file });
 export const undo = () => invoke<EditResult>("undo");
 export const redo = () => invoke<EditResult>("redo");
 export const save = (to: string | null) => invoke<EditResult>("save", { to });

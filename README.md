@@ -13,6 +13,7 @@ stay compatible with the DCS mission editor (import after editing there).
 | `crates/dcs-model` | Typed mission model with pass-through of unknown fields | groups, units, routes |
 | `crates/dcs-repo` | Git-friendly folder format (one file per group) | working |
 | `crates/dcs-terrain` | Terrain data sampled by DCS: export missions, cache, height/surface queries | working |
+| `crates/dcs-frameworks` | Scripting frameworks (MIST, MOOSE, CTLD, CSAR, Skynet): download and add to a mission | working |
 | `crates/dcs-git` | Protection against importing a stale `.miz` (records what each `.miz` was built from) | working |
 | `crates/dcsm-cli` | `dcsm` command line tool | working |
 | `apps/editor` | Tauri app (Rust backend, TypeScript + deck.gl UI): map viewer for missions and terrain | started |
@@ -26,6 +27,11 @@ cargo run --release -p dcsm-cli -- <command>
 
 dcsm import   <file.miz> <repo>        .miz -> mission repository (run again after DCS-editor saves)
 dcsm build    <repo> <file.miz>        mission repository -> .miz
+              [--external-scripts]     ... with scripts run from the repository (see Scripting)
+dcsm scripts  <repo>                   scripts and the trigger rules that load them
+dcsm scripts  <repo> add <framework>   add or update MIST, MOOSE, CTLD, CSAR or Skynet
+dcsm scripts  <repo> remove <framework>
+dcsm scripts  <repo> new <name>        new script, loaded at mission start
 dcsm inspect  <file.miz>               entries and top-level mission structure
 dcsm check    <files or dirs...>       round-trip check of all Lua data
 dcsm catalog  <files or dirs...>       every key path in the data, with types and counts (TSV)
@@ -49,7 +55,8 @@ dcsm terrain height <map> <x> <z>      height and surface at a point
 dcsm.lua                                       format version
 data/mission.lua                               mission table without groups and editor state
 data/warehouses.lua, data/l10n/...            other Lua data of the .miz
-files/...                                      all other .miz entries (theatre, scripts, images), byte for byte
+scripts/*.lua                                  the mission's scripts (l10n/DEFAULT/*.lua in the .miz), byte for byte
+files/...                                      all other .miz entries (theatre, images, sounds), byte for byte
 groups/<side>/<country>/<category>/<name>.lua  one file per group, with its units and route
 .dcsm/editor.lua                               DCS editor map view and currentKey (per user, git-ignored)
 .dcsm/options.lua                              your own game settings from the .miz (per user, git-ignored)
@@ -96,6 +103,36 @@ repository dcsm prevents that:
 
 So `import` commits; use `git commit --amend` to reword, or `git reset HEAD~` to
 undo it. After a merge, build the `.miz` again to see the merged mission in DCS.
+
+## Scripting
+
+Scripts are plain files in `scripts/`; open the repository in VS Code (the
+Scripts tab has a button). `import` writes a `.luarc.json` for the Lua
+extension (Lua 5.1, DCS's global objects). Format 1 repositories kept scripts
+in `files/l10n/DEFAULT/`; they still build, and the next import moves them.
+
+Two kinds of build:
+
+- Normal: the scripts are in the `.miz`. For sharing and servers.
+- `--external-scripts` (editor: "Build .miz with scripts from the
+  repository"): each script in the `.miz` is replaced by a loader that runs the
+  file from `scripts/` with `loadfile`. Edit in VS Code, restart the mission in
+  DCS, and the change is there, without building again; Lua errors name the
+  file in the repository. The triggers are the same as in a normal build, and
+  importing such a `.miz` after saving it in the DCS editor keeps the
+  repository's scripts. It only works on the computer it was built on.
+
+Frameworks (`dcsm scripts <repo> add moose`, or the Scripts tab) download the
+current release from GitHub into `scripts/`. Each gets its own mission-start
+trigger rule, `dcsm: MOOSE 2.9.19`, ahead of all other rules, so it is loaded
+before the mission's own scripts; MIST comes before the frameworks that need
+it. CTLD and CSAR bring the MIST version they are tested with, Skynet uses the
+current MIST; none is added when the mission already loads a MIST. Commit the
+files to keep the version; `add` again updates.
+
+Changing triggers rewrites `trigrules` and the compiled `trig` table as the
+DCS editor does when saving: rules that move keep their compiled code, the
+code that calls them is rebuilt.
 
 ## Terrain data
 

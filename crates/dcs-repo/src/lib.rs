@@ -1,11 +1,12 @@
 //! Git-friendly folder format for DCS missions.
 //!
 //! ```text
-//! dcsm.lua                                  format = 1
+//! dcsm.lua                                  format = 2
 //! data/mission.lua                          mission table without groups and editor state
 //! data/warehouses.lua,
 //! data/l10n/DEFAULT/dictionary.lua, ...     other Lua data entries of the .miz
-//! files/theatre, files/l10n/DEFAULT/*.lua   all other .miz entries, byte for byte
+//! scripts/*.lua                             the mission's scripts (l10n/DEFAULT/*.lua), byte for byte
+//! files/theatre, ...                        all other .miz entries, byte for byte
 //! groups/<side>/<country>/<category>/<group name>.lua
 //! .dcsm/editor.lua                          DCS editor map view and currentKey (local, git-ignored)
 //! .dcsm/options.lua                         your own game settings (local, git-ignored)
@@ -29,9 +30,10 @@ mod build;
 mod files;
 mod import;
 mod names;
+pub mod scripts;
 mod warehouses;
 
-pub use build::{Built, RepoGroup, build, groups};
+pub use build::{BuildOptions, Built, RepoGroup, build, build_with, groups};
 pub use files::{LocalState, MANAGED_DIRS, RepoFiles, ensure_git_files};
 pub use import::{group_file, import};
 pub use names::{collision_key, sanitize};
@@ -39,7 +41,11 @@ pub use names::{collision_key, sanitize};
 use std::fmt;
 
 /// Version of the folder format, stored in `dcsm.lua`.
-pub const FORMAT_VERSION: i64 = 1;
+pub const FORMAT_VERSION: i64 = 2;
+
+/// Older formats this dcsm still reads. Format 1 kept scripts in
+/// `files/l10n/DEFAULT/`; the next import moves them to `scripts/`.
+pub const READ_FORMATS: [i64; 2] = [1, 2];
 
 pub const MANIFEST: &str = "dcsm.lua";
 

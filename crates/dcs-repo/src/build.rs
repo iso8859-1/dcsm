@@ -6,7 +6,7 @@ use dcs_model::{Category, Group};
 
 use crate::files::{LocalState, RepoFiles};
 use crate::names::{collision_key, sanitize};
-use crate::{FORMAT_VERSION, MANIFEST, Result, Slot, invalid};
+use crate::{MANIFEST, READ_FORMATS, Result, Slot, invalid};
 
 /// `currentKey` when there is no local one: the value of the DCS editor's own
 /// empty-mission template (`MissionEditor/data/MissionGenerator/FormatTemplates/empty.mt`).
@@ -19,8 +19,22 @@ pub struct Built {
     pub warnings: Vec<String>,
 }
 
+/// How to build.
+#[derive(Debug, Clone, Default)]
+pub struct BuildOptions {
+    /// The repository folder's `scripts/`, as an absolute path: the `.miz`
+    /// then contains small loaders that run the scripts from there, so edits
+    /// take effect when the mission restarts, without building again.
+    pub external_scripts: Option<std::path::PathBuf>,
+}
+
 /// Builds a `.miz` from repository files and local state.
 pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Built> {
+    build_with(repo, local, &BuildOptions::default())
+}
+
+/// Builds a `.miz` with options.
+pub fn build_with(repo: &RepoFiles, local: &LocalState, options: &BuildOptions) -> Result<Built> {
     let warnings = Vec::new();
     check_manifest(repo)?;
     let mut groups = read_groups(repo)?;
@@ -28,6 +42,23 @@ pub fn build(repo: &RepoFiles, local: &LocalState) -> Result<Built> {
 
     for (rel, data) in repo.under("files") {
         miz.set_entry(rel, data.to_vec());
+    }
+    for (rel, data) in repo.under("scripts") {
+        if crate::scripts::script_entry(&format!("l10n/DEFAULT/{rel}")).is_none() {
+            return Err(invalid(format!(
+                "scripts/{rel}: expected a .lua file directly in scripts/ (DCS keeps \
+                 mission scripts in one folder)"
+            )));
+        }
+        let entry = format!("l10n/DEFAULT/{rel}");
+        if miz.entry(&entry).is_some() {
+            return Err(invalid(format!("scripts/{rel}: also in files/{entry}")));
+        }
+        let data = match &options.external_scripts {
+            Some(dir) => crate::scripts::stub(&dir.join(rel)).into_bytes(),
+            None => data.to_vec(),
+        };
+        miz.set_entry(&entry, data);
     }
     let mut found_mission = false;
     for (rel, _) in repo.under("data") {
@@ -83,9 +114,9 @@ fn check_manifest(repo: &RepoFiles) -> Result<()> {
         .find(|(n, _)| n == "format")
         .and_then(|(_, v)| v.as_i64());
     match format {
-        Some(FORMAT_VERSION) => Ok(()),
+        Some(v) if READ_FORMATS.contains(&v) => Ok(()),
         Some(v) => Err(invalid(format!(
-            "{MANIFEST}: format {v} is not supported (this dcsm supports {FORMAT_VERSION})"
+            "{MANIFEST}: format {v} is not supported (this dcsm reads {READ_FORMATS:?})"
         ))),
         None => Err(invalid(format!("{MANIFEST}: 'format' missing"))),
     }

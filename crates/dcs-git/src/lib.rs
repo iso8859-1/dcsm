@@ -181,7 +181,13 @@ pub fn import(
         let repo = import_files(previous.as_ref())?;
         repo.save(&tmp)?;
         let mut add = vec!["add", "--all", "--", "dcsm.lua"];
-        add.extend(MANAGED_DIRS);
+        // git rejects a path that matches nothing (a mission without scripts
+        // has no scripts/): only folders that exist or were committed.
+        for dir in MANAGED_DIRS {
+            if tmp.join(dir).exists() || !git(&tmp, &["ls-files", "--", dir])?.trim().is_empty() {
+                add.push(dir);
+            }
+        }
         git(&tmp, &add)?;
         let file = miz_path
             .file_name()

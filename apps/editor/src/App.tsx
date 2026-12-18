@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
+import { ScriptsPanel } from "./ScriptsPanel";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
 import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
 import { NewGroupForm, type NewGroupSpec } from "./NewGroupForm";
@@ -103,7 +104,7 @@ export function App() {
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [sidebar, setSidebar] = useState(sidebarWidth);
-  const [tab, setTab] = useState<"groups" | "changes">("groups");
+  const [tab, setTab] = useState<"groups" | "scripts" | "changes">("groups");
   // Choosing parking on the map for the selected group.
   const [parkingPick, setParkingPick] = useState(false);
   // Placing a new group: the next click on the map.
@@ -458,6 +459,14 @@ export function App() {
   // Where each repository's .miz is built to (local to this computer).
   const buildKey = doc ? `dcsm.build.${doc.path}` : null;
   const buildTarget = buildKey ? localStorage.getItem(buildKey) : null;
+  // Build with scripts from the repository (per repository, this computer).
+  const externalKey = doc ? `dcsm.externalScripts.${doc.path}` : null;
+  const [externalScripts, setExternalScriptsState] = useState(false);
+  useEffect(() => setExternalScriptsState(!!externalKey && localStorage.getItem(externalKey) === "1"), [externalKey]);
+  const setExternalScripts = (on: boolean) => {
+    setExternalScriptsState(on);
+    if (externalKey) localStorage.setItem(externalKey, on ? "1" : "0");
+  };
   /// Saves if needed and builds the .miz; asks for the file the first time
   /// (or when `choose`, e.g. Shift+click).
   const buildMiz = useCallback(
@@ -479,15 +488,16 @@ export function App() {
       }
       if (doc.dirty) await run(api.save(null));
       try {
-        const r = await api.buildMiz(to);
+        const r = await api.buildMiz(to, externalScripts);
         setError(null);
-        setNotice([`Built ${r.path}`, ...r.warnings].join(" · "));
+        const how = externalScripts ? " (scripts run from the repository: restart the mission in DCS after editing)" : "";
+        setNotice([`Built ${r.path}${how}`, ...r.warnings].join(" · "));
         refreshGit();
       } catch (e) {
         setError(String(e));
       }
     },
-    [doc, buildKey, run, refreshGit],
+    [doc, buildKey, run, refreshGit, externalScripts],
   );
 
   // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save; Delete
@@ -649,12 +659,13 @@ export function App() {
               title={
                 doc.from_miz
                   ? "Save as a repository first"
-                  : buildTarget
-                    ? `Save and build ${buildTarget} (Shift+click: another file)`
-                    : "Save and build a .miz to load in DCS"
+                  : (buildTarget
+                      ? `Save and build ${buildTarget} (Shift+click: another file)`
+                      : "Save and build a .miz to load in DCS") +
+                    (externalScripts ? "\nScripts run from the repository (Scripts tab)" : "")
               }
             >
-              Build .miz
+              {externalScripts ? "Build .miz (live scripts)" : "Build .miz"}
             </button>
           </>
         )}
@@ -717,11 +728,23 @@ export function App() {
           <button className={tab === "groups" ? "active" : undefined} onClick={() => setTab("groups")}>
             Groups
           </button>
+          <button className={tab === "scripts" ? "active" : undefined} onClick={() => setTab("scripts")}>
+            Scripts
+          </button>
           <button className={tab === "changes" ? "active" : undefined} onClick={() => setTab("changes")}>
             Changes{git?.repo && git.changes.length > 0 ? ` (${git.changes.length})` : ""}
           </button>
         </nav>
-        {tab === "changes" ? (
+        {tab === "scripts" ? (
+          <ScriptsPanel
+            doc={doc}
+            externalScripts={externalScripts}
+            onExternalScripts={setExternalScripts}
+            onState={setDoc}
+            onError={setError}
+            onNotice={setNotice}
+          />
+        ) : tab === "changes" ? (
           <GitPanel
             doc={doc}
             git={git}

@@ -41,7 +41,7 @@ enum Command {
 
     /// Import a .miz into a mission repository folder (one file per group).
     ///
-    /// Replaces the repository's data/, files/ and groups/ folders; other files
+    /// Replaces the repository's data/, files/, groups/ and scripts/ folders; other files
     /// (README, .git, ...) are not touched. Run it again after saving in the DCS
     /// mission editor: unchanged groups keep identical files.
     ///
@@ -57,7 +57,23 @@ enum Command {
     },
 
     /// Build a .miz from a mission repository folder.
-    Build { repo: PathBuf, miz: PathBuf },
+    Build {
+        repo: PathBuf,
+        miz: PathBuf,
+        /// Scripts are not copied into the .miz: small loaders run them from
+        /// the repository's scripts/ folder, so edits (e.g. in VS Code) take
+        /// effect when the mission restarts in DCS, without building again.
+        /// For your own testing: the .miz only works on this computer.
+        #[arg(long)]
+        external_scripts: bool,
+    },
+
+    /// The mission's scripts, the triggers that load them, and frameworks.
+    Scripts {
+        repo: PathBuf,
+        #[command(subcommand)]
+        action: Option<ScriptsAction>,
+    },
 
     /// Terrain data of the DCS maps: export missions, import, queries.
     Terrain(terrain::TerrainArgs),
@@ -69,7 +85,12 @@ fn main() -> Result<()> {
         Command::Check { paths } => check(&collect_miz(&paths)?),
         Command::Catalog { paths } => catalog(&collect_miz(&paths)?),
         Command::Import { miz, repo, force } => import(&miz, &repo, force),
-        Command::Build { repo, miz } => build(&repo, &miz),
+        Command::Build {
+            repo,
+            miz,
+            external_scripts,
+        } => build(&repo, &miz, external_scripts),
+        Command::Scripts { repo, action } => scripts(&repo, action),
         Command::Terrain(args) => terrain::run(args),
     }
 }
@@ -123,10 +144,137 @@ fn import(miz_path: &Path, root: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn build(root: &Path, miz_path: &Path) -> Result<()> {
+#[derive(Subcommand)]
+enum ScriptsAction {
+    /// List scripts and the trigger rules that load them (the default).
+    List,
+    /// Add or update a framework: downloads its current release into
+    /// scripts/ and loads it at mission start, before all other scripts.
+    Add {
+        /// MIST, MOOSE, CTLD, CSAR or Skynet.
+        framework: String,
+    },
+    /// Remove a framework added with `add`: its trigger rule and files.
+    Remove { framework: String },
+    /// Create scripts/<name>.lua and load it at mission start, after all
+    /// other trigger rules.
+    New { name: String },
+}
+
+fn scripts(root: &Path, action: Option<ScriptsAction>) -> Result<()> {
+    let mut repo = RepoFiles::load(root)?;
+    let framework = |key: &str| {
+        dcs_frameworks::find(key).with_context(|| {
+            let keys: Vec<_> = dcs_frameworks::ALL.iter().map(|f| f.key).collect();
+            format!("unknown framework '{key}' (known: {})", keys.join(", "))
+        })
+    };
+    match action.unwrap_or(ScriptsAction::List) {
+        ScriptsAction::List => {
+            let s = dcs_repo::scripts::list(&repo)?;
+            println!(
+                "{} trigger rules, {} load scripts:",
+                s.rule_count,
+                s.rules.len()
+            );
+            for r in &s.rules {
+                let when = match (r.kind.as_str(), r.event.as_str()) {
+                    (_, e) if !e.is_empty() => format!("on event {e}"),
+                    ("triggerStart", _) => "mission start".to_owned(),
+                    ("triggerOnce", _) => "once".to_owned(),
+                    ("triggerContinious", _) => "repeatedly".to_owned(),
+                    ("triggerFront", _) => "when switched on".to_owned(),
+                    (k, _) => k.to_owned(),
+                };
+                let cond = if r.conditions {
+                    ", with conditions"
+                } else {
+                    ""
+                };
+                println!(
+                    "  {:>3}  {}  ({when}{cond}): {}",
+                    r.index,
+                    r.comment,
+                    r.scripts.join(", ")
+                );
+            }
+            println!("scripts/:");
+            for sc in &s.scripts {
+                let by = if sc.loaded_by.is_empty() {
+                    "not loaded by any trigger".to_owned()
+                } else {
+                    let list: Vec<_> = sc.loaded_by.iter().map(usize::to_string).collect();
+                    format!("rule {}", list.join(", "))
+                };
+                println!("  {}  ({by})", sc.name);
+            }
+            for r in &s.rules {
+                for f in &r.scripts {
+                    if !s.scripts.iter().any(|sc| sc.name == *f) {
+                        println!("warning: rule {} loads {f}, which is missing", r.index);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        ScriptsAction::Add { framework: key } => {
+            let f = framework(&key)?;
+            println!("downloading {} ...", f.title);
+            let download = dcs_frameworks::download(f).map_err(anyhow::Error::msg)?;
+            for label in dcs_frameworks::install(&mut repo, &download)? {
+                println!("added {label}");
+            }
+        }
+        ScriptsAction::Remove { framework: key } => {
+            let f = framework(&key)?;
+            let files = dcs_frameworks::remove(&mut repo, f)?;
+            println!(
+                "removed {} and {}",
+                f.title,
+                if files.is_empty() {
+                    "no files".to_owned()
+                } else {
+                    files.join(", ")
+                }
+            );
+        }
+        ScriptsAction::New { name } => {
+            let name = if name.to_ascii_lowercase().ends_with(".lua") {
+                name
+            } else {
+                format!("{name}.lua")
+            };
+            let index = dcs_repo::scripts::new_script(&mut repo, &name, &new_script_text(&name))?;
+            println!("created scripts/{name}, loaded by trigger rule {index} at mission start");
+        }
+    }
+    repo.save(root)?;
+    dcs_repo::ensure_git_files(root)?;
+    Ok(())
+}
+
+/// Content of a new script.
+fn new_script_text(name: &str) -> String {
+    format!(
+        "-- {name}: runs at mission start (DCS trigger \"{}\").\n\
+         -- Build with `dcsm build --external-scripts` to run it from the repository\n\
+         -- while you edit it: restart the mission in DCS to load your changes.\n\n\
+         env.info(\"{name} loaded\")\n",
+        &name[..name.len() - 4]
+    )
+}
+
+fn build(root: &Path, miz_path: &Path, external_scripts: bool) -> Result<()> {
     let repo = RepoFiles::load(root)?;
     let local = LocalState::load(root)?;
-    let built = dcs_repo::build(&repo, &local)?;
+    let options = dcs_repo::BuildOptions {
+        external_scripts: if external_scripts {
+            Some(std::path::absolute(root)?.join("scripts"))
+        } else {
+            None
+        },
+    };
+    let built = dcs_repo::build_with(&repo, &local, &options)?;
     for warning in &built.warnings {
         eprintln!("warning: {warning}");
     }
@@ -137,6 +285,12 @@ fn build(root: &Path, miz_path: &Path) -> Result<()> {
         eprintln!("note: {note}");
     }
     println!("built {} from {}", miz_path.display(), root.display());
+    if external_scripts {
+        println!(
+            "scripts run from {}: restart the mission in DCS to load changes",
+            root.join("scripts").display()
+        );
+    }
     Ok(())
 }
 

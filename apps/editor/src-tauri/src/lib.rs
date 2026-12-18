@@ -1041,9 +1041,14 @@ pub struct BuildView {
 }
 
 /// Builds a `.miz` from the saved repository, as `dcsm build` does, and
-/// records the commit it came from (see dcs-git).
+/// records the commit it came from (see dcs-git). With `external_scripts`
+/// the `.miz` runs the scripts from the repository's `scripts/` folder.
 #[tauri::command]
-fn build_miz(state: tauri::State<'_, AppState>, to: String) -> Result<BuildView, String> {
+fn build_miz(
+    state: tauri::State<'_, AppState>,
+    to: String,
+    external_scripts: Option<bool>,
+) -> Result<BuildView, String> {
     let dirty = with_doc(&state, |doc| Ok(doc.dirty()))?;
     if dirty {
         return Err("save the mission first".to_owned());
@@ -1051,7 +1056,14 @@ fn build_miz(state: tauri::State<'_, AppState>, to: String) -> Result<BuildView,
     let root = repo_root(&state)?;
     let repo = dcs_repo::RepoFiles::load(&root).map_err(|e| e.to_string())?;
     let local = dcs_repo::LocalState::load(&root).map_err(|e| e.to_string())?;
-    let built = dcs_repo::build(&repo, &local).map_err(|e| e.to_string())?;
+    let options = dcs_repo::BuildOptions {
+        external_scripts: external_scripts
+            .unwrap_or(false)
+            .then(|| std::path::absolute(&root).map(|r| r.join("scripts")))
+            .transpose()
+            .map_err(|e| e.to_string())?,
+    };
+    let built = dcs_repo::build_with(&repo, &local, &options).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&to);
     built
         .miz
@@ -1064,6 +1076,255 @@ fn build_miz(state: tauri::State<'_, AppState>, to: String) -> Result<BuildView,
         Err(e) => warnings.push(format!("could not record the build in git: {e}")),
     }
     Ok(BuildView { path: to, warnings })
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptView {
+    pub name: String,
+    pub size: usize,
+    /// Indexes of the trigger rules that load it.
+    pub loaded_by: Vec<usize>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleView {
+    pub index: usize,
+    pub comment: String,
+    /// Plain words: "mission start", "once", "on event dead", ...
+    pub when: String,
+    pub conditions: bool,
+    pub scripts: Vec<String>,
+    pub other_actions: usize,
+    /// Framework key for rules dcsm manages.
+    pub framework: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameworkView {
+    pub key: String,
+    pub title: String,
+    pub summary: String,
+    pub homepage: String,
+    /// Rule label (`MOOSE 2.9.19`) when installed.
+    pub installed: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptsView {
+    /// The repository's scripts folder; None for a mission from a `.miz`
+    /// that has not been saved as a repository yet.
+    pub folder: Option<String>,
+    pub scripts: Vec<ScriptView>,
+    pub rules: Vec<RuleView>,
+    pub rule_count: usize,
+    pub frameworks: Vec<FrameworkView>,
+    pub state: DocState,
+}
+
+fn rule_when(kind: &str, event: &str) -> String {
+    match (kind, event) {
+        (_, e) if !e.is_empty() => format!("on event {e}"),
+        ("triggerStart", _) => "mission start".to_owned(),
+        ("triggerOnce", _) => "once".to_owned(),
+        ("triggerContinious", _) => "repeatedly".to_owned(),
+        ("triggerFront", _) => "when switched on".to_owned(),
+        (k, _) => k.to_owned(),
+    }
+}
+
+fn scripts_view(doc: &mut Document) -> Result<ScriptsView, String> {
+    doc.refresh_scripts();
+    let repo = doc.repo();
+    let s = dcs_repo::scripts::list(repo).map_err(|e| e.to_string())?;
+    let frameworks = dcs_frameworks::installed(repo).map_err(|e| e.to_string())?;
+    Ok(ScriptsView {
+        folder: match &doc.source {
+            Source::Repo(root) => Some(root.join("scripts").to_string_lossy().into_owned()),
+            Source::Miz(_) => None,
+        },
+        scripts: s
+            .scripts
+            .iter()
+            .map(|sc| ScriptView {
+                size: repo
+                    .get(&format!("scripts/{}", sc.name))
+                    .or_else(|| repo.get(&format!("files/l10n/DEFAULT/{}", sc.name)))
+                    .map_or(0, <[u8]>::len),
+                name: sc.name.clone(),
+                loaded_by: sc.loaded_by.clone(),
+            })
+            .collect(),
+        rules: s
+            .rules
+            .iter()
+            .map(|r| RuleView {
+                index: r.index,
+                comment: r.comment.clone(),
+                when: rule_when(&r.kind, &r.event),
+                conditions: r.conditions,
+                scripts: r.scripts.clone(),
+                other_actions: r.other_actions,
+                framework: r.managed().map(str::to_owned),
+            })
+            .collect(),
+        rule_count: s.rule_count,
+        frameworks: dcs_frameworks::ALL
+            .iter()
+            .map(|f| FrameworkView {
+                key: f.key.to_owned(),
+                title: f.title.to_owned(),
+                summary: f.summary.to_owned(),
+                homepage: f.homepage.to_owned(),
+                installed: frameworks
+                    .iter()
+                    .find(|(k, _)| k == f.key)
+                    .map(|(_, l)| l.clone()),
+            })
+            .collect(),
+        state: doc_state(doc),
+    })
+}
+
+/// The mission's scripts, the trigger rules that load them and the frameworks.
+#[tauri::command]
+fn mission_scripts(state: tauri::State<'_, AppState>) -> Result<ScriptsView, String> {
+    with_doc(&state, scripts_view)
+}
+
+/// Downloads a framework's current release and adds it (or updates it).
+#[tauri::command]
+async fn add_framework(
+    state: tauri::State<'_, AppState>,
+    key: String,
+) -> Result<ScriptsView, String> {
+    let framework = dcs_frameworks::find(&key).ok_or_else(|| format!("unknown framework {key}"))?;
+    // Off the lock: the download takes seconds.
+    let download =
+        tauri::async_runtime::spawn_blocking(move || dcs_frameworks::download(framework))
+            .await
+            .map_err(|e| e.to_string())??;
+    with_doc(&state, |doc| {
+        let verb = if dcs_frameworks::installed(doc.repo())
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|(k, _)| k == framework.key)
+        {
+            "Update"
+        } else {
+            "Add"
+        };
+        doc.edit_files(format!("{verb} {}", download.label), |repo| {
+            dcs_frameworks::install(repo, &download).map_err(|e| e.to_string())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// Removes a framework: its trigger rule and its files.
+#[tauri::command]
+fn remove_framework(state: tauri::State<'_, AppState>, key: String) -> Result<ScriptsView, String> {
+    let framework = dcs_frameworks::find(&key).ok_or_else(|| format!("unknown framework {key}"))?;
+    with_doc(&state, |doc| {
+        doc.edit_files(format!("Remove {}", framework.title), |repo| {
+            dcs_frameworks::remove(repo, framework).map_err(|e| e.to_string())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// Creates `scripts/<name>.lua`, loaded at mission start after all other rules.
+#[tauri::command]
+fn new_script(state: tauri::State<'_, AppState>, name: String) -> Result<ScriptsView, String> {
+    let name = name.trim();
+    let name = if name.to_ascii_lowercase().ends_with(".lua") {
+        name.to_owned()
+    } else {
+        format!("{name}.lua")
+    };
+    if name.len() <= 4 || name.contains(['/', '\\', ':', '"', '*', '?', '<', '>', '|']) {
+        return Err(format!("'{name}' is not a valid file name"));
+    }
+    with_doc(&state, |doc| {
+        let text = format!(
+            "-- {name}: runs at mission start (DCS trigger \"{}\").\n\
+             -- Build with external scripts to run it from the repository while you edit\n\
+             -- it: restart the mission in DCS to load your changes.\n\n\
+             env.info(\"{name} loaded\")\n",
+            &name[..name.len() - 4]
+        );
+        doc.edit_files(format!("New script {name}"), |repo| {
+            dcs_repo::scripts::new_script(repo, &name, &text).map_err(|e| e.to_string())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// Removes trigger rule `index` (1-based); the script files stay.
+#[tauri::command]
+fn remove_script_rule(
+    state: tauri::State<'_, AppState>,
+    index: usize,
+) -> Result<ScriptsView, String> {
+    with_doc(&state, |doc| {
+        let label = dcs_repo::scripts::list(doc.repo())
+            .ok()
+            .and_then(|s| s.rules.into_iter().find(|r| r.index == index))
+            .map_or_else(|| format!("rule {index}"), |r| r.comment);
+        doc.edit_files(format!("Remove trigger {label}"), |repo| {
+            dcs_repo::scripts::remove_rule(repo, index).map_err(|e| e.to_string())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// Opens the mission repository in VS Code (`code`), or with `file` that
+/// script in it. Falls back to the file manager without VS Code.
+#[tauri::command]
+fn open_in_vscode(state: tauri::State<'_, AppState>, file: Option<String>) -> Result<(), String> {
+    let root = repo_root(&state)?;
+    let mut args = vec![root.to_string_lossy().into_owned()];
+    if let Some(f) = file {
+        if f.contains(['/', '\\']) || f.contains("..") {
+            return Err(format!("not a script name: {f}"));
+        }
+        args.push(root.join("scripts").join(f).to_string_lossy().into_owned());
+    }
+    // `code` is a .cmd script on Windows: run it through cmd, if it exists.
+    let found = if cfg!(windows) {
+        std::process::Command::new("where").arg("code").output()
+    } else {
+        std::process::Command::new("which").arg("code").output()
+    }
+    .is_ok_and(|o| o.status.success());
+    let spawned = if !found {
+        Err(std::io::Error::other("VS Code not found"))
+    } else if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "code"])
+            .args(&args)
+            .spawn()
+    } else {
+        std::process::Command::new("code").args(&args).spawn()
+    };
+    match spawned {
+        Ok(_) => Ok(()),
+        Err(_) => {
+            let opener = if cfg!(windows) {
+                "explorer"
+            } else {
+                "xdg-open"
+            };
+            std::process::Command::new(opener)
+                .arg(root.join("scripts"))
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("VS Code (code) not found, and no file manager: {e}"))
+        }
+    }
 }
 
 /// A road or railway: points `[east, north]`.
@@ -1286,6 +1547,12 @@ pub fn run() {
             set_start,
             set_parking,
             build_miz,
+            mission_scripts,
+            add_framework,
+            remove_framework,
+            new_script,
+            remove_script_rule,
+            open_in_vscode,
             map_features,
             move_unit,
             unit_modules,

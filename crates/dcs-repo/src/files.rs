@@ -7,7 +7,7 @@ use crate::{MANIFEST, Result, invalid};
 
 /// Folders owned by the repository format. `save` replaces them completely;
 /// everything else in the repository (README, .git, ...) is left alone.
-pub const MANAGED_DIRS: [&str; 3] = ["data", "files", "groups"];
+pub const MANAGED_DIRS: [&str; 4] = ["data", "files", "groups", "scripts"];
 
 /// The repository content: relative path (with `/`) to bytes.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -139,10 +139,28 @@ fn remove_empty_dirs(dir: &Path) -> Result<bool> {
     Ok(empty)
 }
 
+/// Lua language server settings for a mission repository.
+const LUARC: &str = r#"{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "runtime.version": "Lua 5.1",
+  "workspace.ignoreDir": [".dcsm", "data", "files", "groups"],
+  "workspace.preloadFileSize": 10000,
+  "diagnostics.globals": [
+    "env", "timer", "land", "atmosphere", "world", "coalition", "trigger", "coord",
+    "missionCommands", "AI", "Object", "CoalitionObject", "Unit", "Group", "StaticObject",
+    "Airbase", "Weapon", "SceneryObject", "Spot", "Controller", "radio", "net",
+    "Disposition", "VoiceChat", "country", "lfs", "io", "os"
+  ]
+}
+"#;
+
 /// Creates git settings for a mission repository, if missing:
 /// - `.gitignore`: keep per-user state (`.dcsm/`) out of git;
 /// - `.gitattributes`: LF line endings for generated files, and no line-ending
-///   conversion for `files/` (resources must stay byte-identical).
+///   conversion for `files/` and `scripts/` (resources must stay byte-identical);
+/// - `.luarc.json`: settings for the Lua language server (VS Code's Lua
+///   extension): Lua 5.1 and DCS's global objects, so scripts in `scripts/`
+///   are checked without false warnings.
 ///
 /// Existing files are only extended, never rewritten.
 pub fn ensure_git_files(root: &Path) -> Result<()> {
@@ -164,6 +182,13 @@ pub fn ensure_git_files(root: &Path) -> Result<()> {
     let attributes = root.join(".gitattributes");
     ensure_line(&attributes, "* text=auto eol=lf", |l| l.starts_with("* "))?;
     ensure_line(&attributes, "/files/** -text", |l| l.starts_with("/files/"))?;
+    ensure_line(&attributes, "/scripts/** -text", |l| {
+        l.starts_with("/scripts/")
+    })?;
+    let luarc = root.join(".luarc.json");
+    if !luarc.exists() {
+        std::fs::write(luarc, LUARC)?;
+    }
     Ok(())
 }
 

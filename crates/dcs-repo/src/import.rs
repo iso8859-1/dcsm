@@ -28,6 +28,28 @@ pub fn import(miz: &Miz, previous: Option<&RepoFiles>) -> Result<(RepoFiles, Loc
         {
             return Err(invalid(format!("unsafe entry name in .miz: '{name}'")));
         }
+        if let Some(script) = crate::scripts::script_entry(name) {
+            let data = if crate::scripts::is_stub(data) {
+                // Built with external scripts: the script itself is in the
+                // repository it was built from.
+                previous
+                    .and_then(|p| {
+                        p.get(&format!("scripts/{script}"))
+                            .or_else(|| p.get(&format!("files/{name}")))
+                    })
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "{name} only loads scripts/{script} from the repository the .miz was \
+                             built from (built with external scripts): import it into that repository"
+                        ))
+                    })?
+            } else {
+                data.to_vec()
+            };
+            repo.insert(format!("scripts/{script}"), data);
+            continue;
+        }
         if !dcs_miz::is_lua_data_entry(name) {
             repo.insert(format!("files/{name}"), data);
             continue;

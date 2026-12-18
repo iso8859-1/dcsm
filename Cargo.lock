@@ -636,6 +636,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcs-frameworks"
+version = "0.1.0"
+dependencies = [
+ "dcs-repo",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "dcs-git"
 version = "0.1.0"
 dependencies = [
@@ -687,6 +696,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dcs-frameworks",
  "dcs-git",
  "dcs-lua",
  "dcs-miz",
@@ -699,6 +709,7 @@ dependencies = [
 name = "dcsm-editor"
 version = "0.1.0"
 dependencies = [
+ "dcs-frameworks",
  "dcs-git",
  "dcs-lua",
  "dcs-miz",

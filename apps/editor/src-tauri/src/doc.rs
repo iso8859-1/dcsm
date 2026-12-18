@@ -36,14 +36,20 @@ struct Edit {
     /// group has no before, a deleted one no after.
     changes: Vec<Change>,
     /// Other repository files changed with it (e.g. `data/mission.lua` for a
-    /// country's first group): path, before, after.
-    data: Vec<(String, Vec<u8>, Vec<u8>)>,
+    /// country's first group): path, before, after (None: no such file).
+    data: Vec<FileChange>,
 }
+
+type FileChange = (String, Option<Vec<u8>>, Option<Vec<u8>>);
 
 pub struct Document {
     pub source: Source,
     pub theatre: String,
     repo: RepoFiles,
+    /// The repository as last loaded or saved: saving writes only what the
+    /// editor changed since, so files changed outside the editor meanwhile
+    /// (scripts in VS Code, a git pull) are kept.
+    base: RepoFiles,
     /// Only for a mission imported from a `.miz`: its local editor state.
     local: Option<LocalState>,
     /// Groups by repository file.
@@ -570,6 +576,7 @@ impl Document {
         Ok(Document {
             source,
             theatre,
+            base: repo.clone(),
             repo,
             local,
             groups,
@@ -741,7 +748,7 @@ impl Document {
         &mut self,
         label: String,
         changes: Vec<Change>,
-        data: Vec<(String, Vec<u8>, Vec<u8>)>,
+        data: Vec<FileChange>,
     ) -> Vec<String> {
         let mut changes = changes;
         for (before, after) in &mut changes {
@@ -752,18 +759,14 @@ impl Document {
         let files = self.set_groups(changes.iter().map(|(b, a)| (b.as_ref(), a.as_ref())));
         let mut data = data;
         for (path, _, after) in &data {
-            self.repo.insert(path.clone(), after.clone());
+            self.set_file(path, after.as_ref());
         }
         // Data the DCS editor derives from the groups when saving.
         for (path, text) in self.derived(&changes) {
-            let old = self
-                .repo
-                .text(&path)
-                .map(|t| t.as_bytes().to_vec())
-                .unwrap_or_default();
+            let old = self.repo.get(&path).map(<[u8]>::to_vec);
             match data.iter_mut().find(|(p, ..)| *p == path) {
-                Some(entry) => entry.2 = text.clone().into_bytes(),
-                None => data.push((path.clone(), old, text.clone().into_bytes())),
+                Some(entry) => entry.2 = Some(text.clone().into_bytes()),
+                None => data.push((path.clone(), old, Some(text.clone().into_bytes()))),
             }
             self.repo.insert(path, text.into_bytes());
         }
@@ -801,6 +804,80 @@ impl Document {
         files
     }
 
+    fn set_file(&mut self, path: &str, data: Option<&Vec<u8>>) {
+        match data {
+            Some(d) => self.repo.insert(path, d.clone()),
+            None => {
+                self.repo.remove(path);
+            }
+        }
+    }
+
+    /// The repository content (groups as last saved; see `groups`).
+    pub fn repo(&self) -> &RepoFiles {
+        &self.repo
+    }
+
+    /// Takes in script files changed outside the editor (new, edited or
+    /// deleted in `scripts/`) that the editor itself has not changed.
+    pub fn refresh_scripts(&mut self) {
+        let Source::Repo(root) = &self.source else {
+            return;
+        };
+        let Ok(disk) = RepoFiles::load(root) else {
+            return;
+        };
+        let paths: BTreeSet<String> = disk
+            .under("scripts")
+            .chain(self.base.under("scripts"))
+            .map(|(rel, _)| format!("scripts/{rel}"))
+            .collect();
+        for path in paths {
+            if self.repo.get(&path) != self.base.get(&path) {
+                continue; // changed in the editor
+            }
+            match disk.get(&path) {
+                Some(d) => {
+                    self.repo.insert(path.clone(), d.to_vec());
+                    self.base.insert(path, d.to_vec());
+                }
+                None => {
+                    self.repo.remove(&path);
+                    self.base.remove(&path);
+                }
+            }
+        }
+    }
+
+    /// An undoable change of repository files other than groups (scripts,
+    /// triggers): `f` changes a copy of the repository.
+    pub fn edit_files<T>(
+        &mut self,
+        label: String,
+        f: impl FnOnce(&mut RepoFiles) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.refresh_scripts();
+        let mut after = self.repo.clone();
+        let out = f(&mut after)?;
+        let paths: BTreeSet<&String> = self.repo.files.keys().chain(after.files.keys()).collect();
+        let data: Vec<FileChange> = paths
+            .into_iter()
+            .filter(|p| !p.starts_with("groups/"))
+            .filter(|p| self.repo.get(p) != after.get(p))
+            .map(|p| {
+                (
+                    p.clone(),
+                    self.repo.get(p).map(<[u8]>::to_vec),
+                    after.get(p).map(<[u8]>::to_vec),
+                )
+            })
+            .collect();
+        if !data.is_empty() {
+            self.record_with_data(label, Vec::new(), data);
+        }
+        Ok(out)
+    }
+
     /// Undoes the newest edit; returns the affected files.
     pub fn undo(&mut self) -> Vec<String> {
         let Some(edit) = self.undo.pop() else {
@@ -813,7 +890,7 @@ impl Document {
                 .map(|(b, a)| (a.as_ref(), b.as_ref())),
         );
         for (path, before, _) in &edit.data {
-            self.repo.insert(path.clone(), before.clone());
+            self.set_file(path, before.as_ref());
         }
         self.redo.push(edit);
         files
@@ -826,7 +903,7 @@ impl Document {
         };
         let files = self.set_groups(edit.changes.iter().map(|(b, a)| (b.as_ref(), a.as_ref())));
         for (path, _, after) in &edit.data {
-            self.repo.insert(path.clone(), after.clone());
+            self.set_file(path, after.as_ref());
         }
         self.undo.push(edit);
         files
@@ -1648,7 +1725,7 @@ impl Document {
                 .filter(|id| self.coalition_ids().contains(&(side.to_owned(), *id)))
                 .ok_or_else(|| format!("{country} is not a country of {side} in this mission"))?;
             let (before, after) = self.with_country(side, id, country)?;
-            data.push((MISSION.to_owned(), before, after));
+            data.push((MISSION.to_owned(), Some(before), Some(after)));
         }
         // The country's folder as the repository has it, else as import names it.
         let dir = self
@@ -1921,9 +1998,36 @@ impl Document {
             }
         }
         let new_repo = to.is_some() && !RepoFiles::is_repo(&root);
-        if new_repo || written > 0 {
-            self.repo.save(&root).map_err(|e| e.to_string())?;
+        if to.is_some() {
+            if new_repo || written > 0 {
+                self.repo.save(&root).map_err(|e| e.to_string())?;
+            }
+        } else {
+            // Only what the editor changed, on top of the folder as it is now.
+            let paths: BTreeSet<String> = self
+                .repo
+                .files
+                .keys()
+                .chain(self.base.files.keys())
+                .filter(|p| self.repo.get(p) != self.base.get(p))
+                .cloned()
+                .collect();
+            written = paths.len();
+            if written > 0 {
+                let mut disk = RepoFiles::load(&root).map_err(|e| e.to_string())?;
+                for p in &paths {
+                    match self.repo.get(p) {
+                        Some(d) => disk.insert(p.clone(), d.to_vec()),
+                        None => {
+                            disk.remove(p);
+                        }
+                    }
+                }
+                disk.save(&root).map_err(|e| e.to_string())?;
+                self.repo = disk;
+            }
         }
+        self.base = self.repo.clone();
         if let Some(local) = &self.local
             && to.is_some()
         {
@@ -2965,6 +3069,41 @@ mod tests {
         let saved = std::fs::read_to_string(dir.join(MISSION)).unwrap();
         assert!(saved.contains("name = \"Georgia\""));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scripts_edited_outside_survive_saving() {
+        let dir = repo_dir("scripts");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(
+            dir.join("data/mission.lua"),
+            "mission = {\n    maxDictId = 0,\n}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(dir.join("scripts/a.lua"), "-- a").unwrap();
+        let mut doc = Document::open(&dir).unwrap();
+        // Edited and added in VS Code after opening.
+        std::fs::write(dir.join("scripts/a.lua"), "-- a, edited").unwrap();
+        std::fs::write(dir.join("scripts/b.lua"), "-- b").unwrap();
+        doc.edit_files("New script".into(), |repo| {
+            dcs_repo::scripts::new_script(repo, "c.lua", "-- c").map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(doc.dirty());
+        doc.save(None).unwrap();
+        let read = |f: &str| std::fs::read_to_string(dir.join("scripts").join(f)).unwrap();
+        assert_eq!(read("a.lua"), "-- a, edited");
+        assert_eq!(read("b.lua"), "-- b");
+        assert_eq!(read("c.lua"), "-- c");
+        let mission = std::fs::read_to_string(dir.join("data/mission.lua")).unwrap();
+        assert!(mission.contains("ResKey_Action_1"), "{mission}");
+        // Undo removes the new script again.
+        doc.undo();
+        doc.save(None).unwrap();
+        assert!(!dir.join("scripts/c.lua").exists());
+        assert_eq!(read("a.lua"), "-- a, edited");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
