@@ -209,10 +209,8 @@ end
 -- Only objects inside the area are written (tiles share no objects).
 --
 -- Roads and railways: DCS has no list of them, only the closest road point
--- and a route along roads. The centre of each grid cell is moved to the
--- closest road (cells with none within a cell size are left out), and
--- neighbouring cells are joined by DCS's route between their road points,
--- unless it is a detour. Routes are written as
+-- and a route along roads; traced from grid cells (see road_steps). Routes
+-- are written as
 --   r <roads|railroads> <x> <z> <x> <z> ...
 -- Cells along the far edges are joined to the next tile's first cells, so
 -- tiles connect; the import removes what overlaps.
@@ -243,6 +241,258 @@ local function measure(id, p, pos)
     local front, back, right, left = extent(1, 0), extent(-1, 0), extent(0, 1), extent(0, -1)
     if front + back < 1 and right + left < 1 then return nil end
     return { -back, 0, -left, front, 0, right }
+end
+
+-- Roads or railways of one kind in the area of grid `g`, in two passes.
+--
+-- Coarse: the centre of each grid cell is moved to the closest road (cells
+-- with none within a cell size are left out), and neighbouring cells are
+-- joined by DCS's route between their road points, unless it is a detour.
+--
+-- Fine: each coarse cell with a road nearby is sampled again in ROAD_SUB x
+-- ROAD_SUB cells. A cell's closest road is only one road, so the coarse
+-- pass misses roads that are never the closest to a cell centre (side
+-- roads, the second track of a railway); the fine samples find them. Fine
+-- samples on a road already traced add nothing; the others are joined to
+-- their fine neighbours by routes, which links them into the network.
+local ROAD_SUB = 4
+-- A road point this close to a traced route is on it: routes on roads are
+-- driving paths in the right-hand lane (the other lane is 3 to 5 m off);
+-- railways have no lanes, but double tracks 4 to 5 m apart.
+local ROAD_KNOWN = { roads = 5.5, railroads = 1.5 }
+
+local function road_steps(g, out, run, kind)
+    -- Traced routes, as segments in a hash of HASH-metre cells.
+    local HASH = 50
+    local segs = {}
+    local function hkey(x, z) return math.floor(x / HASH) * 1048576 + math.floor(z / HASH) end
+    local function add_route(path)
+        for m = 2, #path do
+            local a, b = path[m - 1], path[m]
+            local seg = { a.x, a.y, b.x, b.y }
+            local len = math.sqrt((b.x - a.x) ^ 2 + (b.y - a.y) ^ 2)
+            local n = math.max(1, math.ceil(len / (HASH / 2)))
+            local added = {}
+            for k = 0, n do
+                local t = k / n
+                local key = hkey(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+                if not added[key] then
+                    added[key] = true
+                    local list = segs[key]
+                    if not list then list = {}; segs[key] = list end
+                    list[#list + 1] = seg
+                end
+            end
+        end
+    end
+    local near = ROAD_KNOWN[kind]
+    local function known(x, z)
+        for di = -1, 1 do
+            for dj = -1, 1 do
+                local list = segs[hkey(x + di * HASH, z + dj * HASH)]
+                if list then
+                    for _, sg in ipairs(list) do
+                        local dx, dz = sg[3] - sg[1], sg[4] - sg[2]
+                        local l2 = dx * dx + dz * dz
+                        local t = 0
+                        if l2 > 0 then t = math.max(0, math.min(1, ((x - sg[1]) * dx + (z - sg[2]) * dz) / l2)) end
+                        local px, pz = sg[1] + t * dx - x, sg[2] + t * dz - z
+                        if px * px + pz * pz <= near * near then return true end
+                    end
+                end
+            end
+        end
+        return false
+    end
+    -- Writes DCS's route from a to b unless it is a detour; true if written.
+    local function route(a, b)
+        local d = math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2)
+        local ok, path = pcall(land.findPathOnRoads, kind, a[1], a[2], b[1], b[2])
+        if not (ok and type(path) == 'table' and #path >= 2) then return false end
+        local len, pts = 0, {}
+        for m, q in ipairs(path) do
+            if m > 1 then
+                local r = path[m - 1]
+                len = len + math.sqrt((q.x - r.x) ^ 2 + (q.y - r.y) ^ 2)
+            end
+            pts[#pts + 1] = string.format('%.1f %.1f', q.x, q.y)
+        end
+        -- A long detour means the points are not directly connected.
+        if len > 2.5 * d + 200 then return false end
+        out:write('r ', kind, ' ', table.concat(pts, ' '), '\n')
+        add_route(path)
+        return true
+    end
+    local function wet(x, z)
+        local s = getSurfaceType({ x = x, y = z })
+        return s == land.SurfaceType.WATER or s == land.SurfaceType.SHALLOW_WATER
+    end
+    -- The closest road point to (cx, cz), if within `reach` on both axes.
+    local function closest(cx, cz, reach)
+        local ok, rx, rz = pcall(land.getClosestPointOnRoads, kind, cx, cz)
+        if ok and type(rx) == 'number' and math.abs(rx - cx) <= reach and math.abs(rz - cz) <= reach then
+            return { rx, rz }
+        end
+    end
+
+    -- Coarse road point per cell (one extra row and column: the next
+    -- tile's). Far from any road DCS takes long to find the closest one, so
+    -- a tile whose centre has no road within its reach is skipped, and so
+    -- are cells over water.
+    local snapped, i, j = {}, 0, 0
+    local any = nil
+    run(function()
+        if any == nil then
+            local cx, cz = g.x0 + g.nx * g.step / 2, g.z0 + g.nz * g.step / 2
+            any = closest(cx, cz, math.max(g.nx, g.nz) * g.step * 0.75 + g.step) ~= nil
+            if not any then
+                log('no ' .. kind .. ' in this tile')
+                return true
+            end
+            return false
+        end
+        local budget = 25
+        while i <= g.nx and budget > 0 do
+            local cx, cz = g.x0 + (i + 0.5) * g.step, g.z0 + (j + 0.5) * g.step
+            if not wet(cx, cz) then
+                snapped[i * (g.nz + 1) + j] = closest(cx, cz, g.step)
+                budget = budget - 1
+            end
+            j = j + 1
+            if j > g.nz then
+                j, i = 0, i + 1
+                if i % 10 == 0 then
+                    msg(string.format('%s%s: finding roads %d%%', job_label, kind, math.floor(100 * i / (g.nx + 1))), 5)
+                end
+            end
+        end
+        if i > g.nx then
+            log(kind .. ': road points found')
+            return true
+        end
+        return false
+    end)
+    -- Coarse routes to the neighbours in +x and +z.
+    local pi, pj, routes = 0, 0, 0
+    local seen = {}
+    run(function()
+        if not any then return true end
+        local budget = 6
+        while pi < g.nx and budget > 0 do
+            local a = snapped[pi * (g.nz + 1) + pj]
+            if a then
+                for _, n in ipairs({ { pi + 1, pj }, { pi, pj + 1 } }) do
+                    local bpt = snapped[n[1] * (g.nz + 1) + n[2]]
+                    local key = bpt and string.format('%.0f %.0f %.0f %.0f', a[1], a[2], bpt[1], bpt[2])
+                    if bpt and not seen[key] then
+                        seen[key] = true
+                        local d = math.sqrt((a[1] - bpt[1]) ^ 2 + (a[2] - bpt[2]) ^ 2)
+                        if d > 1 and d < 3 * g.step then
+                            budget = budget - 1
+                            if route(a, bpt) then routes = routes + 1 end
+                        end
+                    end
+                end
+            end
+            pj = pj + 1
+            if pj >= g.nz then pj, pi = 0, pi + 1 end
+        end
+        msg(string.format('%s%s: %d%%', job_label, kind, math.floor(100 * pi / g.nx)), 5)
+        if pi >= g.nx then
+            log(routes .. ' ' .. kind .. ' routes')
+            return true
+        end
+        return false
+    end)
+
+    -- Fine road points: in coarse cells with a road within a cell size of
+    -- their centre (others have none inside), including the extra row and
+    -- column (so that new roads cross tile edges). Fine cell (fi, fj);
+    -- `fine` holds { x, z, new }.
+    local fstep, fnx, fnz = g.step / ROAD_SUB, (g.nx + 1) * ROAD_SUB, (g.nz + 1) * ROAD_SUB
+    local fine = {}
+    local ci, cj, sub = 0, 0, 0
+    local found, new = 0, 0
+    run(function()
+        if not any then return true end
+        local budget = 25
+        while ci <= g.nx and budget > 0 do
+            if snapped[ci * (g.nz + 1) + cj] then
+                local a, b = math.floor(sub / ROAD_SUB), sub % ROAD_SUB
+                local fi, fj = ci * ROAD_SUB + a, cj * ROAD_SUB + b
+                local cx, cz = g.x0 + (fi + 0.5) * fstep, g.z0 + (fj + 0.5) * fstep
+                if not wet(cx, cz) then
+                    local p = closest(cx, cz, fstep)
+                    budget = budget - 1
+                    if p then
+                        found = found + 1
+                        p[3] = not known(p[1], p[2])
+                        if p[3] then new = new + 1 end
+                        fine[fi * fnz + fj] = p
+                    end
+                end
+                sub = sub + 1
+            else
+                sub = ROAD_SUB * ROAD_SUB
+            end
+            if sub >= ROAD_SUB * ROAD_SUB then
+                sub, cj = 0, cj + 1
+                if cj > g.nz then
+                    cj, ci = 0, ci + 1
+                    if ci % 5 == 0 then
+                        msg(string.format('%s%s: finding more roads %d%%', job_label, kind, math.floor(100 * ci / g.nx)), 5)
+                    end
+                end
+            end
+        end
+        if ci > g.nx then
+            log(string.format('%s: %d fine road points, %d off the traced roads', kind, found, new))
+            return true
+        end
+        return false
+    end)
+    -- Fine routes: from each new point to its fine neighbours (all eight:
+    -- a road may cross a cell corner), each pair once.
+    local fi, fj, froutes = 0, 0, 0
+    run(function()
+        if not any then return true end
+        local budget = 6
+        while fi < fnx and budget > 0 do
+            local a = fine[fi * fnz + fj]
+            if a and a[3] then
+                for di = -1, 1 do
+                    for dj = -1, 1 do
+                        local ni, nj = fi + di, fj + dj
+                        local b = (di ~= 0 or dj ~= 0) and ni >= 0 and nj >= 0 and ni < fnx and nj < fnz
+                            and fine[ni * fnz + nj]
+                        -- A pair of new points once (from the first).
+                        local first = not (b and b[3]) or ni * fnz + nj > fi * fnz + fj
+                        -- Skip if a's point is now on a traced route (an
+                        -- earlier fine route passed it) and so is b's.
+                        if b and first then
+                            local d = math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2)
+                            if d > 1 and not (known(a[1], a[2]) and known(b[1], b[2])) then
+                                budget = budget - 1
+                                if route(a, b) then froutes = froutes + 1 end
+                            end
+                        end
+                    end
+                end
+            end
+            fj = fj + 1
+            if fj >= fnz then
+                fj, fi = 0, fi + 1
+                if fi % 20 == 0 then
+                    msg(string.format('%s%s: joining more roads %d%%', job_label, kind, math.floor(100 * fi / fnx)), 5)
+                end
+            end
+        end
+        if fi >= fnx then
+            log(froutes .. ' more ' .. kind .. ' routes')
+            return true
+        end
+        return false
+    end)
 end
 
 local function feature_steps(g, out, run)
@@ -306,95 +556,7 @@ local function feature_steps(g, out, run)
     end)
 
     for _, kind in ipairs({ 'roads', 'railroads' }) do
-        -- Road point per cell (one extra row and column: the next tile's).
-        -- Far from any road DCS takes long to find the closest one, so a
-        -- tile whose centre has no road within its reach is skipped, and so
-        -- are cells over water.
-        local snapped, i, j = {}, 0, 0
-        local any = nil
-        run(function()
-            if any == nil then
-                local cx, cz = g.x0 + g.nx * g.step / 2, g.z0 + g.nz * g.step / 2
-                local reach = math.max(g.nx, g.nz) * g.step * 0.75 + g.step
-                local ok, rx, rz = pcall(land.getClosestPointOnRoads, kind, cx, cz)
-                any = ok and type(rx) == 'number' and math.abs(rx - cx) <= reach and math.abs(rz - cz) <= reach
-                if not any then
-                    log('no ' .. kind .. ' in this tile')
-                    return true
-                end
-                return false
-            end
-            local budget = 25
-            while i <= g.nx and budget > 0 do
-                local cx, cz = g.x0 + (i + 0.5) * g.step, g.z0 + (j + 0.5) * g.step
-                local s = getSurfaceType({ x = cx, y = cz })
-                if s ~= land.SurfaceType.WATER and s ~= land.SurfaceType.SHALLOW_WATER then
-                    local ok, rx, rz = pcall(land.getClosestPointOnRoads, kind, cx, cz)
-                    if ok and type(rx) == 'number' and math.abs(rx - cx) <= g.step and math.abs(rz - cz) <= g.step then
-                        snapped[i * (g.nz + 1) + j] = { rx, rz }
-                    end
-                    budget = budget - 1
-                end
-                j = j + 1
-                if j > g.nz then
-                    j, i = 0, i + 1
-                    if i % 10 == 0 then
-                        msg(string.format('%s%s: finding roads %d%%', job_label, kind, math.floor(100 * i / (g.nx + 1))), 5)
-                    end
-                end
-            end
-            if i > g.nx then
-                log(kind .. ': road points found')
-                return true
-            end
-            return false
-        end)
-        -- Routes to the neighbours in +x and +z.
-        local pi, pj, routes = 0, 0, 0
-        local seen = {}
-        run(function()
-            local budget = 6
-            while pi < g.nx and budget > 0 do
-                local a = snapped[pi * (g.nz + 1) + pj]
-                if a then
-                    for _, n in ipairs({ { pi + 1, pj }, { pi, pj + 1 } }) do
-                        local bpt = snapped[n[1] * (g.nz + 1) + n[2]]
-                        local key = bpt and string.format('%.0f %.0f %.0f %.0f', a[1], a[2], bpt[1], bpt[2])
-                        if bpt and not seen[key] then
-                            seen[key] = true
-                            local d = math.sqrt((a[1] - bpt[1]) ^ 2 + (a[2] - bpt[2]) ^ 2)
-                            if d > 1 and d < 3 * g.step then
-                                budget = budget - 1
-                                local ok, path = pcall(land.findPathOnRoads, kind, a[1], a[2], bpt[1], bpt[2])
-                                if ok and type(path) == 'table' and #path >= 2 then
-                                    local len, pts = 0, {}
-                                    for m, q in ipairs(path) do
-                                        if m > 1 then
-                                            local r = path[m - 1]
-                                            len = len + math.sqrt((q.x - r.x) ^ 2 + (q.y - r.y) ^ 2)
-                                        end
-                                        pts[#pts + 1] = string.format('%.1f %.1f', q.x, q.y)
-                                    end
-                                    -- A long detour means the cells are not directly connected.
-                                    if len <= 2.5 * d + 200 then
-                                        out:write('r ', kind, ' ', table.concat(pts, ' '), '\n')
-                                        routes = routes + 1
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-                pj = pj + 1
-                if pj >= g.nz then pj, pi = 0, pi + 1 end
-            end
-            msg(string.format('%s%s: %d%%', job_label, kind, math.floor(100 * pi / g.nx)), 5)
-            if pi >= g.nx then
-                log(routes .. ' ' .. kind .. ' routes')
-                return true
-            end
-            return false
-        end)
+        road_steps(g, out, run, kind)
     end
 end
 

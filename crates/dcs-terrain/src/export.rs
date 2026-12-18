@@ -91,8 +91,9 @@ const SECONDS_PER_OBJECT_ID: f64 = 1e-6;
 /// Map features: road search grid and tile size.
 pub const FEATURE_STEP: f64 = 1000.0;
 pub const FEATURE_TILE: f64 = 50_000.0;
-/// Seconds per road search cell (two routes at about 7 ms, where there are roads).
-const SECONDS_PER_FEATURE_CELL: f64 = 0.008;
+/// Seconds per road search cell, at most (two routes at about 7 ms where
+/// there are roads, and the 250 m samples of the second pass).
+const SECONDS_PER_FEATURE_CELL: f64 = 0.02;
 
 /// Tile size in metres for a resolution: the largest of a few round sizes
 /// that keeps a tile at a minute or two of sampling.

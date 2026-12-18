@@ -92,9 +92,8 @@ impl AppState {
             .types
             .iter()
             .map(|t| {
-                let bridge = t.name.starts_with("MOST") || t.name.starts_with("MSTIK");
-                let a = t.bounds.map(|[x0, _, z0, x1, _, z1]| (x1 - x0) * (z1 - z0));
-                a.filter(|&a| a >= MIN_BUILDING_AREA && !bridge)
+                let a = t.footprint().map(|[x0, z0, x1, z1]| (x1 - x0) * (z1 - z0));
+                a.filter(|&a| a >= MIN_BUILDING_AREA && !t.is_bridge())
             })
             .collect();
         let mut cells: HashMap<(i32, i32), f32> = HashMap::new();
@@ -1140,7 +1139,7 @@ async fn map_features(
                 break;
             }
             let t = &f.features.types[o.kind];
-            let [x0, _, z0, x1, _, z1] = t.bounds.unwrap_or([-2.0, 0.0, -2.0, 2.0, 0.0, 2.0]);
+            let [x0, z0, x1, z1] = t.footprint().unwrap_or([-2.0, -2.0, 2.0, 2.0]);
             let (s, c) = (o.heading as f64).sin_cos();
             // Corners in the object's axes (x forward, z right) onto the map.
             let corner = |fx: f32, rz: f32| {

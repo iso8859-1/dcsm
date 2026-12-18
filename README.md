@@ -118,9 +118,11 @@ reverse engineering them, so dcsm lets DCS itself sample its terrain:
    light poles, ...: DCS's id as used by triggers, type, position, heading,
    size) and the roads and railways. DCS has no list of roads, so the mission
    moves the centre of every 1 km cell to the closest road and joins
-   neighbouring cells with DCS's route along the roads; the import merges the
-   overlapping routes into one network. About 3 s per tile (Caucasus: 14 min for
-   267 tiles). The same missions sample water at 10 m along shores and
+   neighbouring cells with DCS's route along the roads. A cell's closest road
+   is only one road, so each 1 km cell with a road nearby is sampled again
+   every 250 m: points off the roads traced so far (side roads, the second
+   track of a railway) are joined to their neighbours by routes too. The
+   import merges the overlapping routes into one network. The same missions sample water at 10 m along shores and
    rivers (following rivers narrower than the 100 m grid from cell to cell),
    which the map draws instead of the grid's water.
 5. `dcsm terrain missions Caucasus --objects` writes one mission that looks up

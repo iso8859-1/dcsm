@@ -370,9 +370,13 @@ export function MapView(props: {
         data: features?.lines ?? [],
         getPath: (d) => d.path,
         getColor: (d) => (d.rail ? [90, 70, 60, 230] : [250, 245, 230, 235]),
-        getWidth: (d) => (d.rail ? 2 : 2.5),
-        widthUnits: "pixels",
+        // In metres (DCS gives no widths: a two-lane road, a track bed), at
+        // least 2 pixels when zoomed out.
+        getWidth: (d) => (d.rail ? 4 : 7),
+        widthUnits: "common",
+        widthMinPixels: 2,
         jointRounded: true,
+        capRounded: true,
       }),
     props.showObjects &&
       objectsClose &&
