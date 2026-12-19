@@ -213,6 +213,10 @@ export interface Height {
 
 export const theatres = () => invoke<string[]>("theatres");
 export const openMission = (path: string) => invoke<Mission>("open_mission", { path });
+/// The open mission as it is now (after an LLM's edits over MCP).
+export const currentMission = () => invoke<Mission | null>("current_mission");
+/// The editor's MCP server address; rejects with why it is not running.
+export const mcpStatus = () => invoke<string>("mcp_status");
 export const moveGroup = (file: string, east: number, north: number, wholeRoute: boolean) =>
   invoke<EditResult>("move_group", { file, east, north, wholeRoute });
 export const moveWaypoint = (file: string, index: number, east: number, north: number) =>

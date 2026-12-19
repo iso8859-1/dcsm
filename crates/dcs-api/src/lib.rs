@@ -501,6 +501,12 @@ pub fn mission_view(doc: &Document) -> MissionView {
     }
 }
 
+/// The open mission, as it is now (after edits by others, e.g. over MCP).
+pub fn current_mission(state: &AppState) -> Result<Option<MissionView>, String> {
+    let doc = state.doc.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(doc.as_ref().map(mission_view))
+}
+
 fn edit_result(doc: &Document, files: &[String]) -> EditResult {
     let mut files = files.to_vec();
     files.sort();

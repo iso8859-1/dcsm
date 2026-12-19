@@ -51,6 +51,7 @@ dcsm terrain hook [--remove]           DCS hook for parking stand names
 dcsm terrain info [<map>]              cached grids and airfields
 dcsm terrain height <map> <x> <z>      height and surface at a point
 dcsm mcp [--open <repo or .miz>]       MCP server on stdin/stdout (see LLM access)
+         [--http <address>]            ... over HTTP instead
 ```
 
 ## Mission repository layout
@@ -188,9 +189,26 @@ and redo; save, build a `.miz`, git status and commit. Positions are map
 metres (east, north) or latitude/longitude where the map's conversion was
 exported (`dcsm terrain missions <map> --geo`).
 
-Edits stay in the server's memory until it saves, as in the editor. The
-server works on files: if the editor has the same mission open, reopen it
-there after the LLM saved (and don't edit in both at once).
+Edits stay in the server's memory until it saves, as in the editor.
+`open_mission` refuses to drop unsaved edits unless told to.
+
+### Live in the editor
+
+While the editor runs, it serves the same tools at
+`http://127.0.0.1:7457/mcp` (MCP over HTTP; another port with
+`DCSM_MCP_PORT`), on the mission open in the editor: each change an LLM
+makes shows on the map and in the panels at once, the status bar says which
+tool ran, and Ctrl+Z undoes it like your own edits. If the LLM opens another
+mission, the editor switches to it. Register it, for Claude Code:
+
+```
+claude mcp add --scope user --transport http dcsm-editor http://127.0.0.1:7457/mcp
+```
+
+The address is in the editor's status bar (bottom right); "MCP off" there
+means the port is taken (hover for why). Only programs on this computer can
+reach it; requests from web pages are refused. `dcsm mcp --http <address>`
+serves the standalone server the same way.
 
 ## Scripting
 

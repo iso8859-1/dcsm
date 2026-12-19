@@ -9,6 +9,7 @@
 //! `z` (mission `y`), north is DCS `x`.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use dcs_api as api;
 use dcs_api::{
@@ -25,7 +26,7 @@ macro_rules! commands {
     ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty;)*) => {$(
         #[tauri::command(async)]
         #[allow(clippy::too_many_arguments)]
-        fn $name(state: tauri::State<'_, AppState>, $($arg: $ty),*) -> $ret {
+        fn $name(state: tauri::State<'_, Arc<AppState>>, $($arg: $ty),*) -> $ret {
             api::$name(&state, $($arg),*)
         }
     )*};
@@ -35,6 +36,7 @@ type R<T> = Result<T, String>;
 
 commands! {
     fn theatres() -> R<Vec<String>>;
+    fn current_mission() -> R<Option<MissionView>>;
     fn open_mission(path: String) -> R<MissionView>;
     fn move_group(file: String, east: f64, north: f64, whole_route: bool) -> R<EditResult>;
     fn move_waypoint(file: String, index: usize, east: f64, north: f64) -> R<EditResult>;
@@ -116,6 +118,44 @@ commands! {
     fn terrain_height(theatre: String, east: f64, north: f64) -> R<Option<HeightView>>;
 }
 
+/// Where LLM clients reach the editor's MCP server, or why they cannot.
+struct McpStatus(Mutex<Result<String, String>>);
+
+/// The address of the editor's MCP server: `DCSM_MCP_PORT` or 7457.
+fn mcp_addr() -> String {
+    let port = std::env::var("DCSM_MCP_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(7457);
+    format!("127.0.0.1:{port}")
+}
+
+#[tauri::command(async)]
+fn mcp_status(status: tauri::State<'_, McpStatus>) -> Result<String, String> {
+    status.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Starts the MCP server on the editor's open mission. After each edit an
+/// LLM makes, the UI gets `mcp-edit` (the tool's name) and reloads.
+fn start_mcp(app: &tauri::AppHandle, state: Arc<AppState>) -> Result<String, String> {
+    use tauri::Emitter;
+    let addr = mcp_addr();
+    // Bind first, to report a taken port.
+    std::net::TcpListener::bind(&addr)
+        .map_err(|e| format!("MCP server not started: {addr} is in use ({e})"))?;
+    let emitter = app.clone();
+    let server = Arc::new(dcs_mcp::Server::new(state).on_edit(move |tool| {
+        let _ = emitter.emit("mcp-edit", tool.to_owned());
+    }));
+    let at = addr.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = dcs_mcp::serve_http(server, &at) {
+            eprintln!("MCP server stopped: {e}");
+        }
+    });
+    Ok(format!("http://{addr}/mcp"))
+}
+
 #[tauri::command(async)]
 fn trigger_catalog() -> &'static api::triggers::Catalog {
     api::trigger_catalog()
@@ -125,7 +165,7 @@ fn trigger_catalog() -> &'static api::triggers::Catalog {
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 fn line_of_sight(
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
     theatre: String,
     east: f64,
     north: f64,
@@ -142,12 +182,21 @@ pub fn run() {
     use tauri::Manager;
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::new(dcs_terrain::cache::default_root()))
+        .manage(Arc::new(AppState::new(dcs_terrain::cache::default_root())))
+        .setup(|app| {
+            let state = app.state::<Arc<AppState>>().inner().clone();
+            let status = start_mcp(app.handle(), state);
+            if let Err(e) = &status {
+                eprintln!("{e}");
+            }
+            app.manage(McpStatus(Mutex::new(status)));
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol("terrain", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let path = request.uri().path().to_owned();
             std::thread::spawn(move || {
-                let state = app.state::<AppState>();
+                let state = app.state::<Arc<AppState>>();
                 let (status, mime, body) = api::tile_response(&state, &path);
                 responder.respond(
                     Response::builder()
@@ -161,6 +210,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             theatres,
+            current_mission,
+            mcp_status,
             open_mission,
             move_group,
             move_waypoint,

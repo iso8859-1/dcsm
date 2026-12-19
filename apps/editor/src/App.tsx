@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ask, open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { homeDir, join } from "@tauri-apps/api/path";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
@@ -229,6 +230,47 @@ export function App() {
       unlisten.then((f) => f());
     };
   }, [discardChanges]);
+
+  // The editor's MCP server: LLM clients edit the open mission through it.
+  const [mcp, setMcp] = useState<{ url: string } | { error: string } | null>(null);
+  useEffect(() => {
+    api.mcpStatus().then(
+      (url) => setMcp({ url }),
+      (e) => setMcp({ error: String(e) }),
+    );
+  }, []);
+  // After an LLM's edit: the mission as it is now. Another mission it
+  // opened replaces this one, as if opened here.
+  useEffect(() => {
+    const unlisten = listen<string>("mcp-edit", async (event) => {
+      try {
+        const m = await api.currentMission();
+        if (!m) return;
+        const other = m.state.path !== missionRef.current?.state.path;
+        setMission(m);
+        setDoc(m.state);
+        setNotice(`LLM: ${event.payload.replace(/_/g, " ")}${m.state.undo ? ` (Ctrl+Z: undo ${m.state.undo})` : ""}`);
+        if (other) {
+          setSelectedFile(null);
+          setSelectedWaypoint(null);
+          setOpened((n) => n + 1);
+          setTheatre(m.theatre);
+          localStorage.setItem(LAST_PATH, m.state.path);
+          localStorage.setItem(LAST_THEATRE, m.theatre);
+        } else {
+          // A group the LLM deleted is no longer selected.
+          const files = new Set(m.groups.map((g) => g.file));
+          setSelectedFile((f) => (f && !files.has(f) ? null : f));
+          setSelectedWaypoint((w) => (w && !files.has(w.file) ? null : w));
+        }
+      } catch (e) {
+        setError(String(e));
+      }
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, []);
 
   const load = useCallback(async (path: string) => {
     setLoadingMission(path.split(/[\\/]/).filter(Boolean).pop() ?? path);
@@ -1099,6 +1141,18 @@ export function App() {
           </span>
         ) : (
           <span>{terrain ? `${terrain.theatre}: ${terrain.airbases.length} airfields` : ""}</span>
+        )}
+        {mcp && (
+          <span
+            className="mcp-status"
+            title={
+              "url" in mcp
+                ? `LLM clients can edit the open mission here (MCP). Claude Code: claude mcp add --transport http dcsm-editor ${mcp.url}`
+                : mcp.error
+            }
+          >
+            {"url" in mcp ? `MCP ${mcp.url}` : "MCP off"}
+          </span>
         )}
       </footer>
     </div>

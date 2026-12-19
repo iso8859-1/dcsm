@@ -49,7 +49,10 @@ main { grid-area: main; position: relative; overflow: hidden; }
 footer {
   grid-area: footer; padding: 2px 10px; background: #e7eaee; border-top: 1px solid #d5d9df;
   color: #444c56; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
+  display: flex; gap: 12px;
 }
+footer > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+footer .mcp-status { color: #6b7480; cursor: help; }
 footer .error { color: #b3261e; cursor: pointer; }
 code { background: #eef0f3; padding: 0 3px; border-radius: 3px; }
 

@@ -4,7 +4,8 @@
 //!
 //! [`Server::handle`] answers one JSON-RPC message, whatever the transport;
 //! [`serve_stdio`] runs it over stdin and stdout (one JSON message a line),
-//! as `dcsm mcp` does.
+//! as `dcsm mcp` does; [`serve_http`] over HTTP on this computer, as the
+//! editor does (its open mission is the server's: edits show on its map).
 
 mod tools;
 
@@ -44,9 +45,14 @@ counted from 0; waypoint 0 is where the group starts.
 Unit types are DCS type names (e.g. `F-16C_50`, `SA-11 Buk LN 9A310M1`): \
 find them with unit_types. A country only fields the types DCS gives it.";
 
+/// Told the name of each tool that changed the mission.
+type OnEdit = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Server {
     state: Arc<AppState>,
     tools: Vec<Tool>,
+    /// Called after a tool that changes the mission succeeded, with its name.
+    on_edit: Option<OnEdit>,
 }
 
 impl Server {
@@ -54,7 +60,14 @@ impl Server {
         Server {
             state,
             tools: tools::all(),
+            on_edit: None,
         }
+    }
+
+    /// Calls `f` with the tool's name after each successful edit.
+    pub fn on_edit(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Server {
+        self.on_edit = Some(Box::new(f));
+        self
     }
 
     pub fn tools(&self) -> &[Tool] {
@@ -109,6 +122,12 @@ impl Server {
         let out = std::panic::catch_unwind(AssertUnwindSafe(|| {
             (tool.run)(&self.state, &tools::Args(&args))
         }));
+        if matches!(out, Ok(Ok(_)))
+            && !tool.read_only
+            && let Some(f) = &self.on_edit
+        {
+            f(name);
+        }
         let (text, is_error) = match out {
             Ok(Ok(v)) => (tools::text(v), false),
             Ok(Err(e)) => (e, true),
@@ -136,6 +155,70 @@ fn initialize(params: &Value) -> Value {
         },
         "instructions": INSTRUCTIONS
     })
+}
+
+/// Serves MCP over HTTP at `addr` (the Streamable HTTP transport, answers
+/// as plain JSON) until the process ends. Only for this computer: requests
+/// from web pages of other origins are refused.
+pub fn serve_http(server: Arc<Server>, addr: &str) -> std::io::Result<()> {
+    let http = tiny_http::Server::http(addr).map_err(std::io::Error::other)?;
+    for request in http.incoming_requests() {
+        let server = server.clone();
+        std::thread::spawn(move || answer_http(&server, request));
+    }
+    Ok(())
+}
+
+fn answer_http(server: &Server, mut request: tiny_http::Request) {
+    use tiny_http::{Header, Method, Response};
+    let header =
+        |name: &str, value: &str| Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap();
+    let origin = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Origin"))
+        .map(|h| h.value.as_str().to_owned());
+    // DNS rebinding: a web page must not reach the server.
+    let local = |o: &str| {
+        ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+            .iter()
+            .any(|p| o == *p || o.starts_with(&format!("{p}:")))
+    };
+    let path = request.url().split('?').next().unwrap_or("").to_owned();
+    let reply = if origin.as_deref().is_some_and(|o| !local(o)) {
+        Response::from_string("forbidden origin").with_status_code(403)
+    } else if path != "/mcp" && path != "/" {
+        Response::from_string("not found: the MCP endpoint is /mcp").with_status_code(404)
+    } else if *request.method() != Method::Post {
+        Response::from_string("POST JSON-RPC messages to this endpoint")
+            .with_status_code(405)
+            .with_header(header("Allow", "POST"))
+    } else {
+        let mut body = String::new();
+        if std::io::Read::read_to_string(request.as_reader(), &mut body).is_err() {
+            Response::from_string("unreadable body").with_status_code(400)
+        } else {
+            let out = match serde_json::from_str::<Value>(&body) {
+                Ok(Value::Array(batch)) => {
+                    let r: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
+                    (!r.is_empty()).then_some(Value::Array(r))
+                }
+                Ok(msg) => server.handle(&msg),
+                Err(e) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32700, "message": format!("parse error: {e}") }
+                })),
+            };
+            match out {
+                // Notifications and responses: accepted, nothing to say.
+                None => Response::from_string("").with_status_code(202),
+                Some(v) => Response::from_string(v.to_string())
+                    .with_header(header("Content-Type", "application/json")),
+            }
+        }
+    };
+    let _ = request.respond(reply);
 }
 
 /// Serves MCP over stdin and stdout until stdin closes. Nothing else may

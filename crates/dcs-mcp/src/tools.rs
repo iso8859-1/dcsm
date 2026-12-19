@@ -145,9 +145,12 @@ pub fn all() -> Vec<Tool> {
         // The mission.
         tool(
             "open_mission",
-            "Opens a mission: a dcsm repository folder or a .miz file. Replaces the mission open \
-             so far (unsaved edits of it are lost). Returns the summary.",
-            vec![s("path", "Absolute path of the repository folder or .miz")],
+            "Opens a mission: a dcsm repository folder or a .miz file, in place of the mission \
+             open so far (refused if that has unsaved edits, unless discard). Returns the summary.",
+            vec![
+                s("path", "Absolute path of the repository folder or .miz"),
+                opt(b("discard", "Drop unsaved edits of the mission open now")),
+            ],
             open_mission,
         ),
         read(
@@ -1037,7 +1040,19 @@ fn parse_start(s: &str) -> Result<doc::Start, String> {
 // --- The mission.
 
 fn open_mission(st: &AppState, a: &Args) -> R {
-    api::open_mission(st, a.str("path")?)?;
+    let path = a.str("path")?;
+    let unsaved = api::with_doc(st, |doc| Ok(api::doc_state(doc)))
+        .ok()
+        .filter(|s| s.dirty);
+    if let Some(s) = unsaved
+        && !a.opt_bool("discard")?.unwrap_or(false)
+    {
+        return Err(format!(
+            "{} has unsaved changes: save it first, or pass discard true to drop them",
+            s.path
+        ));
+    }
+    api::open_mission(st, path)?;
     mission_summary(st, &Args(&Map::new()))
 }
 

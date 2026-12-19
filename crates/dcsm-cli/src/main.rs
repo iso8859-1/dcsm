@@ -86,6 +86,10 @@ enum Command {
         /// A mission (repository folder or .miz) to open at the start.
         #[arg(long)]
         open: Option<PathBuf>,
+        /// Serve over HTTP at this address (e.g. 127.0.0.1:7458, endpoint
+        /// /mcp) instead of stdin/stdout.
+        #[arg(long)]
+        http: Option<String>,
     },
 }
 
@@ -102,19 +106,25 @@ fn main() -> Result<()> {
         } => build(&repo, &miz, external_scripts),
         Command::Scripts { repo, action } => scripts(&repo, action),
         Command::Terrain(args) => terrain::run(args),
-        Command::Mcp { open } => mcp(open),
+        Command::Mcp { open, http } => mcp(open, http),
     }
 }
 
-fn mcp(open: Option<PathBuf>) -> Result<()> {
+fn mcp(open: Option<PathBuf>, http: Option<String>) -> Result<()> {
     let state = std::sync::Arc::new(dcs_api::AppState::new(dcs_terrain::cache::default_root()));
     if let Some(path) = open {
         dcs_api::open_mission(&state, path.to_string_lossy().into_owned())
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("opening {}", path.display()))?;
     }
-    eprintln!("dcsm mcp: serving the Model Context Protocol on stdin/stdout");
-    dcs_mcp::serve_stdio(&dcs_mcp::Server::new(state))?;
+    let server = dcs_mcp::Server::new(state);
+    if let Some(addr) = http {
+        eprintln!("dcsm mcp: serving the Model Context Protocol at http://{addr}/mcp");
+        dcs_mcp::serve_http(std::sync::Arc::new(server), &addr)?;
+    } else {
+        eprintln!("dcsm mcp: serving the Model Context Protocol on stdin/stdout");
+        dcs_mcp::serve_stdio(&server)?;
+    }
     Ok(())
 }
 
