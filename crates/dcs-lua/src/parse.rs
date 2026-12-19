@@ -374,6 +374,11 @@ impl<'a> Parser<'a> {
 
     /// Looks ahead for `name =` (but not `name ==`), without consuming input.
     fn is_name_assignment(&mut self) -> bool {
+        // Not via `name()`: its error (line and column, counted from the
+        // start) would make every positional value cost O(position).
+        if !matches!(self.peek(), Some(c) if c.is_ascii_alphabetic() || c == b'_') {
+            return false;
+        }
         let save = self.pos;
         let result = (|| {
             self.name().ok()?;
@@ -401,6 +406,21 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_positional_values_parse_in_linear_time() {
+        // Each positional value used to build (and drop) an error with its
+        // line number, counted from the start: quadratic, minutes for this.
+        let mut src = String::from("t = {\n");
+        for i in 0..200_000 {
+            src += &format!("    {i},\n");
+        }
+        src += "}\n";
+        let start = std::time::Instant::now();
+        let chunk = parse_chunk(&src).unwrap();
+        assert_eq!(chunk[0].1.as_table().unwrap().len(), 200_000);
+        assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+    }
 
     #[test]
     fn parses_dcs_style_chunk() {
