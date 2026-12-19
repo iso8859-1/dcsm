@@ -16,8 +16,9 @@ There are two ways to connect.
 While the editor runs, it offers MCP at `http://127.0.0.1:7457/mcp`. The LLM
 then works on **the mission open in the editor**: you see every change on
 the map at once, the status bar says what the LLM did, and **Ctrl+Z** undoes
-it like your own edits. If the LLM opens another mission, the editor
-switches to it.
+it like your own edits. The LLM is told to stay on that mission: it opens
+another one only when you ask it to ("open D:\\missions\\other and ..."), and
+then the editor switches to it.
 
 Connect Claude Code once:
 

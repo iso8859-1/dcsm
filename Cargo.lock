@@ -689,6 +689,8 @@ name = "dcs-mcp"
 version = "0.1.0"
 dependencies = [
  "dcs-api",
+ "dcs-lua",
+ "dcs-miz",
  "serde",
  "serde_json",
  "tiny_http",

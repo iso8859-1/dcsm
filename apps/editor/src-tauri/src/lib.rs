@@ -172,7 +172,7 @@ fn start_mcp(app: &tauri::AppHandle, state: Arc<AppState>) -> Result<String, Str
     std::net::TcpListener::bind(&addr)
         .map_err(|e| format!("MCP server not started: {addr} is in use ({e})"))?;
     let emitter = app.clone();
-    let server = Arc::new(dcs_mcp::Server::new(state).on_edit(move |tool| {
+    let server = Arc::new(dcs_mcp::Server::new(state).live().on_edit(move |tool| {
         let _ = emitter.emit("mcp-edit", tool.to_owned());
     }));
     let at = addr.clone();

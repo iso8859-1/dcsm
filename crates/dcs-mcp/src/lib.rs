@@ -45,6 +45,14 @@ counted from 0; waypoint 0 is where the group starts.
 Unit types are DCS type names (e.g. `F-16C_50`, `SA-11 Buk LN 9A310M1`): \
 find them with unit_types. A country only fields the types DCS gives it.";
 
+/// Instead of the workflow above, when the server runs inside the editor.
+pub const LIVE_INSTRUCTIONS: &str = "\
+LIVE MODE: this server runs inside the dcsm mission editor, on the mission \
+the user has open there; the user watches your edits appear on its map. \
+Work on that mission: start with mission_summary. Do not call open_mission \
+unless the user asks you to work on a different mission: it replaces the \
+mission in the user's editor.";
+
 /// Told the name of each tool that changed the mission.
 type OnEdit = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -53,6 +61,8 @@ pub struct Server {
     tools: Vec<Tool>,
     /// Called after a tool that changes the mission succeeded, with its name.
     on_edit: Option<OnEdit>,
+    /// Runs inside the editor, on the mission the user has open.
+    live: bool,
 }
 
 impl Server {
@@ -61,7 +71,16 @@ impl Server {
             state,
             tools: tools::all(),
             on_edit: None,
+            live: false,
         }
+    }
+
+    /// For the server inside the editor: tells the model to work on the
+    /// mission open there, and `open_mission` only switches it on request.
+    pub fn live(mut self) -> Server {
+        self.live = true;
+        self.tools = tools::live(self.tools);
+        self
     }
 
     /// Calls `f` with the tool's name after each successful edit.
@@ -81,7 +100,7 @@ impl Server {
         let id = msg.get("id")?.clone();
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
         let result = match method {
-            "initialize" => Ok(initialize(&params)),
+            "initialize" => Ok(initialize(&params, self.live)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({
                 "tools": self.tools.iter().map(Tool::describe).collect::<Vec<_>>()
@@ -140,7 +159,12 @@ impl Server {
     }
 }
 
-fn initialize(params: &Value) -> Value {
+fn initialize(params: &Value, live: bool) -> Value {
+    let instructions = if live {
+        format!("{LIVE_INSTRUCTIONS}\n\n{INSTRUCTIONS}")
+    } else {
+        INSTRUCTIONS.to_owned()
+    };
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = asked
         .filter(|v| PROTOCOL_VERSIONS.contains(v))
@@ -153,7 +177,7 @@ fn initialize(params: &Value) -> Value {
             "title": "dcsm: DCS mission editor",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": INSTRUCTIONS
+        "instructions": instructions
     })
 }
 
@@ -302,5 +326,58 @@ mod tests {
                 .unwrap()
                 .contains("no mission is open")
         );
+    }
+    fn call(s: &Server, name: &str, args: Value) -> (bool, String) {
+        let r = s
+            .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args } }))
+            .unwrap();
+        let text = r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (r["result"]["isError"] != true, text)
+    }
+
+    /// A .miz with one group, in a fresh folder.
+    fn miz(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("dcs-mcp-test-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = dcs_miz::Miz::new();
+        m.set_entry("theatre", b"Caucasus".to_vec());
+        let mission = r#"mission = { coalition = { blue = { name = "blue", country = { [1] = {
+            id = 2, name = "USA", vehicle = { group = { [1] = { groupId = 1, name = "Alpha",
+            x = 100, y = 100, units = { [1] = { unitId = 1, name = "Alpha-1",
+            type = "M-1 Abrams", x = 100, y = 100, heading = 0, skill = "Average" } } } } } } } } } }"#;
+        m.set_lua("mission", &dcs_lua::parse_chunk(mission).unwrap());
+        let path = dir.join("m.miz");
+        m.save(&path).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn live_server_keeps_the_users_mission() {
+        let (a, b) = (miz("live-a"), miz("live-b"));
+        let s = server().live();
+        let init = s
+            .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+            .unwrap();
+        assert!(
+            init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .starts_with("LIVE MODE")
+        );
+        // Nothing open in the editor yet: opening is fine.
+        assert!(call(&s, "open_mission", json!({ "path": a })).0);
+        // The user's mission is open: switching needs the user's request.
+        let (ok, text) = call(&s, "open_mission", json!({ "path": b }));
+        assert!(!ok && text.contains("open in the editor"), "{text}");
+        let (ok, text) = call(&s, "open_mission", json!({ "path": b, "user_asked": true }));
+        assert!(ok, "{text}");
+        // The standalone server opens without asking.
+        let s = server();
+        assert!(call(&s, "open_mission", json!({ "path": a })).0);
+        assert!(call(&s, "open_mission", json!({ "path": b })).0);
     }
 }

@@ -11,3 +11,7 @@ dcs-api.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny_http = "0.12"
+
+[dev-dependencies]
+dcs-lua.workspace = true
+dcs-miz.workspace = true

@@ -1039,6 +1039,47 @@ fn parse_start(s: &str) -> Result<doc::Start, String> {
 
 // --- The mission.
 
+/// The tools of the server inside the editor: `open_mission` switches the
+/// user's editor to another mission only when asked to.
+pub fn live(tools: Vec<Tool>) -> Vec<Tool> {
+    tools
+        .into_iter()
+        .map(|t| {
+            if t.name != "open_mission" {
+                return t;
+            }
+            tool(
+                "open_mission",
+                "Switches the user's dcsm editor to another mission (a repository folder or a \
+                 .miz), in place of the one open there. Only when the user asked to work on a \
+                 different mission: the mission to edit is normally the one already open (see \
+                 mission_summary). Refused if it has unsaved edits, unless discard.",
+                vec![
+                    s("path", "Absolute path of the repository folder or .miz"),
+                    b(
+                        "user_asked",
+                        "True only if the user asked to open this other mission",
+                    ),
+                    opt(b("discard", "Drop unsaved edits of the mission open now")),
+                ],
+                open_mission_live,
+            )
+        })
+        .collect()
+}
+
+fn open_mission_live(st: &AppState, a: &Args) -> R {
+    let open = api::with_doc(st, |doc| Ok(api::doc_state(doc).path)).ok();
+    if open.is_some() && !a.opt_bool("user_asked")?.unwrap_or(false) {
+        return Err(format!(
+            "the user has {} open in the editor: work on it (mission_summary). Open another \
+             mission only if the user asks for it (user_asked true).",
+            open.unwrap_or_default()
+        ));
+    }
+    open_mission(st, a)
+}
+
 fn open_mission(st: &AppState, a: &Args) -> R {
     let path = a.str("path")?;
     let unsaved = api::with_doc(st, |doc| Ok(api::doc_state(doc)))
