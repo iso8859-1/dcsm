@@ -678,6 +678,8 @@ dependencies = [
  "dcs-lua",
  "dcs-miz",
  "dcs-model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

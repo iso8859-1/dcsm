@@ -197,3 +197,28 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 .settings .option-row select { max-width: 120px; }
 .settings .coalition { margin: 4px 0; line-height: 1.4; }
 .settings input[type="date"], .settings input[type="time"] { font: inherit; padding: 1px 4px; border: 1px solid #cdd3da; border-radius: 3px; }
+
+.triggers .buttons { display: flex; gap: 3px; }
+.triggers .buttons button { padding: 1px 6px; }
+.triggers .filter { width: 100%; margin: 4px 0; }
+.trigger-list {
+  list-style: none; margin: 4px 0; padding: 0; max-height: 220px; overflow-y: auto;
+  border: 1px solid #dde2e8; border-radius: 3px;
+}
+.trigger-list li { padding: 3px 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
+.trigger-list li:hover { background: #eef2f6; }
+.trigger-list li.selected { background: #d9e4f2; }
+.trigger-list .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trigger-list .kind { color: #6b7580; font-size: 11px; white-space: nowrap; }
+.trigger-rule { margin-top: 8px; }
+.trigger-item { border: 1px solid #dde2e8; border-radius: 3px; padding: 4px 6px; margin: 4px 0; background: #fafbfc; }
+.trigger-item > .row:first-child select { flex: 1; min-width: 0; font-weight: 600; }
+.trigger-item select { min-width: 0; max-width: 100%; flex: 1; }
+.trigger-item .text-row { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
+.trigger-item .text-row .label { color: #555e69; }
+.trigger-item textarea { width: 100%; font: inherit; padding: 3px 5px; resize: vertical; border: 1px solid #cdd3da; border-radius: 3px; }
+.trigger-item textarea.code { font-family: Consolas, monospace; font-size: 12px; white-space: pre; }
+.trigger-or { display: flex; align-items: center; gap: 8px; margin: 2px 0; font-weight: 700; color: #8a5a00; }
+.trigger-or::before, .trigger-or::after { content: ""; flex: 1; border-top: 1px dashed #d8b97a; }
+.triggers .warn { color: #a33; margin: 4px 0; }
+button.link { background: none; border: none; color: #3b67a0; cursor: pointer; padding: 0; font-weight: normal; }

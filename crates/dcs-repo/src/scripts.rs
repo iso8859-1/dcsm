@@ -345,18 +345,18 @@ pub fn has_mist(repo: &RepoFiles) -> Result<bool> {
 // ---------------------------------------------------------------------------
 
 /// The rules with their compiled code, in order.
-struct Rules(Vec<Entry>);
+pub(crate) struct Rules(pub(crate) Vec<Entry>);
 
-struct Entry {
-    rule: Table,
-    /// 1-based index it had when read (None: new).
-    from: Option<usize>,
-    condition: String,
-    action: String,
+pub(crate) struct Entry {
+    pub(crate) rule: Table,
+    /// 1-based index it had when read (None: new; its code is final).
+    pub(crate) from: Option<usize>,
+    pub(crate) condition: String,
+    pub(crate) action: String,
 }
 
 impl Rules {
-    fn read(m: &Table) -> Result<Rules> {
+    pub(crate) fn read(m: &Table) -> Result<Rules> {
         let rules: Vec<Table> = match m.get("trigrules") {
             None => Vec::new(),
             Some(Value::Table(t)) if t.is_sequence() => t
@@ -409,7 +409,7 @@ impl Rules {
 
     /// Writes `trigrules` and rebuilds `trig` the way the DCS editor does
     /// (`me_trigrules.lua`: generateTriggerFunc2, generateEvents).
-    fn write(self, m: &mut Table) -> Result<()> {
+    pub(crate) fn write(self, m: &mut Table) -> Result<()> {
         let mut conditions = Vec::new();
         let mut actions = Vec::new();
         let mut func = Table::new();
@@ -496,14 +496,7 @@ impl Rules {
     }
 }
 
-/// Code a "once" rule appends to its actions: it removes itself.
-fn once_suffix(event: &str, idx: usize) -> String {
-    if event.is_empty() {
-        format!(" mission.trig.func[{idx}]=nil;")
-    } else {
-        format!(" mission.trig.events[\"{event}\"][{idx}]=nil;")
-    }
-}
+use crate::triggers::once_suffix;
 
 /// A mission-start rule with one `DO SCRIPT FILE` per resource key, and its
 /// compiled actions (as `me_predicates.lua` actionToString writes them).
@@ -612,18 +605,18 @@ fn str_of<'a>(t: &'a Table, key: &str) -> &'a str {
     t.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn parse(repo: &RepoFiles, path: &str) -> Result<Vec<Assignment>> {
+pub(crate) fn parse(repo: &RepoFiles, path: &str) -> Result<Vec<Assignment>> {
     dcs_lua::parse_chunk(repo.text(path)?).map_err(|e| invalid(format!("{path}:{e}")))
 }
 
-fn store(repo: &mut RepoFiles, path: &str, chunk: &[Assignment]) {
+pub(crate) fn store(repo: &mut RepoFiles, path: &str, chunk: &[Assignment]) {
     repo.insert(
         path,
         dcs_lua::write_chunk_repo(chunk.iter().map(|(n, v)| (n.as_str(), v))),
     );
 }
 
-fn mission(chunk: &[Assignment]) -> Result<&Table> {
+pub(crate) fn mission(chunk: &[Assignment]) -> Result<&Table> {
     chunk
         .iter()
         .find(|(n, _)| n == "mission")
@@ -631,7 +624,7 @@ fn mission(chunk: &[Assignment]) -> Result<&Table> {
         .ok_or_else(|| invalid(format!("{MISSION}: no 'mission' table")))
 }
 
-fn mission_mut(chunk: &mut [Assignment]) -> Result<&mut Table> {
+pub(crate) fn mission_mut(chunk: &mut [Assignment]) -> Result<&mut Table> {
     chunk
         .iter_mut()
         .find(|(n, _)| n == "mission")
@@ -657,7 +650,7 @@ fn resources_mut(chunk: &mut Vec<Assignment>) -> Result<&mut Table> {
         .ok_or_else(|| invalid(format!("{MAP_RESOURCE}: mapResource is not a table")))
 }
 
-fn map_resource(repo: &RepoFiles) -> Result<Table> {
+pub(crate) fn map_resource(repo: &RepoFiles) -> Result<Table> {
     let mut chunk = map_resource_chunk(repo)?;
     Ok(resources_mut(&mut chunk)?.clone())
 }

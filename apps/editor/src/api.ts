@@ -399,3 +399,67 @@ export interface SettingChange {
 export const missionSettings = () => invoke<SettingsView>("mission_settings");
 export const setMissionSettings = (label: string, changes: SettingChange[], texts?: Record<string, string>) =>
   invoke<SettingsView>("set_mission_settings", { label, changes, texts: texts ?? null });
+
+export interface TriggerField {
+  id: string;
+  label: string;
+  /// The DCS editor's widget: combo, spin, text, edit, medit, checkbox, number, ...
+  type: string;
+  default?: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  /// Choices from the mission: groups, units, zones, ...
+  list?: string;
+  /// Fixed choices: [value, label].
+  options?: [unknown, string][];
+  /// How the value goes into the code: dict, resource, task, weapon, airdrome, ...
+  code?: string;
+}
+export interface TriggerPredicate {
+  name: string;
+  label: string;
+  pseudo?: boolean;
+  fields: TriggerField[];
+}
+export interface TriggerCatalog {
+  types: { name: string; label: string }[];
+  events: [string, string][];
+  conditions: TriggerPredicate[];
+  actions: TriggerPredicate[];
+}
+export interface TriggerItem {
+  predicate: string;
+  [field: string]: any;
+}
+export interface TriggerRule {
+  predicate: string;
+  eventlist?: string;
+  comment?: string;
+  colorItem?: string;
+  rules: TriggerItem[] | Record<string, never>;
+  actions: TriggerItem[] | Record<string, never>;
+  [field: string]: any;
+}
+export interface ListItem {
+  id: any;
+  name: string;
+  category?: string;
+  side?: string;
+  type?: string;
+  canCargo?: boolean;
+}
+export interface TriggersView {
+  rules: TriggerRule[];
+  lists: Record<string, ListItem[]>;
+  state: DocState;
+}
+export interface RuleEdit {
+  /// 1-based index the rule has now; null for a new rule.
+  from: number | null;
+  /// The changed rule; null keeps it unchanged.
+  rule: TriggerRule | null;
+}
+export const triggerCatalog = () => invoke<TriggerCatalog>("trigger_catalog");
+export const missionTriggers = () => invoke<TriggersView>("mission_triggers");
+export const setTriggers = (label: string, rules: RuleEdit[]) => invoke<TriggersView>("set_triggers", { label, rules });

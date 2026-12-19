@@ -1,0 +1,5054 @@
+{
+ "types": [
+  {
+   "name": "triggerOnce",
+   "label": "Once"
+  },
+  {
+   "name": "triggerContinious",
+   "label": "Continuous"
+  },
+  {
+   "name": "triggerStart",
+   "label": "Mission start"
+  },
+  {
+   "name": "triggerFront",
+   "label": "Front condition"
+  }
+ ],
+ "events": [
+  [
+   "",
+   "No event"
+  ],
+  [
+   "dead",
+   "On destroy"
+  ],
+  [
+   "shot",
+   "On shot"
+  ],
+  [
+   "crash",
+   "On crash"
+  ],
+  [
+   "eject",
+   "On eject"
+  ],
+  [
+   "refuel",
+   "On refuel"
+  ],
+  [
+   "pilot dead",
+   "On pilot dead"
+  ],
+  [
+   "base captured",
+   "On base captured"
+  ],
+  [
+   "took control",
+   "On take control"
+  ],
+  [
+   "refuel stop",
+   "On refuel stop"
+  ],
+  [
+   "failure",
+   "On failure"
+  ],
+  [
+   "mission start",
+   "On mission start"
+  ],
+  [
+   "mission end",
+   "On mission ends"
+  ]
+ ],
+ "conditions": [
+  {
+   "name": "c_unit_damaged",
+   "label": "Unit damaged",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    }
+   ]
+  },
+  {
+   "name": "c_unit_alive",
+   "label": "Unit alive",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    }
+   ]
+  },
+  {
+   "name": "c_unit_dead",
+   "label": "Unit dead",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    }
+   ]
+  },
+  {
+   "name": "c_group_alive",
+   "label": "Group alive",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    }
+   ]
+  },
+  {
+   "name": "c_group_dead",
+   "label": "Group dead",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    }
+   ]
+  },
+  {
+   "name": "c_time_after",
+   "label": "Time more",
+   "fields": [
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 1000000000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_time_before",
+   "label": "Time less",
+   "fields": [
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 1000000000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_absolute_time_after",
+   "label": "Absolute time more",
+   "fields": [
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "dateTime",
+     "default": 10,
+     "min": 1,
+     "max": 315360000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_absolute_time_before",
+   "label": "Absolute time less",
+   "fields": [
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "dateTime",
+     "default": 10,
+     "min": 1,
+     "max": 315360000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_flag_is_true",
+   "label": "Flag is true",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "c_flag_is_false",
+   "label": "Flag is false",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "c_flag_more",
+   "label": "Flag is more",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 0,
+     "max": 1000000000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_flag_less",
+   "label": "Flag is less",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 0,
+     "max": 1000000000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_flag_less_flag",
+   "label": "Flag is less than flag",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "flag2",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "c_flag_equals",
+   "label": "Flag equals",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 0,
+     "max": 1000000000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_flag_equals_flag",
+   "label": "Flag equals flag",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "flag2",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "c_time_since_flag",
+   "label": "Time since flag",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 1000000000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_bomb_in_zone",
+   "label": "Bomb in zone",
+   "fields": [
+    {
+     "id": "typebomb",
+     "label": "Type bomb",
+     "type": "combo",
+     "default": "",
+     "list": "bombs",
+     "code": "weapon"
+    },
+    {
+     "id": "numbombs",
+     "label": "Bomb quantity",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 100000
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_dead_zone",
+   "label": "Map object is dead",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_missile_in_zone",
+   "label": "Missile in zone",
+   "fields": [
+    {
+     "id": "typemissile",
+     "label": "Type missile",
+     "type": "combo",
+     "default": "",
+     "list": "missiles",
+     "code": "weapon"
+    },
+    {
+     "id": "nummissiles",
+     "label": "Value",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 100000
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_mlrs_in_zone",
+   "label": "Mlrs in zone",
+   "fields": [
+    {
+     "id": "typemlrs",
+     "label": "typemlrs",
+     "type": "combo",
+     "default": "",
+     "list": "mlrs",
+     "code": "weapon"
+    },
+    {
+     "id": "nummissiles",
+     "label": "Value",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 100000
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_unit_in_zone",
+   "label": "Unit in zone",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_unit_out_zone",
+   "label": "Unit outside zone",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_unit_in_zone_unit",
+   "label": "Unit in moving zone",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "zoneunit",
+     "label": "Zone unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    }
+   ]
+  },
+  {
+   "name": "c_unit_out_zone_unit",
+   "label": "Unit outside of moving zone",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "zoneunit",
+     "label": "Zone unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    }
+   ]
+  },
+  {
+   "name": "c_random_less",
+   "label": "Random",
+   "fields": [
+    {
+     "id": "percent",
+     "label": "%",
+     "type": "spin",
+     "default": 10
+    }
+   ]
+  },
+  {
+   "name": "c_unit_altitude_higher",
+   "label": "Unit's altitude higher than",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "altitude",
+     "label": "Altitude",
+     "type": "positive_number",
+     "default": 1
+    }
+   ]
+  },
+  {
+   "name": "c_unit_altitude_lower",
+   "label": "Unit's altitude lower than",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "altitude",
+     "label": "Altitude",
+     "type": "positive_number",
+     "default": 1
+    }
+   ]
+  },
+  {
+   "name": "c_unit_altitude_higher_AGL",
+   "label": "Unit's agl altitude higher than",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "altitude",
+     "label": "Altitude",
+     "type": "positive_number",
+     "default": 1
+    }
+   ]
+  },
+  {
+   "name": "c_unit_altitude_lower_AGL",
+   "label": "Unit's agl altitude lower than",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "altitude",
+     "label": "Altitude",
+     "type": "positive_number",
+     "default": 1
+    }
+   ]
+  },
+  {
+   "name": "c_unit_speed_higher",
+   "label": "Unit's speed higher than",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "speedU",
+     "label": "Speed",
+     "type": "spin",
+     "default": 100
+    }
+   ]
+  },
+  {
+   "name": "c_unit_speed_lower",
+   "label": "Unit's speed lower than",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "speedU",
+     "label": "Speed",
+     "type": "spin",
+     "default": 100
+    }
+   ]
+  },
+  {
+   "name": "c_unit_heading",
+   "label": "Unit's heading in limits",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "min_unit_heading",
+     "label": "Min",
+     "type": "positive_number",
+     "default": 0
+    },
+    {
+     "id": "max_unit_heading",
+     "label": "Max",
+     "type": "positive_number",
+     "default": 360
+    }
+   ]
+  },
+  {
+   "name": "c_unit_pitch",
+   "label": "Unit's pitch in limits",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "min_unit_pitch",
+     "label": "Min",
+     "type": "number",
+     "default": -180
+    },
+    {
+     "id": "max_unit_pitch",
+     "label": "Max",
+     "type": "number",
+     "default": 180
+    }
+   ]
+  },
+  {
+   "name": "c_unit_bank",
+   "label": "Unit's bank in limits",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "min_unit_bank",
+     "label": "Min",
+     "type": "number",
+     "default": -180
+    },
+    {
+     "id": "max_unit_bank",
+     "label": "Max",
+     "type": "number",
+     "default": 180
+    }
+   ]
+  },
+  {
+   "name": "c_unit_vertical_speed",
+   "label": "Unit's vertical speed in limits",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "min_unit_vertical_speed",
+     "label": "Min",
+     "type": "number",
+     "default": -300
+    },
+    {
+     "id": "max_unit_vertical_speed",
+     "label": "Max",
+     "type": "number",
+     "default": 300
+    }
+   ]
+  },
+  {
+   "name": "c_mission_score_higher",
+   "label": "Mission score higher than",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "offline",
+       "Offline"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "score",
+     "label": "Score",
+     "type": "spin",
+     "default": 50,
+     "min": -100,
+     "max": 100
+    }
+   ]
+  },
+  {
+   "name": "c_mission_score_lower",
+   "label": "Mission score lower than",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "offline",
+       "Offline"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "score",
+     "label": "Score",
+     "type": "spin",
+     "default": 50,
+     "min": -100,
+     "max": 100
+    }
+   ]
+  },
+  {
+   "name": "c_coalition_has_airdrome",
+   "label": "Coalition has airdrome",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       1,
+       "Red"
+      ],
+      [
+       2,
+       "Blue"
+      ],
+      [
+       0,
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "airdromelist",
+     "label": "Airdrome",
+     "type": "combo",
+     "default": "",
+     "list": "airdromes"
+    }
+   ]
+  },
+  {
+   "name": "c_coalition_has_helipad",
+   "label": "Coalition has helipad",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       1,
+       "Red"
+      ],
+      [
+       2,
+       "Blue"
+      ],
+      [
+       0,
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "helipadlist",
+     "label": "Farp",
+     "type": "combo",
+     "default": "",
+     "list": "helipads"
+    }
+   ]
+  },
+  {
+   "name": "c_cockpit_highlight_visible",
+   "label": "Cockpit highlight is visible",
+   "fields": [
+    {
+     "id": "highlight_id",
+     "label": "Id",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_argument_in_range",
+   "label": "Cockpit argument in range",
+   "fields": [
+    {
+     "id": "argument",
+     "label": "argument",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 999999,
+     "step": 1
+    },
+    {
+     "id": "_min",
+     "label": "Min",
+     "type": "spin",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "step": 0.05
+    },
+    {
+     "id": "_max",
+     "label": "Max",
+     "type": "spin",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "step": 0.05
+    },
+    {
+     "id": "COCKPIT_ADDITIONAL_PLUGIN",
+     "label": "Avionics plugin",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "c_cockpit_param_in_range",
+   "label": "Cockpit param in range",
+   "fields": [
+    {
+     "id": "cockpit_param",
+     "label": "Param",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "_min2",
+     "label": "Min",
+     "type": "spin",
+     "default": 0,
+     "min": -1000000000,
+     "max": 1000000000,
+     "step": 0.05
+    },
+    {
+     "id": "_max2",
+     "label": "Max",
+     "type": "spin",
+     "default": 0,
+     "min": -1000000000,
+     "max": 1000000000,
+     "step": 0.05
+    }
+   ]
+  },
+  {
+   "name": "c_cockpit_param_equal_to",
+   "label": "Cockpit param equal to",
+   "fields": [
+    {
+     "id": "cockpit_param",
+     "label": "Param",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "value_text",
+     "label": "Value",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "c_cockpit_param_is_equal_to_another",
+   "label": "Cockpit param is equal to another",
+   "fields": [
+    {
+     "id": "cockpit_param",
+     "label": "Param",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "cockpit_param2",
+     "label": "Param",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "c_indication_txt_equal_to",
+   "label": "Cockpit indication text is equal to",
+   "fields": [
+    {
+     "id": "indicator_id",
+     "label": "Indicator id",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    },
+    {
+     "id": "element_name",
+     "label": "Elem name",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "element_value",
+     "label": "Value",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "c_all_of_group_in_zone",
+   "label": "All of group in zone",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_all_of_group_out_zone",
+   "label": "All of group out of zone",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_part_of_group_in_zone",
+   "label": "Part of group in zone",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_cargo_unhooked_in_zone",
+   "label": "Cargo in zone",
+   "fields": [
+    {
+     "id": "cargo",
+     "label": "Cargo",
+     "type": "combo",
+     "default": "",
+     "list": "cargos"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_part_of_group_out_zone",
+   "label": "Part of group out of zone",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_all_of_coalition_in_zone",
+   "label": "All of coalition in zone",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "unitType",
+     "label": "Unit type",
+     "type": "combo",
+     "default": "ALL",
+     "options": [
+      [
+       "ALL",
+       "All"
+      ],
+      [
+       "AIRPLANE",
+       "Airplane"
+      ],
+      [
+       "HELICOPTER",
+       "Helicopter"
+      ],
+      [
+       "NAVAL",
+       "Naval"
+      ],
+      [
+       "GROUND",
+       "Ground"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "c_all_of_coalition_out_zone",
+   "label": "All of coalition out of zone",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "unitType",
+     "label": "Unit type",
+     "type": "combo",
+     "default": "ALL",
+     "options": [
+      [
+       "ALL",
+       "All"
+      ],
+      [
+       "AIRPLANE",
+       "Airplane"
+      ],
+      [
+       "HELICOPTER",
+       "Helicopter"
+      ],
+      [
+       "NAVAL",
+       "Naval"
+      ],
+      [
+       "GROUND",
+       "Ground"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "c_part_of_coalition_in_zone",
+   "label": "Part of coalition in zone",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "unitType",
+     "label": "Unit type",
+     "type": "combo",
+     "default": "ALL",
+     "options": [
+      [
+       "ALL",
+       "All"
+      ],
+      [
+       "AIRPLANE",
+       "Airplane"
+      ],
+      [
+       "HELICOPTER",
+       "Helicopter"
+      ],
+      [
+       "NAVAL",
+       "Naval"
+      ],
+      [
+       "GROUND",
+       "Ground"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "c_part_of_coalition_out_zone",
+   "label": "Part of coalition out of zone",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "unitType",
+     "label": "Unit type",
+     "type": "combo",
+     "default": "ALL",
+     "options": [
+      [
+       "ALL",
+       "All"
+      ],
+      [
+       "AIRPLANE",
+       "Airplane"
+      ],
+      [
+       "HELICOPTER",
+       "Helicopter"
+      ],
+      [
+       "NAVAL",
+       "Naval"
+      ],
+      [
+       "GROUND",
+       "Ground"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "c_player_score_more",
+   "label": "Player scores more",
+   "fields": [
+    {
+     "id": "scores",
+     "label": "Scores",
+     "type": "spin",
+     "default": 100,
+     "min": 0,
+     "max": 10000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_player_score_less",
+   "label": "Player scores less",
+   "fields": [
+    {
+     "id": "scores",
+     "label": "Scores",
+     "type": "spin",
+     "default": 100,
+     "min": 0,
+     "max": 10000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_group_life_less",
+   "label": "Group alive less than",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    },
+    {
+     "id": "percent",
+     "label": "%",
+     "type": "spin",
+     "default": 10
+    }
+   ]
+  },
+  {
+   "name": "c_unit_life_less",
+   "label": "Unit's life less than",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "percent",
+     "label": "%",
+     "type": "spin",
+     "default": 10
+    }
+   ]
+  },
+  {
+   "name": "c_unit_argument_in_range",
+   "label": "Unit's argument in range",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "argument",
+     "label": "argument",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 2048,
+     "step": 1
+    },
+    {
+     "id": "_min",
+     "label": "Min",
+     "type": "spin",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "step": 0.05
+    },
+    {
+     "id": "_max",
+     "label": "Max",
+     "type": "spin",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "step": 0.05
+    }
+   ]
+  },
+  {
+   "name": "c_player_unit_argument_in_range",
+   "label": "Player's unit argument in range",
+   "fields": [
+    {
+     "id": "argument",
+     "label": "argument",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 2048,
+     "step": 1
+    },
+    {
+     "id": "_min",
+     "label": "Min",
+     "type": "spin",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "step": 0.05
+    },
+    {
+     "id": "_max",
+     "label": "Max",
+     "type": "spin",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "step": 0.05
+    }
+   ]
+  },
+  {
+   "name": "c_predicate",
+   "label": "Lua predicate",
+   "fields": [
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    }
+   ]
+  },
+  {
+   "name": "c_signal_flare_in_zone",
+   "label": "Signal flare in zone",
+   "fields": [
+    {
+     "id": "flare_color",
+     "label": "Flare color",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "0",
+       "Green"
+      ],
+      [
+       "1",
+       "Red"
+      ],
+      [
+       "2",
+       "White"
+      ],
+      [
+       "3",
+       "Orange"
+      ]
+     ]
+    },
+    {
+     "id": "numflares",
+     "label": "Value",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 10
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    }
+   ]
+  },
+  {
+   "name": "c_unit_hit",
+   "label": "Unit hits succesfull",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "numhits",
+     "label": "Hits number",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 100
+    }
+   ]
+  },
+  {
+   "name": "c_unit_fuel_less",
+   "label": "Unit fuel less then",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "fuel_percent",
+     "label": "Fuel percent",
+     "type": "spin",
+     "default": 50,
+     "min": 0,
+     "max": 200,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_unit_fuel_higher",
+   "label": "Unit fuel higher then",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "fuel_percent",
+     "label": "Fuel percent",
+     "type": "spin",
+     "default": 90,
+     "min": 0,
+     "max": 200,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_group_member_fuel_less",
+   "label": "Group members fuel less then",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    },
+    {
+     "id": "fuel_percent",
+     "label": "Fuel percent",
+     "type": "spin",
+     "default": 50,
+     "min": 0,
+     "max": 200,
+     "step": 1
+    },
+    {
+     "id": "members_number",
+     "label": "Members number",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 4,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_group_member_fuel_higher",
+   "label": "Group members fuel higher then",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups"
+    },
+    {
+     "id": "fuel_percent",
+     "label": "Fuel percent",
+     "type": "spin",
+     "default": 90,
+     "min": 0,
+     "max": 200,
+     "step": 1
+    },
+    {
+     "id": "members_number",
+     "label": "Members number",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 4,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "or",
+   "label": "[or]",
+   "pseudo": true,
+   "fields": []
+  }
+ ],
+ "actions": [
+  {
+   "name": "a_out_text_delay",
+   "label": "Message to all",
+   "fields": [
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_out_text_delay_s",
+   "label": "Coalition msg",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_out_text_delay_g",
+   "label": "Message to group",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_air"
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_out_text_delay_u",
+   "label": "Message to unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_out_text_delay_c",
+   "label": "Country msg",
+   "fields": [
+    {
+     "id": "countrylist",
+     "label": "Country",
+     "type": "combo",
+     "default": "",
+     "list": "countries"
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_set_carrier_illumination_mode",
+   "label": "Set carrier lighting mode",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units_carrier"
+    },
+    {
+     "id": "lightsMode",
+     "label": "Lights mode",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       -2,
+       "Off"
+      ],
+      [
+       -1,
+       "Auto"
+      ],
+      [
+       0,
+       "Navigation"
+      ],
+      [
+       1,
+       "Ac launch"
+      ],
+      [
+       2,
+       "Ac recovery"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_mark_to_all",
+   "label": "Mark to all",
+   "fields": [
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 100,
+     "step": 1
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "readonly",
+     "label": "Readonly",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "comment",
+     "label": "Comment",
+     "type": "edit",
+     "default": "",
+     "code": "dict"
+    }
+   ]
+  },
+  {
+   "name": "a_mark_to_coalition",
+   "label": "Mark to coalition",
+   "fields": [
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 100,
+     "step": 1
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "readonly",
+     "label": "Readonly",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "comment",
+     "label": "Comment",
+     "type": "edit",
+     "default": "",
+     "code": "dict"
+    }
+   ]
+  },
+  {
+   "name": "a_mark_to_group",
+   "label": "Mark to group",
+   "fields": [
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 100,
+     "step": 1
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_air"
+    },
+    {
+     "id": "readonly",
+     "label": "Readonly",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "comment",
+     "label": "Comment",
+     "type": "edit",
+     "default": "",
+     "code": "dict"
+    }
+   ]
+  },
+  {
+   "name": "a_remove_mark",
+   "label": "Remove mark",
+   "fields": [
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "max": 100,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_set_flag",
+   "label": "Set flag",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "a_clear_flag",
+   "label": "Clear flag",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "a_set_flag_value",
+   "label": "Set flag value",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 1,
+     "min": 0,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_set_flag_random",
+   "label": "Set flag random",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "min_value",
+     "label": "Value lim min",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "step": 1
+    },
+    {
+     "id": "max_value",
+     "label": "Value lim max",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_inc_flag",
+   "label": "Increase flag",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_dec_flag",
+   "label": "Decrease flag",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 10,
+     "min": 1,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_user_draw_show",
+   "label": "User draw show",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "rolelist",
+     "label": "Role",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "0",
+       "Game master"
+      ],
+      [
+       "1",
+       "Pilot"
+      ],
+      [
+       "2",
+       "Forward observer"
+      ],
+      [
+       "3",
+       "Tactical cmdr"
+      ],
+      [
+       "4",
+       "Observer"
+      ],
+      [
+       "5",
+       "Spectator"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_user_draw_hide",
+   "label": "User draw hide",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "rolelist",
+     "label": "Role",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "0",
+       "Game master"
+      ],
+      [
+       "1",
+       "Pilot"
+      ],
+      [
+       "2",
+       "Forward observer"
+      ],
+      [
+       "3",
+       "Tactical cmdr"
+      ],
+      [
+       "4",
+       "Observer"
+      ],
+      [
+       "5",
+       "Spectator"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_out_picture",
+   "label": "Picture to all",
+   "fields": [
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_img",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 0,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    },
+    {
+     "id": "horzAlignment",
+     "label": "Horz alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Left"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Right"
+      ]
+     ]
+    },
+    {
+     "id": "vertAlignment",
+     "label": "Vert alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Top"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Bottom"
+      ]
+     ]
+    },
+    {
+     "id": "size",
+     "label": "Size",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "max": 100
+    },
+    {
+     "id": "size_units",
+     "label": "Size units",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "% of original size"
+      ],
+      [
+       "1",
+       "% of window size"
+      ]
+     ]
+    },
+    {
+     "id": "picture_effect",
+     "label": "Picture effect",
+     "type": "combo",
+     "default": 0,
+     "options": [
+      [
+       0,
+       "Fast fade-in"
+      ],
+      [
+       255,
+       "Nothing"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_out_picture_stop",
+   "label": "Picture clear",
+   "fields": []
+  },
+  {
+   "name": "a_out_picture_s",
+   "label": "Picture to coalition",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_img",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 0,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    },
+    {
+     "id": "horzAlignment",
+     "label": "Horz alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Left"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Right"
+      ]
+     ]
+    },
+    {
+     "id": "vertAlignment",
+     "label": "Vert alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Top"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Bottom"
+      ]
+     ]
+    },
+    {
+     "id": "size",
+     "label": "Size",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "max": 100
+    },
+    {
+     "id": "size_units",
+     "label": "Size units",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "% of original size"
+      ],
+      [
+       "1",
+       "% of window size"
+      ]
+     ]
+    },
+    {
+     "id": "picture_effect",
+     "label": "Picture effect",
+     "type": "combo",
+     "default": 0,
+     "options": [
+      [
+       0,
+       "Fast fade-in"
+      ],
+      [
+       255,
+       "Nothing"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_out_picture_g",
+   "label": "Picture to group",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_air"
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_img",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 0,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    },
+    {
+     "id": "horzAlignment",
+     "label": "Horz alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Left"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Right"
+      ]
+     ]
+    },
+    {
+     "id": "vertAlignment",
+     "label": "Vert alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Top"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Bottom"
+      ]
+     ]
+    },
+    {
+     "id": "size",
+     "label": "Size",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "max": 100
+    },
+    {
+     "id": "size_units",
+     "label": "Size units",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "% of original size"
+      ],
+      [
+       "1",
+       "% of window size"
+      ]
+     ]
+    },
+    {
+     "id": "picture_effect",
+     "label": "Picture effect",
+     "type": "combo",
+     "default": 0,
+     "options": [
+      [
+       0,
+       "Fast fade-in"
+      ],
+      [
+       255,
+       "Nothing"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_out_picture_u",
+   "label": "Picture to unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_img",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 0,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    },
+    {
+     "id": "horzAlignment",
+     "label": "Horz alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Left"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Right"
+      ]
+     ]
+    },
+    {
+     "id": "vertAlignment",
+     "label": "Vert alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Top"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Bottom"
+      ]
+     ]
+    },
+    {
+     "id": "size",
+     "label": "Size",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "max": 100
+    },
+    {
+     "id": "size_units",
+     "label": "Size units",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "% of original size"
+      ],
+      [
+       "1",
+       "% of window size"
+      ]
+     ]
+    },
+    {
+     "id": "picture_effect",
+     "label": "Picture effect",
+     "type": "combo",
+     "default": 0,
+     "options": [
+      [
+       0,
+       "Fast fade-in"
+      ],
+      [
+       255,
+       "Nothing"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_out_picture_c",
+   "label": "Picture to country",
+   "fields": [
+    {
+     "id": "countrylist",
+     "label": "Country",
+     "type": "combo",
+     "default": "",
+     "list": "countries"
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_img",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "seconds",
+     "label": "Seconds",
+     "type": "spin",
+     "default": 10,
+     "min": 0,
+     "max": 1000
+    },
+    {
+     "id": "clearview",
+     "label": "Clearview",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    },
+    {
+     "id": "horzAlignment",
+     "label": "Horz alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Left"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Right"
+      ]
+     ]
+    },
+    {
+     "id": "vertAlignment",
+     "label": "Vert alignment",
+     "type": "combo",
+     "default": "1",
+     "options": [
+      [
+       "0",
+       "Top"
+      ],
+      [
+       "1",
+       "Center"
+      ],
+      [
+       "2",
+       "Bottom"
+      ]
+     ]
+    },
+    {
+     "id": "size",
+     "label": "Size",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "max": 100
+    },
+    {
+     "id": "size_units",
+     "label": "Size units",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "% of original size"
+      ],
+      [
+       "1",
+       "% of window size"
+      ]
+     ]
+    },
+    {
+     "id": "picture_effect",
+     "label": "Picture effect",
+     "type": "combo",
+     "default": 0,
+     "options": [
+      [
+       0,
+       "Fast fade-in"
+      ],
+      [
+       255,
+       "Nothing"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_out_sound",
+   "label": "Sound to all",
+   "fields": [
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_edit",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_out_sound_stop",
+   "label": "Sound stop",
+   "fields": []
+  },
+  {
+   "name": "a_out_sound_s",
+   "label": "Sound to coalition",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_edit",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_out_sound_g",
+   "label": "Sound to group",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_air"
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_edit",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_out_sound_u",
+   "label": "Sound to unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_edit",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_out_sound_c",
+   "label": "Sound to country",
+   "fields": [
+    {
+     "id": "countrylist",
+     "label": "Country",
+     "type": "combo",
+     "default": "",
+     "list": "countries"
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_edit",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_activate_group",
+   "label": "Group activate",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_nostatic"
+    }
+   ]
+  },
+  {
+   "name": "a_activate_static",
+   "label": "Static activate",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "statics"
+    }
+   ]
+  },
+  {
+   "name": "a_fall_in_template",
+   "label": "Fall in template",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_vehicle"
+    },
+    {
+     "id": "template",
+     "label": "Template",
+     "type": "combo",
+     "default": "",
+     "list": "templates"
+    }
+   ]
+  },
+  {
+   "name": "a_deactivate_group",
+   "label": "Group deactivate",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_nostatic"
+    }
+   ]
+  },
+  {
+   "name": "a_end_mission",
+   "label": "End mission",
+   "fields": [
+    {
+     "id": "winner",
+     "label": "Winner",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "",
+       "None"
+      ],
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_qmg_end_mission",
+   "label": "Qmg end mission",
+   "fields": [
+    {
+     "id": "winner",
+     "label": "Winner",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "",
+       "None"
+      ],
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    }
+   ]
+  },
+  {
+   "name": "a_set_failure",
+   "label": "Set failure",
+   "fields": [
+    {
+     "id": "failure",
+     "label": "Failure",
+     "type": "combo",
+     "default": "",
+     "list": "failures"
+    },
+    {
+     "id": "probability",
+     "label": "Probability(%)",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "max": 100
+    },
+    {
+     "id": "random_pause",
+     "label": "Within(mm)",
+     "type": "spin",
+     "default": 1,
+     "min": 0,
+     "max": 999,
+     "step": 0.25
+    }
+   ]
+  },
+  {
+   "name": "a_set_ATC_silent_mode",
+   "label": "Set atc silent mode",
+   "fields": [
+    {
+     "id": "object",
+     "label": "Unit",
+     "type": "combo",
+     "list": "airdromes_helipads",
+     "code": "airdrome"
+    },
+    {
+     "id": "silent",
+     "label": "Silent",
+     "type": "checkbox",
+     "default": false
+    }
+   ]
+  },
+  {
+   "name": "a_set_internal_cargo",
+   "label": "Set internal cargo",
+   "fields": [
+    {
+     "id": "cargo_mass",
+     "label": "Mass kg",
+     "type": "spin",
+     "default": 100,
+     "min": 0,
+     "max": 5000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_set_internal_cargo_unit",
+   "label": "Set internal cargo on unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "cargo_mass",
+     "label": "Mass kg",
+     "type": "spin",
+     "default": 600,
+     "min": 0,
+     "max": 100000,
+     "step": 100
+    }
+   ]
+  },
+  {
+   "name": "a_explosion",
+   "label": "Explosion",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "altitude",
+     "label": "Altitude",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 30000
+    },
+    {
+     "id": "volume",
+     "label": "Volume",
+     "type": "spin",
+     "default": 1000,
+     "min": 1,
+     "max": 10000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_explosion_unit",
+   "label": "Explode unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "volume",
+     "label": "Volume",
+     "type": "spin",
+     "default": 1000,
+     "min": 1,
+     "max": 10000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_explosion_marker",
+   "label": "Explode wp marker",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "altitude",
+     "label": "Altitude",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 30000
+    },
+    {
+     "id": "color",
+     "label": "Color",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "GREEN"
+      ],
+      [
+       "1",
+       "RED"
+      ],
+      [
+       "2",
+       "WHITE"
+      ],
+      [
+       "3",
+       "ORANGE"
+      ],
+      [
+       "4",
+       "BLUE"
+      ]
+     ]
+    },
+    {
+     "id": "name",
+     "label": "Name",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_explosion_marker_unit",
+   "label": "Explode wp marker on unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "color",
+     "label": "Color",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "GREEN"
+      ],
+      [
+       "1",
+       "RED"
+      ],
+      [
+       "2",
+       "WHITE"
+      ],
+      [
+       "3",
+       "ORANGE"
+      ],
+      [
+       "4",
+       "BLUE"
+      ]
+     ]
+    },
+    {
+     "id": "name",
+     "label": "Name",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_aircraft_ctf_color_tag",
+   "label": "Ctf color tag on aircraft",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "color",
+     "label": "Color",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "Remove"
+      ],
+      [
+       "1",
+       "GREEN"
+      ],
+      [
+       "2",
+       "RED"
+      ],
+      [
+       "3",
+       "WHITE"
+      ],
+      [
+       "4",
+       "ORANGE"
+      ],
+      [
+       "5",
+       "BLUE"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_effect_smoke",
+   "label": "Effect - smoke",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "preset",
+     "label": "Preset",
+     "type": "combo",
+     "default": 1,
+     "options": [
+      [
+       1,
+       "small smoke and fire"
+      ],
+      [
+       2,
+       "medium smoke and fire"
+      ],
+      [
+       3,
+       "large smoke and fire"
+      ],
+      [
+       4,
+       "huge smoke and fire"
+      ],
+      [
+       5,
+       "small smoke"
+      ],
+      [
+       6,
+       "medium smoke"
+      ],
+      [
+       7,
+       "large smoke"
+      ],
+      [
+       8,
+       "huge smoke"
+      ]
+     ]
+    },
+    {
+     "id": "density",
+     "label": "Density",
+     "type": "spin",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "step": 0.05
+    },
+    {
+     "id": "name",
+     "label": "Name",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_effect_smoke_stop",
+   "label": "Effect - smoke - stop",
+   "fields": [
+    {
+     "id": "name",
+     "label": "Name",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_illumination_bomb",
+   "label": "Illuminating bomb",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "altitude",
+     "label": "Altitude",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 30000
+    }
+   ]
+  },
+  {
+   "name": "a_signal_flare",
+   "label": "Signal flare",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "altitude",
+     "label": "Altitude",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 30000
+    },
+    {
+     "id": "color",
+     "label": "Color",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "GREEN"
+      ],
+      [
+       "1",
+       "RED"
+      ],
+      [
+       "2",
+       "WHITE"
+      ],
+      [
+       "3",
+       "ORANGE"
+      ]
+     ]
+    },
+    {
+     "id": "bearing",
+     "label": "Bearing",
+     "type": "spinbearing",
+     "default": "0"
+    }
+   ]
+  },
+  {
+   "name": "a_signal_flare_unit",
+   "label": "Signal flare on unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "color",
+     "label": "Color",
+     "type": "combo",
+     "default": "0",
+     "options": [
+      [
+       "0",
+       "GREEN"
+      ],
+      [
+       "1",
+       "RED"
+      ],
+      [
+       "2",
+       "WHITE"
+      ],
+      [
+       "3",
+       "ORANGE"
+      ]
+     ]
+    },
+    {
+     "id": "bearing",
+     "label": "Bearing",
+     "type": "spinbearing",
+     "default": "0"
+    }
+   ]
+  },
+  {
+   "name": "a_play_argument",
+   "label": "Play argument",
+   "fields": [
+    {
+     "id": "object",
+     "label": "Unit",
+     "type": "combo",
+     "list": "statics",
+     "code": "group_name"
+    },
+    {
+     "id": "argument",
+     "label": "argument",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 1000
+    },
+    {
+     "id": "start",
+     "label": "Start",
+     "type": "spin",
+     "default": 0,
+     "step": 0.05
+    },
+    {
+     "id": "stop",
+     "label": "Stop",
+     "type": "spin",
+     "default": 1,
+     "step": 0.05
+    },
+    {
+     "id": "speed",
+     "label": "SPEED m/c",
+     "type": "spin",
+     "default": 1,
+     "step": 0.05
+    }
+   ]
+  },
+  {
+   "name": "a_load_mission",
+   "label": "Load mission",
+   "fields": [
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_miz",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_mission_restart",
+   "label": "Restart mission",
+   "fields": []
+  },
+  {
+   "name": "a_mission_pause",
+   "label": "Mission pause",
+   "fields": []
+  },
+  {
+   "name": "a_mission_resume",
+   "label": "Mission resume",
+   "fields": []
+  },
+  {
+   "name": "a_cockpit_highlight",
+   "label": "Cockpit highlight element",
+   "fields": [
+    {
+     "id": "highlight_id",
+     "label": "Id",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    },
+    {
+     "id": "element_name",
+     "label": "Elem name",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "size_of_box",
+     "label": "Size of box",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "step": 0.01
+    },
+    {
+     "id": "COCKPIT_ADDITIONAL_PLUGIN",
+     "label": "Avionics plugin",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_cockpit_highlight_position",
+   "label": "Cockpit highlight point",
+   "fields": [
+    {
+     "id": "highlight_id",
+     "label": "Id",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    },
+    {
+     "id": "in_cockpit_position_x",
+     "label": "X(fwd/aft)",
+     "type": "spin",
+     "default": 1,
+     "min": -2,
+     "max": 2,
+     "step": 0.01
+    },
+    {
+     "id": "in_cockpit_position_y",
+     "label": "Y(up/dn)",
+     "type": "spin",
+     "default": 0,
+     "min": -2,
+     "max": 2,
+     "step": 0.01
+    },
+    {
+     "id": "in_cockpit_position_z",
+     "label": "Z(rgt/lft)",
+     "type": "spin",
+     "default": 0,
+     "min": -2,
+     "max": 2,
+     "step": 0.01
+    },
+    {
+     "id": "size_of_box_x",
+     "label": "Box dim ,x",
+     "type": "spin",
+     "default": 0.1,
+     "min": 0,
+     "max": 1,
+     "step": 0.01
+    },
+    {
+     "id": "size_of_box_y",
+     "label": "Box dim ,y",
+     "type": "spin",
+     "default": 0.1,
+     "min": 0,
+     "max": 1,
+     "step": 0.01
+    },
+    {
+     "id": "size_of_box_z",
+     "label": "Box dim ,z",
+     "type": "spin",
+     "default": 0.1,
+     "min": 0,
+     "max": 1,
+     "step": 0.01
+    }
+   ]
+  },
+  {
+   "name": "a_cockpit_highlight_indication",
+   "label": "Cockpit highlight indication",
+   "fields": [
+    {
+     "id": "highlight_id",
+     "label": "Id",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    },
+    {
+     "id": "indicator_id",
+     "label": "Indicator id",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    },
+    {
+     "id": "element_name",
+     "label": "Elem name",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "size_of_box",
+     "label": "Size of box",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "step": 0.01
+    },
+    {
+     "id": "COCKPIT_ADDITIONAL_PLUGIN",
+     "label": "Avionics plugin",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_cockpit_remove_highlight",
+   "label": "Cockpit remove highlight",
+   "fields": [
+    {
+     "id": "highlight_id",
+     "label": "Id",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "c_start_wait_for_user",
+   "label": "Start wait user response",
+   "fields": [
+    {
+     "id": "flag",
+     "label": "flag_continue",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "flag_back",
+     "label": "Flag back",
+     "type": "text",
+     "default": "999"
+    }
+   ]
+  },
+  {
+   "name": "c_stop_wait_for_user",
+   "label": "Stop wait user response",
+   "fields": []
+  },
+  {
+   "name": "a_set_command",
+   "label": "Set command",
+   "fields": [
+    {
+     "id": "command",
+     "label": "Command",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100000,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_set_command_with_value",
+   "label": "Set command with value",
+   "fields": [
+    {
+     "id": "command",
+     "label": "Command",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100000,
+     "step": 1
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "step": 0.05
+    }
+   ]
+  },
+  {
+   "name": "a_start_listen_command",
+   "label": "Start listen command",
+   "fields": [
+    {
+     "id": "command",
+     "label": "Command",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100000,
+     "step": 1
+    },
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "hit_count",
+     "label": "Hit count",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 1000000,
+     "step": 1
+    },
+    {
+     "id": "min_value",
+     "label": "Value lim min",
+     "type": "spin",
+     "default": -1000000,
+     "min": -1000000,
+     "max": 1000000,
+     "step": 0.01
+    },
+    {
+     "id": "max_value",
+     "label": "Value lim max",
+     "type": "spin",
+     "default": 1000000,
+     "min": -1000000,
+     "max": 1000000,
+     "step": 0.01
+    },
+    {
+     "id": "cockpit_device",
+     "label": "Cockpit device",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 255,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_start_listen_event",
+   "label": "Start listen ckpt event",
+   "fields": [
+    {
+     "id": "event",
+     "label": "Event",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "a_cockpit_perform_clickable_action",
+   "label": "Cockpit perform clickable action",
+   "fields": [
+    {
+     "id": "cockpit_device",
+     "label": "Cockpit device",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 255,
+     "step": 1
+    },
+    {
+     "id": "command",
+     "label": "Command",
+     "type": "spin",
+     "default": 3001,
+     "min": 3001,
+     "max": 3999,
+     "step": 1
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "step": 0.05
+    },
+    {
+     "id": "COCKPIT_ADDITIONAL_PLUGIN",
+     "label": "Avionics plugin",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_cockpit_param_save_as",
+   "label": "Cockpit param save as",
+   "fields": [
+    {
+     "id": "source",
+     "label": "Source",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "destination",
+     "label": "Destination",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_add_radio_item",
+   "label": "Radio item add",
+   "fields": [
+    {
+     "id": "radiotext",
+     "label": "Name",
+     "type": "text",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 1,
+     "min": 0,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_remove_radio_item",
+   "label": "Radio item remove",
+   "fields": [
+    {
+     "id": "radiotext",
+     "label": "Name",
+     "type": "text",
+     "default": "",
+     "code": "dict"
+    }
+   ]
+  },
+  {
+   "name": "a_add_radio_item_for_coalition",
+   "label": "Radio item add for coalition",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "all",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "radiotext",
+     "label": "Name",
+     "type": "text",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 1,
+     "min": 0,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_remove_radio_item_for_coalition",
+   "label": "Radio item remove for coalition",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "all",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "radiotext",
+     "label": "Name",
+     "type": "text",
+     "default": "",
+     "code": "dict"
+    }
+   ]
+  },
+  {
+   "name": "a_add_radio_item_for_group",
+   "label": "Radio item add for group",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_nostatic"
+    },
+    {
+     "id": "radiotext",
+     "label": "Name",
+     "type": "text",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "spin",
+     "default": 1,
+     "min": 0,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_remove_radio_item_for_group",
+   "label": "Radio item remove for group",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_nostatic"
+    },
+    {
+     "id": "radiotext",
+     "label": "Name",
+     "type": "text",
+     "default": "",
+     "code": "dict"
+    }
+   ]
+  },
+  {
+   "name": "a_group_stop",
+   "label": "Group stop",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_vehicle"
+    }
+   ]
+  },
+  {
+   "name": "a_group_resume",
+   "label": "Group resume",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_vehicle"
+    }
+   ]
+  },
+  {
+   "name": "a_group_on",
+   "label": "Group ai on",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_vehicle_ship"
+    }
+   ]
+  },
+  {
+   "name": "a_group_off",
+   "label": "Group ai off",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_vehicle_ship"
+    }
+   ]
+  },
+  {
+   "name": "a_group_controllable_on",
+   "label": "Group control default",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_vehicle_ship"
+    }
+   ]
+  },
+  {
+   "name": "a_group_controllable_off",
+   "label": "Group control gamemaster only",
+   "fields": [
+    {
+     "id": "group",
+     "label": "Group",
+     "type": "combo",
+     "default": "",
+     "list": "groups_vehicle_ship"
+    }
+   ]
+  },
+  {
+   "name": "a_unit_on",
+   "label": "Unit ai on",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units_vehicle_ship"
+    }
+   ]
+  },
+  {
+   "name": "a_unit_off",
+   "label": "Unit ai off",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units_vehicle_ship"
+    }
+   ]
+  },
+  {
+   "name": "a_unit_set_life_percentage",
+   "label": "Unit ai set life",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "life_percents",
+     "label": "life_percents",
+     "type": "spin",
+     "default": 100,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_unit_emission_on",
+   "label": "Unit emission on",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units_vehicle_ship"
+    }
+   ]
+  },
+  {
+   "name": "a_unit_emission_off",
+   "label": "Unit emission off",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units_vehicle_ship"
+    }
+   ]
+  },
+  {
+   "name": "a_set_ai_task",
+   "label": "Ai task set",
+   "fields": [
+    {
+     "id": "set_ai_task",
+     "label": "Ai task",
+     "type": "combo",
+     "default": [
+      "",
+      ""
+     ],
+     "list": "ai_tasks",
+     "code": "task"
+    }
+   ]
+  },
+  {
+   "name": "a_ai_task",
+   "label": "Ai task push",
+   "fields": [
+    {
+     "id": "ai_task",
+     "label": "Ai action",
+     "type": "combo",
+     "default": [
+      "",
+      ""
+     ],
+     "list": "ai_tasks",
+     "code": "task"
+    }
+   ]
+  },
+  {
+   "name": "a_prevent_controls_synchronization",
+   "label": "Prevent controls synchronization",
+   "fields": [
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "combo",
+     "default": false,
+     "options": [
+      [
+       false,
+       "Off"
+      ],
+      [
+       true,
+       "On"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_radio_transmission",
+   "label": "Radio transmission",
+   "fields": [
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_edit",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "modulation",
+     "label": "Modulation",
+     "type": "combo",
+     "default": false,
+     "options": [
+      [
+       false,
+       "Fm"
+      ],
+      [
+       true,
+       "Am"
+      ]
+     ]
+    },
+    {
+     "id": "loop",
+     "label": "Loop",
+     "type": "combo",
+     "default": false,
+     "options": [
+      [
+       false,
+       "Off"
+      ],
+      [
+       true,
+       "On"
+      ]
+     ]
+    },
+    {
+     "id": "frequency",
+     "label": "FREQ, MHz",
+     "type": "spin",
+     "default": 124,
+     "min": 0.2,
+     "max": 30000,
+     "step": 0.001,
+     "code": "frequency"
+    },
+    {
+     "id": "power",
+     "label": "Power, w",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "max": 10000,
+     "step": 1
+    },
+    {
+     "id": "name",
+     "label": "Name",
+     "type": "text",
+     "default": ""
+    },
+    {
+     "id": "start_delay",
+     "label": "Start delay",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 0.1
+    },
+    {
+     "id": "mic_effects",
+     "label": "Mic effects",
+     "type": "checkbox",
+     "default": false
+    },
+    {
+     "id": "squelch_effects",
+     "label": "Squelch effects",
+     "type": "checkbox",
+     "default": true
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    },
+    {
+     "id": "subtitles_duration",
+     "label": "Subtitles duration",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 3600,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_stop_radio_transmission",
+   "label": "Stop radio transmission",
+   "fields": [
+    {
+     "id": "name",
+     "label": "Name",
+     "type": "text",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_show_helper_gate",
+   "label": "Show helper gates",
+   "fields": [
+    {
+     "id": "x",
+     "label": "X",
+     "type": "edit",
+     "default": 0
+    },
+    {
+     "id": "z",
+     "label": "Z",
+     "type": "edit",
+     "default": 0
+    },
+    {
+     "id": "y",
+     "label": "Y",
+     "type": "edit",
+     "default": 0
+    },
+    {
+     "id": "course",
+     "label": "Course",
+     "type": "edit",
+     "default": 0
+    }
+   ]
+  },
+  {
+   "name": "a_show_route_gates_for_unit",
+   "label": "Show helper gates for unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "flag",
+     "label": "Flag",
+     "type": "text",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "a_route_gates_set_current_point",
+   "label": "Set active helper gate to point",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "number",
+     "label": "Number",
+     "type": "spin",
+     "default": 1,
+     "min": 0,
+     "max": 100,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_set_briefing",
+   "label": "Set briefing",
+   "fields": [
+    {
+     "id": "coalitionlist",
+     "label": "Coalition",
+     "type": "combo",
+     "default": "",
+     "options": [
+      [
+       "red",
+       "Red"
+      ],
+      [
+       "blue",
+       "Blue"
+      ],
+      [
+       "neutrals",
+       "Neutral"
+      ]
+     ]
+    },
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_img",
+     "default": "",
+     "code": "resource"
+    },
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": "",
+     "code": "dict"
+    }
+   ]
+  },
+  {
+   "name": "a_do_script",
+   "label": "Do script",
+   "fields": [
+    {
+     "id": "text",
+     "label": "Text",
+     "type": "medit",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "name": "a_do_script_file",
+   "label": "Do script file",
+   "fields": [
+    {
+     "id": "file",
+     "label": "File",
+     "type": "file_script",
+     "default": "",
+     "code": "resource"
+    }
+   ]
+  },
+  {
+   "name": "a_cockpit_push_actor",
+   "label": "Begin playing actor",
+   "fields": [
+    {
+     "id": "number",
+     "label": "Number",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 8,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_cockpit_pop_actor",
+   "label": "Stop playing actor",
+   "fields": []
+  },
+  {
+   "name": "a_cockpit_lock_player_seat",
+   "label": "Start player seat lock",
+   "fields": [
+    {
+     "id": "number",
+     "label": "Number",
+     "type": "spin",
+     "default": 1,
+     "min": 1,
+     "max": 8,
+     "step": 1
+    }
+   ]
+  },
+  {
+   "name": "a_cockpit_unlock_player_seat",
+   "label": "Stop player seat lock",
+   "fields": []
+  },
+  {
+   "name": "a_shelling_zone",
+   "label": "Shelling zone",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "TNT",
+     "label": "TNT Eq",
+     "type": "spin",
+     "default": 0.5,
+     "min": 0.5,
+     "max": 500,
+     "step": 10
+    },
+    {
+     "id": "shells_count",
+     "label": "Shells count",
+     "type": "spin",
+     "default": 100,
+     "min": 1,
+     "max": 4000,
+     "step": 100
+    }
+   ]
+  },
+  {
+   "name": "a_scenery_destruction_zone",
+   "label": "Scenery destruction zone",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "destruction_level",
+     "label": "Destruction level %%",
+     "type": "spin",
+     "default": 0,
+     "min": 0,
+     "max": 100,
+     "step": 10
+    }
+   ]
+  },
+  {
+   "name": "a_remove_scene_objects",
+   "label": "Scenery remove objects zone",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "objects_mask",
+     "label": "Objects mask",
+     "type": "combo",
+     "default": 0,
+     "options": [
+      [
+       0,
+       "All"
+      ],
+      [
+       1,
+       "Trees only"
+      ],
+      [
+       2,
+       "Objects only"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_zone_increment_resize",
+   "label": "(dev) ZONE_INCREMENT_SIZE",
+   "fields": [
+    {
+     "id": "zone",
+     "label": "Zone",
+     "type": "combo",
+     "default": "",
+     "list": "zones"
+    },
+    {
+     "id": "meters",
+     "label": "meters",
+     "type": "spin",
+     "default": 1000,
+     "min": -100000,
+     "max": 100000,
+     "step": 100
+    }
+   ]
+  },
+  {
+   "name": "a_unit_highlight",
+   "label": "Highlight unit",
+   "fields": [
+    {
+     "id": "unit",
+     "label": "Unit",
+     "type": "combo",
+     "default": "",
+     "list": "units"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "checkbox",
+     "default": false
+    }
+   ]
+  },
+  {
+   "name": "a_set_visible_draw",
+   "label": "Set visible draw",
+   "fields": [
+    {
+     "id": "drawObject",
+     "label": "Draw object",
+     "type": "combo",
+     "default": "",
+     "list": "drawings"
+    },
+    {
+     "id": "value",
+     "label": "Value",
+     "type": "checkbox",
+     "default": false
+    }
+   ]
+  }
+ ]
+}

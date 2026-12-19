@@ -114,6 +114,26 @@ clouds, visibility, fog, dust, ice halo), the options a mission can enforce,
 and the bullseyes. Coalitions are shown but cannot be changed yet. Dynamic
 weather (pressure systems) is kept as it is. Every change is undoable.
 
+## Triggers
+
+The editor's Triggers tab: the mission's rules with their type (once,
+continuous, mission start, front condition), event, conditions (joined by
+AND, with OR between groups) and actions, as in the DCS editor. Fields offer
+the mission's groups, units, zones, countries, airfields and resource files;
+texts are kept in the mission's dictionary. Changed rules are compiled into
+`trig` exactly as the DCS editor compiles them; unchanged rules keep their
+code. Rules that load scripting frameworks are changed in the Scripts tab.
+
+The catalog of conditions and actions (`crates/dcs-repo/src/triggers.json`)
+comes from the DCS editor's own scripts; after a DCS update, refresh it with
+`python crates/dcs-repo/tools/extract_triggers.py "C:/Games/DCS World"
+crates/dcs-repo/src/triggers.json` (needs `pip install lupa`). The compiler
+is checked against real missions:
+
+```
+DCSM_CORPUS="%USERPROFILE%/Saved Games/DCS/Missions" cargo test -p dcs-repo --test trigger_corpus -- --nocapture
+```
+
 ## Scripting
 
 Scripts are plain files in `scripts/`; open the repository in VS Code (the

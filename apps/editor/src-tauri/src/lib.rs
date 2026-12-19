@@ -1510,6 +1510,173 @@ fn set_mission_settings(
     })
 }
 
+#[derive(Serialize, Debug)]
+pub struct TriggersView {
+    /// `trigrules`, with dictionary texts in place of their keys.
+    pub rules: Vec<serde_json::Value>,
+    /// What conditions and actions can choose from: groups, units, zones,
+    /// drawings, countries, AI tasks, resource files.
+    pub lists: serde_json::Value,
+    pub state: DocState,
+}
+
+/// Choices for trigger fields from the mission.
+fn trigger_lists(
+    m: &Table,
+    repo: &dcs_repo::RepoFiles,
+    catalog: &catalog::Catalog,
+) -> serde_json::Value {
+    use serde_json::json;
+    let mut groups = Vec::new();
+    let mut units = Vec::new();
+    let mut tasks = Vec::new();
+    let seq = |v: Option<&Value>| -> Vec<Table> {
+        v.and_then(Value::as_table)
+            .map(|t| t.sequence().filter_map(|v| v.as_table().cloned()).collect())
+            .unwrap_or_default()
+    };
+    for side in ["blue", "red", "neutrals"] {
+        let countries = m
+            .get("coalition")
+            .and_then(Value::as_table)
+            .and_then(|c| c.get(side)?.as_table()?.get("country").cloned());
+        for country in seq(countries.as_ref()) {
+            for category in ["plane", "helicopter", "vehicle", "ship", "static"] {
+                let groups_of = country
+                    .get(category)
+                    .and_then(Value::as_table)
+                    .and_then(|c| c.get("group").cloned());
+                for g in seq(groups_of.as_ref()) {
+                    let gid = g.get("groupId").and_then(Value::as_i64).unwrap_or(-1);
+                    let gname = text(&g, "name");
+                    groups.push(
+                        json!({ "id": gid, "name": gname, "category": category, "side": side }),
+                    );
+                    for (i, t) in seq(g.get("tasks")).iter().enumerate() {
+                        let what = t.get("id").and_then(Value::as_str).unwrap_or("task");
+                        let detail = t.get("params").and_then(Value::as_table).and_then(|p| {
+                            p.get("action")?
+                                .as_table()?
+                                .get("id")?
+                                .as_str()
+                                .map(str::to_owned)
+                        });
+                        let label = match detail {
+                            Some(d) => format!("{gname} / {} {what} {d}", i + 1),
+                            None => format!("{gname} / {} {what}", i + 1),
+                        };
+                        tasks.push(json!({ "id": [gid, i + 1], "name": label }));
+                    }
+                    for u in seq(g.get("units")) {
+                        units.push(json!({
+                            "id": u.get("unitId").and_then(Value::as_i64).unwrap_or(-1),
+                            "name": text(&u, "name"),
+                            "type": text(&u, "type"),
+                            "category": category,
+                            "side": side,
+                            "canCargo": u.get("canCargo").and_then(Value::as_bool).unwrap_or(false),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    let zones: Vec<serde_json::Value> = m
+        .get("triggers")
+        .and_then(Value::as_table)
+        .map(|t| seq(t.get("zones")))
+        .unwrap_or_default()
+        .iter()
+        .map(|z| json!({ "id": z.get("zoneId").and_then(Value::as_i64).unwrap_or(-1), "name": text(z, "name") }))
+        .collect();
+    let mut drawings = Vec::new();
+    if let Some(d) = m.get("drawings").and_then(Value::as_table) {
+        for layer in seq(d.get("layers")) {
+            for o in seq(layer.get("objects")) {
+                let name = text(&o, "name");
+                drawings.push(json!({ "id": name, "name": name }));
+            }
+        }
+    }
+    let countries: Vec<serde_json::Value> = catalog
+        .countries
+        .iter()
+        .map(|c| json!({ "id": c.id, "name": c.name }))
+        .collect();
+    let resources: Vec<serde_json::Value> = dcs_repo::triggers::resources(repo)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, f)| json!({ "id": k, "name": f }))
+        .collect();
+    json!({
+        "groups": groups, "units": units, "zones": zones, "drawings": drawings,
+        "countries": countries, "ai_tasks": tasks, "resources": resources,
+    })
+}
+
+fn triggers_view(doc: &Document, catalog: &catalog::Catalog) -> Result<TriggersView, String> {
+    let repo = doc.repo();
+    let rules = dcs_repo::triggers::list(repo).map_err(|e| e.to_string())?;
+    let m = dcs_repo::settings::mission(repo).map_err(|e| e.to_string())?;
+    Ok(TriggersView {
+        rules: rules
+            .into_iter()
+            .map(|t| lua_to_json(&Value::Table(t)))
+            .collect(),
+        lists: trigger_lists(&m, repo, catalog),
+        state: doc_state(doc),
+    })
+}
+
+/// The rule types, events, conditions and actions the DCS editor offers.
+#[tauri::command]
+fn trigger_catalog() -> &'static dcs_repo::triggers::Catalog {
+    dcs_repo::triggers::catalog()
+}
+
+/// The mission's trigger rules.
+#[tauri::command]
+fn mission_triggers(state: tauri::State<'_, AppState>) -> Result<TriggersView, String> {
+    let catalog = state.catalog()?;
+    with_doc(&state, |doc| triggers_view(doc, &catalog))
+}
+
+#[derive(Deserialize, Debug)]
+pub struct RuleEditArg {
+    /// 1-based index the rule has now; null for a new rule.
+    pub from: Option<usize>,
+    /// The changed rule; null keeps rule `from` unchanged.
+    pub rule: Option<serde_json::Value>,
+}
+
+/// Replaces the trigger rules with `rules` (the new list, in order), as one
+/// undoable edit.
+#[tauri::command]
+fn set_triggers(
+    state: tauri::State<'_, AppState>,
+    label: String,
+    rules: Vec<RuleEditArg>,
+) -> Result<TriggersView, String> {
+    let catalog = state.catalog()?;
+    let edits = rules
+        .iter()
+        .map(|r| {
+            let rule = match r.rule.as_ref().map(json_to_lua) {
+                None => None,
+                Some(Value::Table(t)) => Some(t),
+                Some(_) => return Err("a trigger rule must be an object".to_owned()),
+            };
+            Ok(dcs_repo::triggers::RuleEdit { from: r.from, rule })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    with_doc(&state, |doc| {
+        doc.edit_files(label, |repo| {
+            dcs_repo::triggers::update(repo, &edits).map_err(|e| e.to_string())
+        })?;
+        triggers_view(doc, &catalog)
+    })
+}
+
 /// Most cells along one side of a viewshed.
 const MAX_VIEWSHED_CELLS: f64 = 1201.0;
 
@@ -1796,6 +1963,9 @@ pub fn run() {
             build_miz,
             mission_scripts,
             mission_settings,
+            trigger_catalog,
+            mission_triggers,
+            set_triggers,
             set_mission_settings,
             line_of_sight,
             add_framework,
