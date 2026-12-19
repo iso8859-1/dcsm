@@ -351,3 +351,11 @@ cargo test --workspace
 
 The corpus tests round-trip every `.miz` in `corpus/` (or the folders in `$DCSM_CORPUS`,
 a path list), both through the Lua layer and through the repository format.
+
+## License
+
+Licensed under either of the [MIT license](LICENSE) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option. Unless you
+state otherwise, any contribution you submit for inclusion in this work, as
+defined in the Apache-2.0 license, is licensed as above, without any
+additional terms or conditions.
