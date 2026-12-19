@@ -585,7 +585,7 @@ pub fn terrain_view(terrain: &Terrain) -> TerrainView {
 }
 
 /// Maps with cached terrain.
-#[tauri::command]
+#[tauri::command(async)]
 fn theatres(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
     match &state.cache_root {
         Some(root) => dcs_terrain::cache::Cache::new(root)
@@ -596,7 +596,7 @@ fn theatres(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
 }
 
 /// Opens a mission, replacing the open one (the UI asks about unsaved changes).
-#[tauri::command]
+#[tauri::command(async)]
 fn open_mission(state: tauri::State<'_, AppState>, path: String) -> Result<MissionView, String> {
     let mut doc = Document::open(Path::new(&path))?;
     if let Ok(c) = state.catalog() {
@@ -615,7 +615,7 @@ fn with_doc<T>(
     f(doc.as_mut().ok_or("no mission is open")?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn move_group(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -629,7 +629,7 @@ fn move_group(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn move_waypoint(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -643,7 +643,7 @@ fn move_waypoint(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn insert_waypoint(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -657,7 +657,7 @@ fn insert_waypoint(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_waypoint(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -669,7 +669,7 @@ fn delete_waypoint(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_group_props(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -681,7 +681,7 @@ fn set_group_props(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_unit_props(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -694,7 +694,7 @@ fn set_unit_props(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_waypoint_props(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -707,7 +707,7 @@ fn set_waypoint_props(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_start(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -743,7 +743,7 @@ pub struct CountryView {
 
 /// Countries new groups can use, by side: those the mission lists, then the
 /// side's other countries (from its coalition ids and the unit catalog).
-#[tauri::command]
+#[tauri::command(async)]
 fn mission_countries(state: tauri::State<'_, AppState>) -> Result<Vec<CountryView>, String> {
     let c = state.catalog()?;
     with_doc(&state, |doc| {
@@ -778,7 +778,7 @@ fn mission_countries(state: tauri::State<'_, AppState>) -> Result<Vec<CountryVie
 /// Unit types of a category (`plane`, `helicopter`, `vehicle`, `ship`) that
 /// `country` has (all of the category if the country is not known), by
 /// display name.
-#[tauri::command]
+#[tauri::command(async)]
 fn unit_types(
     state: tauri::State<'_, AppState>,
     country: String,
@@ -807,7 +807,7 @@ fn type_info(state: &AppState, type_name: &str) -> Result<catalog::TypeInfo, Str
         .ok_or_else(|| format!("unknown unit type {type_name}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_unit_type(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -833,7 +833,7 @@ pub struct StandArg {
     stand: doc::Stand,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn new_group(
     state: tauri::State<'_, AppState>,
     side: String,
@@ -864,7 +864,7 @@ fn new_group(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_parking(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -884,7 +884,7 @@ pub struct ParkingArg {
     stands: Vec<doc::Stand>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn duplicate_group(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -899,7 +899,7 @@ fn duplicate_group(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_group(state: tauri::State<'_, AppState>, file: String) -> Result<EditResult, String> {
     with_doc(&state, |doc| {
         let files = doc.delete_group(&file)?;
@@ -907,7 +907,7 @@ fn delete_group(state: tauri::State<'_, AppState>, file: String) -> Result<EditR
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn add_unit(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -932,7 +932,7 @@ fn add_unit(
 }
 
 /// Moves one unit of a group on its own.
-#[tauri::command]
+#[tauri::command(async)]
 fn move_unit(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -948,7 +948,7 @@ fn move_unit(
 
 /// The module (mod) each unit type of one comes from, for finding a mod's
 /// units; empty without module data.
-#[tauri::command]
+#[tauri::command(async)]
 fn unit_modules(state: tauri::State<'_, AppState>) -> Result<HashMap<String, String>, String> {
     let c = state.catalog()?;
     Ok(c.types
@@ -957,7 +957,7 @@ fn unit_modules(state: tauri::State<'_, AppState>) -> Result<HashMap<String, Str
         .collect())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_unit(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -969,7 +969,7 @@ fn remove_unit(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn undo(state: tauri::State<'_, AppState>) -> Result<EditResult, String> {
     with_doc(&state, |doc| {
         let files = doc.undo();
@@ -977,7 +977,7 @@ fn undo(state: tauri::State<'_, AppState>) -> Result<EditResult, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn redo(state: tauri::State<'_, AppState>) -> Result<EditResult, String> {
     with_doc(&state, |doc| {
         let files = doc.redo();
@@ -993,12 +993,12 @@ fn repo_root(state: &AppState) -> Result<PathBuf, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn git_status(state: tauri::State<'_, AppState>) -> Result<git::GitStatus, String> {
     Ok(git::status(&repo_root(&state)?))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn git_init(state: tauri::State<'_, AppState>) -> Result<git::GitStatus, String> {
     let root = repo_root(&state)?;
     git::init(&root)?;
@@ -1006,7 +1006,7 @@ fn git_init(state: tauri::State<'_, AppState>) -> Result<git::GitStatus, String>
 }
 
 /// Saves unsaved changes, then commits the repository folder.
-#[tauri::command]
+#[tauri::command(async)]
 fn git_commit(
     state: tauri::State<'_, AppState>,
     message: String,
@@ -1023,7 +1023,7 @@ fn git_commit(
 }
 
 /// Saves the mission; `to` is the folder for a mission from a `.miz`.
-#[tauri::command]
+#[tauri::command(async)]
 fn save(state: tauri::State<'_, AppState>, to: Option<String>) -> Result<EditResult, String> {
     with_doc(&state, |doc| {
         doc.save(to.as_deref().map(Path::new))?;
@@ -1043,7 +1043,7 @@ pub struct BuildView {
 /// Builds a `.miz` from the saved repository, as `dcsm build` does, and
 /// records the commit it came from (see dcs-git). With `external_scripts`
 /// the `.miz` runs the scripts from the repository's `scripts/` folder.
-#[tauri::command]
+#[tauri::command(async)]
 fn build_miz(
     state: tauri::State<'_, AppState>,
     to: String,
@@ -1190,13 +1190,13 @@ fn scripts_view(doc: &mut Document) -> Result<ScriptsView, String> {
 }
 
 /// The mission's scripts, the trigger rules that load them and the frameworks.
-#[tauri::command]
+#[tauri::command(async)]
 fn mission_scripts(state: tauri::State<'_, AppState>) -> Result<ScriptsView, String> {
     with_doc(&state, scripts_view)
 }
 
 /// Downloads a framework's current release and adds it (or updates it).
-#[tauri::command]
+#[tauri::command(async)]
 async fn add_framework(
     state: tauri::State<'_, AppState>,
     key: String,
@@ -1225,7 +1225,7 @@ async fn add_framework(
 }
 
 /// Removes a framework: its trigger rule and its files.
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_framework(state: tauri::State<'_, AppState>, key: String) -> Result<ScriptsView, String> {
     let framework = dcs_frameworks::find(&key).ok_or_else(|| format!("unknown framework {key}"))?;
     with_doc(&state, |doc| {
@@ -1237,7 +1237,7 @@ fn remove_framework(state: tauri::State<'_, AppState>, key: String) -> Result<Sc
 }
 
 /// Creates `scripts/<name>.lua`, loaded at mission start after all other rules.
-#[tauri::command]
+#[tauri::command(async)]
 fn new_script(state: tauri::State<'_, AppState>, name: String) -> Result<ScriptsView, String> {
     let name = name.trim();
     let name = if name.to_ascii_lowercase().ends_with(".lua") {
@@ -1264,7 +1264,7 @@ fn new_script(state: tauri::State<'_, AppState>, name: String) -> Result<Scripts
 }
 
 /// Removes trigger rule `index` (1-based); the script files stay.
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_script_rule(
     state: tauri::State<'_, AppState>,
     index: usize,
@@ -1283,7 +1283,7 @@ fn remove_script_rule(
 
 /// Opens the mission repository in VS Code (`code`), or with `file` that
 /// script in it. Falls back to the file manager without VS Code.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_in_vscode(state: tauri::State<'_, AppState>, file: Option<String>) -> Result<(), String> {
     let root = repo_root(&state)?;
     let mut args = vec![root.to_string_lossy().into_owned()];
@@ -1454,7 +1454,7 @@ fn settings_view(doc: &Document, catalog: &catalog::Catalog) -> Result<SettingsV
 
 /// The mission's settings: date and time, weather, texts, enforced
 /// options, bullseyes, coalitions.
-#[tauri::command]
+#[tauri::command(async)]
 fn mission_settings(state: tauri::State<'_, AppState>) -> Result<SettingsView, String> {
     let catalog = state.catalog()?;
     with_doc(&state, |doc| settings_view(doc, &catalog))
@@ -1469,7 +1469,7 @@ pub struct SettingChange {
 }
 
 /// Changes mission settings, as one undoable edit.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_mission_settings(
     state: tauri::State<'_, AppState>,
     label: String,
@@ -1629,13 +1629,13 @@ fn triggers_view(doc: &Document, catalog: &catalog::Catalog) -> Result<TriggersV
 }
 
 /// The rule types, events, conditions and actions the DCS editor offers.
-#[tauri::command]
+#[tauri::command(async)]
 fn trigger_catalog() -> &'static dcs_repo::triggers::Catalog {
     dcs_repo::triggers::catalog()
 }
 
 /// The mission's trigger rules.
-#[tauri::command]
+#[tauri::command(async)]
 fn mission_triggers(state: tauri::State<'_, AppState>) -> Result<TriggersView, String> {
     let catalog = state.catalog()?;
     with_doc(&state, |doc| triggers_view(doc, &catalog))
@@ -1651,7 +1651,7 @@ pub struct RuleEditArg {
 
 /// Replaces the trigger rules with `rules` (the new list, in order), as one
 /// undoable edit.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_triggers(
     state: tauri::State<'_, AppState>,
     label: String,
@@ -1848,14 +1848,14 @@ fn store_template(
 }
 
 /// The templates of the mission's repository and of the personal library.
-#[tauri::command]
+#[tauri::command(async)]
 fn templates(state: tauri::State<'_, AppState>) -> TemplatesView {
     templates_view(&state)
 }
 
 /// Saves group `file` (with the groups of its side within `radius` metres)
 /// as template `name`, in the repository or the library.
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 fn save_template(
     state: tauri::State<'_, AppState>,
@@ -1892,7 +1892,7 @@ fn save_template(
 
 /// Deletes a template: from the repository as an undoable edit, from the
 /// library for good.
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_template(
     state: tauri::State<'_, AppState>,
     source: String,
@@ -1921,7 +1921,7 @@ fn delete_template(
 }
 
 /// Copies a template from the repository to the library or back.
-#[tauri::command]
+#[tauri::command(async)]
 fn copy_template(
     state: tauri::State<'_, AppState>,
     source: String,
@@ -1936,7 +1936,7 @@ fn copy_template(
 
 /// Places a template with its origin at (`east`, `north`) for `country` of
 /// `side`.
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 fn place_template(
     state: tauri::State<'_, AppState>,
@@ -1990,7 +1990,7 @@ const MAX_VIEWSHED_CELLS: f64 = 1201.0;
 /// ground height at the observer; then n x n f32 ground heights (NaN: no
 /// data), n x n u8 visibility (0 hidden, 1 visible, 2 outside) and n x n u8
 /// surface codes, rows from north to south.
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 async fn line_of_sight(
     state: tauri::State<'_, AppState>,
@@ -2076,7 +2076,7 @@ const MAX_OBJECTS: usize = 30_000;
 
 /// Roads and railways in an area (simplified to `tolerance` metres), and
 /// with `objects` its map objects.
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 // Async: off the UI thread (the first query of a map loads its features).
 async fn map_features(
@@ -2139,7 +2139,7 @@ async fn map_features(
     Ok(view)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn terrain_info(state: tauri::State<'_, AppState>, theatre: String) -> Result<TerrainView, String> {
     let mut view = terrain_view(&*state.terrain(&theatre)?);
     if let Some(root) = &state.cache_root {
@@ -2151,7 +2151,7 @@ fn terrain_info(state: tauri::State<'_, AppState>, theatre: String) -> Result<Te
     Ok(view)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn terrain_height(
     state: tauri::State<'_, AppState>,
     theatre: String,

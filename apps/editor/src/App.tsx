@@ -152,6 +152,9 @@ export function App() {
     api.unitModules().then(setModules, () => setModules({}));
   }, []);
   const [error, setError] = useState<string | null>(null);
+  // What is loading: shown over the map until it is there.
+  const [loadingMission, setLoadingMission] = useState<string | null>(null);
+  const [loadingTerrain, setLoadingTerrain] = useState<string | null>(null);
   const [viewState, setViewState] = useState<ViewState>({ target: [0, 0, 0], zoom: -12 });
   const [cursor, setCursor] = useState<[number, number] | null>(null);
   const [height, setHeight] = useState<Height | null>(null);
@@ -166,9 +169,11 @@ export function App() {
   // Terrain of the current map; fit the view to the mission, or to the map.
   useEffect(() => {
     let cancelled = false;
+    setLoadingTerrain(theatre);
     api.terrainInfo(theatre).then(
       (t) => {
         if (cancelled) return;
+        setLoadingTerrain(null);
         setTerrain(t);
         const groups = missionRef.current?.theatre === theatre ? missionRef.current.groups : [];
         const b =
@@ -176,7 +181,11 @@ export function App() {
           bounds(t.grids.flatMap((g) => [[g.west, g.south], [g.east, g.north]] as [number, number][]));
         if (b) setViewState(fit(b, groups.length > 0 ? 1.4 : 1.05));
       },
-      (e) => setError(String(e)),
+      (e) => {
+        if (cancelled) return;
+        setLoadingTerrain(null);
+        setError(String(e));
+      },
     );
     return () => {
       cancelled = true;
@@ -222,6 +231,7 @@ export function App() {
   }, [discardChanges]);
 
   const load = useCallback(async (path: string) => {
+    setLoadingMission(path.split(/[\\/]/).filter(Boolean).pop() ?? path);
     try {
       const m = await api.openMission(path);
       setMission(m);
@@ -235,6 +245,8 @@ export function App() {
       localStorage.setItem(LAST_THEATRE, m.theatre);
     } catch (e) {
       setError(`${path}: ${e}`);
+    } finally {
+      setLoadingMission(null);
     }
   }, []);
 
@@ -970,6 +982,12 @@ export function App() {
         onDone={(w) => localStorage.setItem(SIDEBAR_WIDTH, String(w))}
       />
       <main>
+        {(loadingMission || loadingTerrain) && (
+          <div className="loading">
+            <span className="spinner" />
+            {loadingMission ? `Opening ${loadingMission}…` : `Loading the ${loadingTerrain} map…`}
+          </div>
+        )}
         <MapView
           theatre={theatre}
           terrain={terrain}
