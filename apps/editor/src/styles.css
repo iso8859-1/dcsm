@@ -182,3 +182,18 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 }
 .los-3d-bar .spacer { flex: 1; }
 .los-3d-view { flex: 1; min-height: 0; position: relative; }
+
+.settings-section { margin: 4px 0 10px; }
+.settings-section summary {
+  cursor: pointer; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+  color: #555e69; padding: 4px 0;
+}
+.settings .text-row { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+.settings .text-row .label { color: #555e69; }
+.settings textarea {
+  width: 100%; font: inherit; padding: 4px 6px; resize: vertical; border: 1px solid #cdd3da; border-radius: 3px;
+}
+.settings .option-row .label.wide { flex: 1; }
+.settings .option-row select { max-width: 120px; }
+.settings .coalition { margin: 4px 0; line-height: 1.4; }
+.settings input[type="date"], .settings input[type="time"] { font: inherit; padding: 1px 4px; border: 1px solid #cdd3da; border-radius: 3px; }

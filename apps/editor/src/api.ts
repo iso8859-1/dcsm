@@ -376,3 +376,26 @@ export function terrainImageUrl(
   const prefix = layer === "terrain" ? "" : `/${layer}`;
   return `${base}${prefix}/${encodeURIComponent(theatre)}/${r(west)}/${r(south)}/${r(east)}/${r(north)}/${width}/${height}`;
 }
+
+export interface SettingsView {
+  date: { Year: number; Month: number; Day: number } | null;
+  /// Seconds since midnight of the date.
+  startTime: number | null;
+  /// The mission's weather table, as stored.
+  weather: Record<string, any> | null;
+  forcedOptions: Record<string, any> | null;
+  bullseye: Record<string, { x: number; y: number }>;
+  /// sortie, descriptionText, descriptionBlueTask, ...
+  texts: Record<string, string>;
+  coalitions: Record<string, string[]>;
+  version: number | null;
+  state: DocState;
+}
+export interface SettingChange {
+  path: string[];
+  /// null removes the value.
+  value: unknown;
+}
+export const missionSettings = () => invoke<SettingsView>("mission_settings");
+export const setMissionSettings = (label: string, changes: SettingChange[], texts?: Record<string, string>) =>
+  invoke<SettingsView>("set_mission_settings", { label, changes, texts: texts ?? null });

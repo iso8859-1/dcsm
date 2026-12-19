@@ -105,6 +105,15 @@ repository dcsm prevents that:
 So `import` commits; use `git commit --amend` to reword, or `git reset HEAD~` to
 undo it. After a merge, build the `.miz` again to see the merged mission in DCS.
 
+## Mission settings
+
+The editor's Mission tab: name, situation and task texts (stored in the
+mission's dictionary), date and start time, weather (temperature, QNH, wind
+at three heights, turbulence, the DCS cloud presets with their base, simple
+clouds, visibility, fog, dust, ice halo), the options a mission can enforce,
+and the bullseyes. Coalitions are shown but cannot be changed yet. Dynamic
+weather (pressure systems) is kept as it is. Every change is undoable.
+
 ## Scripting
 
 Scripts are plain files in `scripts/`; open the repository in VS Code (the

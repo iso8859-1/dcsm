@@ -31,6 +31,7 @@ mod files;
 mod import;
 mod names;
 pub mod scripts;
+pub mod settings;
 mod warehouses;
 
 pub use build::{BuildOptions, Built, RepoGroup, build, build_with, groups};

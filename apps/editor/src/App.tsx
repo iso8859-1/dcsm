@@ -6,6 +6,7 @@ import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
 import { ScriptsPanel } from "./ScriptsPanel";
+import { SettingsPanel } from "./SettingsPanel";
 import { LosPanel } from "./LosPanel";
 import { Los3D } from "./Los3D";
 import * as los from "./los";
@@ -107,7 +108,7 @@ export function App() {
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [sidebar, setSidebar] = useState(sidebarWidth);
-  const [tab, setTab] = useState<"groups" | "scripts" | "changes">("groups");
+  const [tab, setTab] = useState<"groups" | "mission" | "scripts" | "changes">("groups");
   // Choosing parking on the map for the selected group.
   const [parkingPick, setParkingPick] = useState(false);
   // Placing a new group: the next click on the map.
@@ -799,6 +800,9 @@ export function App() {
           <button className={tab === "groups" ? "active" : undefined} onClick={() => setTab("groups")}>
             Groups
           </button>
+          <button className={tab === "mission" ? "active" : undefined} onClick={() => setTab("mission")}>
+            Mission
+          </button>
           <button className={tab === "scripts" ? "active" : undefined} onClick={() => setTab("scripts")}>
             Scripts
           </button>
@@ -806,7 +810,9 @@ export function App() {
             Changes{git?.repo && git.changes.length > 0 ? ` (${git.changes.length})` : ""}
           </button>
         </nav>
-        {tab === "scripts" ? (
+        {tab === "mission" ? (
+          <SettingsPanel doc={doc} onState={setDoc} onError={setError} />
+        ) : tab === "scripts" ? (
           <ScriptsPanel
             doc={doc}
             externalScripts={externalScripts}

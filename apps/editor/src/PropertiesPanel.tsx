@@ -38,7 +38,7 @@ function startOf(g: Group): Start | "runway" | "other" {
 }
 
 /// A text or number field that applies its value on Enter or blur.
-function Field(props: {
+export function Field(props: {
   value: string;
   onApply: (v: string) => void;
   number?: boolean;
@@ -72,7 +72,7 @@ function Field(props: {
   );
 }
 
-function Row(props: { label: string; children: ReactNode; title?: string }) {
+export function Row(props: { label: string; children: ReactNode; title?: string }) {
   return (
     <label className="row" title={props.title}>
       <span className="label">{props.label}</span>

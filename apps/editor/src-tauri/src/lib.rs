@@ -21,7 +21,7 @@ use dcs_lua::{Table, Value};
 use dcs_repo::RepoGroup;
 use dcs_terrain::Terrain;
 use doc::{Document, Source};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::http::{Response, StatusCode};
 
 /// Shared state: the open mission, the terrain cache, maps opened so far.
@@ -1327,6 +1327,189 @@ fn open_in_vscode(state: tauri::State<'_, AppState>, file: Option<String>) -> Re
     }
 }
 
+/// A Lua value as JSON: sequences as arrays, other tables as objects.
+fn lua_to_json(v: &Value) -> serde_json::Value {
+    match v {
+        Value::Nil => serde_json::Value::Null,
+        Value::Bool(b) => (*b).into(),
+        Value::Int(i) => (*i).into(),
+        Value::Float(f) => {
+            serde_json::Number::from_f64(*f).map_or(serde_json::Value::Null, Into::into)
+        }
+        Value::Str(s) => s.clone().into(),
+        Value::Table(t) if t.is_sequence() && !t.is_empty() => {
+            serde_json::Value::Array(t.sequence().map(lua_to_json).collect())
+        }
+        Value::Table(t) => serde_json::Value::Object(
+            t.iter()
+                .map(|(k, v)| {
+                    let key = match k {
+                        dcs_lua::Key::Str(s) => s.clone(),
+                        dcs_lua::Key::Int(i) => i.to_string(),
+                    };
+                    (key, lua_to_json(v))
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// JSON as a Lua value; numbers that are whole stay integers.
+fn json_to_lua(v: &serde_json::Value) -> Value {
+    match v {
+        serde_json::Value::Null => Value::Nil,
+        serde_json::Value::Bool(b) => Value::Bool(*b),
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .map(Value::Int)
+            .unwrap_or_else(|| Value::number(n.as_f64().unwrap_or(0.0))),
+        serde_json::Value::String(s) => Value::Str(s.clone()),
+        serde_json::Value::Array(a) => {
+            Value::Table(Table::from_sequence(a.iter().map(json_to_lua)))
+        }
+        serde_json::Value::Object(o) => {
+            let mut t = Table::new();
+            for (k, v) in o {
+                match k.parse::<i64>() {
+                    Ok(i) => t.insert(i, json_to_lua(v)),
+                    Err(_) => t.insert(k.as_str(), json_to_lua(v)),
+                };
+            }
+            Value::Table(t)
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    /// The mission table's settings, as stored (DCS units: metres, m/s,
+    /// mmHg, seconds since midnight).
+    pub date: serde_json::Value,
+    pub start_time: serde_json::Value,
+    pub weather: serde_json::Value,
+    pub forced_options: serde_json::Value,
+    /// Per side: `{ x, y }` (x north, y east).
+    pub bullseye: serde_json::Value,
+    /// Texts from the dictionary, by field.
+    pub texts: HashMap<String, String>,
+    /// Country names per side.
+    pub coalitions: HashMap<String, Vec<String>>,
+    pub version: serde_json::Value,
+    pub state: DocState,
+}
+
+fn settings_view(doc: &Document, catalog: &catalog::Catalog) -> Result<SettingsView, String> {
+    let repo = doc.repo();
+    let m = dcs_repo::settings::mission(repo).map_err(|e| e.to_string())?;
+    let json = |k: &str| m.get(k).map_or(serde_json::Value::Null, lua_to_json);
+    let mut texts = HashMap::new();
+    for f in dcs_repo::settings::TEXT_FIELDS {
+        texts.insert(
+            f.to_owned(),
+            dcs_repo::settings::text(repo, f).map_err(|e| e.to_string())?,
+        );
+    }
+    let mut bullseye = serde_json::Map::new();
+    let mut coalitions = HashMap::new();
+    for side in ["blue", "red", "neutrals"] {
+        if let Some(b) = m
+            .get("coalition")
+            .and_then(Value::as_table)
+            .and_then(|c| c.get(side)?.as_table()?.get("bullseye"))
+        {
+            bullseye.insert(side.to_owned(), lua_to_json(b));
+        }
+        let ids: Vec<i64> = m
+            .get("coalitions")
+            .and_then(Value::as_table)
+            .and_then(|c| c.get(side)?.as_table().cloned())
+            .map(|t| t.sequence().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        let mut names: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                catalog
+                    .countries
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .map_or_else(|| format!("country {id}"), |c| c.name.clone())
+            })
+            .collect();
+        names.sort();
+        coalitions.insert(side.to_owned(), names);
+    }
+    Ok(SettingsView {
+        date: json("date"),
+        start_time: json("start_time"),
+        weather: json("weather"),
+        forced_options: json("forcedOptions"),
+        bullseye: serde_json::Value::Object(bullseye),
+        texts,
+        coalitions,
+        version: json("version"),
+        state: doc_state(doc),
+    })
+}
+
+/// The mission's settings: date and time, weather, texts, enforced
+/// options, bullseyes, coalitions.
+#[tauri::command]
+fn mission_settings(state: tauri::State<'_, AppState>) -> Result<SettingsView, String> {
+    let catalog = state.catalog()?;
+    with_doc(&state, |doc| settings_view(doc, &catalog))
+}
+
+#[derive(Deserialize, Debug)]
+pub struct SettingChange {
+    /// Keys from the mission table down, e.g. `["weather", "qnh"]`.
+    pub path: Vec<String>,
+    /// None (null) removes the value.
+    pub value: Option<serde_json::Value>,
+}
+
+/// Changes mission settings, as one undoable edit.
+#[tauri::command]
+fn set_mission_settings(
+    state: tauri::State<'_, AppState>,
+    label: String,
+    changes: Vec<SettingChange>,
+    texts: Option<HashMap<String, String>>,
+) -> Result<SettingsView, String> {
+    const ALLOWED: [&str; 6] = [
+        "date",
+        "start_time",
+        "weather",
+        "forcedOptions",
+        "coalition",
+        "maxDictId",
+    ];
+    let catalog = state.catalog()?;
+    with_doc(&state, |doc| {
+        doc.edit_files(label, |repo| {
+            for c in &changes {
+                let path: Vec<&str> = c.path.iter().map(String::as_str).collect();
+                if !path.first().is_some_and(|k| ALLOWED.contains(k))
+                    || (path[0] == "coalition" && path.get(2) != Some(&"bullseye"))
+                {
+                    return Err(format!("{} is not a mission setting", c.path.join(".")));
+                }
+                let value = c
+                    .value
+                    .as_ref()
+                    .map(json_to_lua)
+                    .filter(|v| *v != Value::Nil);
+                dcs_repo::settings::set(repo, &path, value).map_err(|e| e.to_string())?;
+            }
+            for (field, text) in texts.iter().flatten() {
+                dcs_repo::settings::set_text(repo, field, text).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
+        settings_view(doc, &catalog)
+    })
+}
+
 /// Most cells along one side of a viewshed.
 const MAX_VIEWSHED_CELLS: f64 = 1201.0;
 
@@ -1612,6 +1795,8 @@ pub fn run() {
             set_parking,
             build_miz,
             mission_scripts,
+            mission_settings,
+            set_mission_settings,
             line_of_sight,
             add_framework,
             remove_framework,
@@ -1645,6 +1830,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_json_round_trip() {
+        let lua = dcs_lua::parse_value(
+            r#"{ qnh = 760.5, season = { temperature = 20 }, fog2 = { mode = 4, manual = { { time = 0, visibility = 1000, thickness = 100 } } }, enable_dust = false, halo = { preset = "off" } }"#,
+        )
+        .unwrap();
+        let json = lua_to_json(&lua);
+        assert_eq!(json["fog2"]["manual"][0]["visibility"], 1000);
+        assert!(json_to_lua(&json).semantic_eq(&lua));
+    }
 
     #[test]
     fn tile_paths() {
