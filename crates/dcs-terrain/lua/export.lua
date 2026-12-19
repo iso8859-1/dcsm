@@ -959,12 +959,27 @@ local jobs = DCSM.jobs
 local job_index, out, steps, current = 0, nil, nil, 1
 local failed = 0
 
+-- Whether `path` is a complete export: it ends with the line 'done'.
+local function is_finished(path)
+    -- DCS's file handles have no seek: read it all.
+    local f = io.open(path, 'rb')
+    if not f then return false end
+    local text = f:read('*a') or ''
+    f:close()
+    return text:sub(-8):match('\ndone\r?\n$') ~= nil
+end
+
 -- Opens the next job's file; false when there are no more jobs.
 local function start_job()
     job_index = job_index + 1
     local job = jobs[job_index]
     if not job then return false end
     job_label = #jobs > 1 and string.format('%d of %d (%s), ', job_index, #jobs, job.name) or ''
+    -- A run before (stopped later) finished this one already: keep it.
+    if is_finished(job.out) then
+        log('already done: ' .. job.out)
+        return start_job()
+    end
     local err
     out, err = io.open(job.out, 'w')
     if not out then
