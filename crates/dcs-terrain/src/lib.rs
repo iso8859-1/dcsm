@@ -27,6 +27,7 @@ pub mod file;
 pub mod geo;
 mod grid;
 pub mod landcover;
+pub mod los;
 pub mod objects;
 mod terrain;
 pub mod water;

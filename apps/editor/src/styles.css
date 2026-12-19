@@ -156,3 +156,29 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 .scripts .row input { flex: 1; min-width: 0; font: inherit; padding: 3px 6px; border: 1px solid #cdd3da; border-radius: 4px; }
 .scripts label.check { display: flex; gap: 6px; align-items: flex-start; margin: 8px 0; color: #3a414a; }
 .scripts .error-note { color: #c92a2a; font-size: 12px; }
+
+.los-panel {
+  position: absolute; left: 8px; top: 8px; width: 290px; z-index: 5;
+  padding: 8px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25); font-size: 12px;
+}
+.los-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.los-panel .row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.los-panel .label { flex: 0 0 80px; color: #555e69; }
+.los-panel input[type="number"] { width: 70px; font: inherit; padding: 2px 4px; border: 1px solid #cdd3da; border-radius: 3px; }
+.los-panel select { flex: 1; font: inherit; }
+.los-panel .suffix { color: #8a929c; }
+.los-panel button, .los-3d-bar button {
+  font: inherit; padding: 3px 10px; border: 1px solid #cdd3da; border-radius: 4px; background: #fff; cursor: pointer;
+}
+.los-panel button.active, .los-3d-bar button.active, header button.active { background: #2b6fd6; border-color: #2b6fd6; color: #fff; }
+.los-panel button:disabled { opacity: 0.45; cursor: default; }
+.los-buttons { display: flex; gap: 4px; margin-top: 6px; }
+.los-panel .note.small { font-size: 11px; margin: 6px 0 0; }
+.los-3d { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: #222; }
+.los-3d-bar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #f1f3f6;
+  border-bottom: 1px solid #d5d9df; font-size: 12px;
+}
+.los-3d-bar .spacer { flex: 1; }
+.los-3d-view { flex: 1; min-height: 0; position: relative; }

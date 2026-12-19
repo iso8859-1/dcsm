@@ -59,6 +59,11 @@ enum TerrainCommand {
         /// by id. Afterwards `dcsm terrain import` and `dcsm terrain forest`.
         #[arg(long)]
         everything: bool,
+        /// A check of the editor's line of sight against DCS's own
+        /// (`land.isVisible`) from a few hilltops: one short mission; the
+        /// import prints how well they agree.
+        #[arg(long)]
+        los: bool,
         /// With --features or --everything: roads from 1 km cells only, without
         /// the second pass at 250 m (side roads, second tracks). For large
         /// maps, where DCS's route search is slow: about half the time.
@@ -126,10 +131,14 @@ pub fn run(args: TerrainArgs) -> Result<()> {
             objects,
             geo,
             everything,
+            los,
             coarse_roads,
             out,
         } => {
             let saved = saved_games(args.saved_games)?;
+            if los {
+                return los_mission(&cache, &saved, &theatre, out);
+            }
             if everything {
                 return everything_mission(&cache, &saved, &theatre, coarse_roads, out);
             }
@@ -468,6 +477,82 @@ fn geo_mission(cache: &Cache, saved: &Path, theatre: &str, out: Option<PathBuf>)
     Ok(())
 }
 
+/// The line of sight check: from the highest 100 m grid point of the map
+/// and of each quarter of it, and from one point at middle height.
+fn los_mission(cache: &Cache, saved: &Path, theatre: &str, out: Option<PathBuf>) -> Result<()> {
+    let out_dir = out.unwrap_or_else(|| saved.join("Missions").join("dcsm-terrain").join(theatre));
+    std::fs::create_dir_all(&out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+    let exports = export_dir(saved);
+    std::fs::create_dir_all(&exports).with_context(|| format!("creating {}", exports.display()))?;
+    let terrain = Terrain::load(&cache.root, theatre)?;
+    let Some(ov) = terrain.overview()? else {
+        bail!("no overview of {theatre} yet: run `dcsm terrain missions {theatre}` first");
+    };
+    // Land points of the overview inside a 100 m grid, 30 km from its edges.
+    let fine: Vec<GridSpec> = terrain
+        .specs()
+        .into_iter()
+        .filter(|s| s.step <= 100.0)
+        .collect();
+    let margin = 30_000.0;
+    let s = &ov.spec;
+    let mut points = Vec::new();
+    for i in 0..s.nx {
+        for j in 0..s.nz {
+            let (x, z) = (s.x0 + i as f64 * s.step, s.z0 + j as f64 * s.step);
+            let inside = fine.iter().any(|g| {
+                x - margin >= g.x0
+                    && x + margin <= g.x1()
+                    && z - margin >= g.z0
+                    && z + margin <= g.z1()
+            });
+            if inside && ov.surface(x, z) == Some(dcs_terrain::Surface::Land) {
+                points.push((x, z, terrain.height(x, z)?.unwrap_or(0.0)));
+            }
+        }
+    }
+    if points.is_empty() {
+        bail!("no 100 m terrain of {theatre} yet: run its tile missions first");
+    }
+    let (cx, cz) = (
+        points.iter().map(|p| p.0).sum::<f64>() / points.len() as f64,
+        points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64,
+    );
+    let highest = |f: &dyn Fn(&(f64, f64, f64)) -> bool| {
+        points
+            .iter()
+            .filter(|p| f(p))
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|p| [p.0, p.1])
+    };
+    let mut observers: Vec<[f64; 2]> = [
+        highest(&|_| true),
+        highest(&|p| p.0 >= cx && p.1 >= cz),
+        highest(&|p| p.0 >= cx && p.1 < cz),
+        highest(&|p| p.0 < cx && p.1 >= cz),
+        highest(&|p| p.0 < cx && p.1 < cz),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut by_height = points.clone();
+    by_height.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let mid = by_height[by_height.len() / 2];
+    observers.push([mid.0, mid.1]);
+    observers.dedup();
+    let spec = ExportSpec::visibility(theatre, observers, &exports);
+    let path = out_dir.join(format!("dcsm-terrain {}.miz", spec.stem));
+    spec.mission()?
+        .save(&path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    println!(
+        "wrote {}
+It takes a minute or two. Then run `dcsm terrain import`.",
+        path.display()
+    );
+    Ok(())
+}
+
 /// The mission for all map objects of a map by id.
 fn object_mission(cache: &Cache, saved: &Path, theatre: &str, out: Option<PathBuf>) -> Result<()> {
     // Map object ids start where the features export found the first one.
@@ -695,6 +780,44 @@ fn import(cache: &Cache, saved: &Path) -> Result<()> {
                         l.lon0,
                         l.lon0 + (l.nlon - 1) as f64 * l.step,
                     );
+                    imported += 1;
+                }
+                Err(e) => {
+                    println!("skipped  {name}: {e}");
+                    skipped += 1;
+                }
+            }
+            continue;
+        }
+        if dcs_terrain::los::is_check(&text) {
+            let result = dcs_terrain::los::parse_check(&text)
+                .map_err(anyhow::Error::msg)
+                .and_then(|check| {
+                    let terrain = Terrain::load(&cache.root, &check.theatre)?;
+                    Ok((
+                        check.theatre.clone(),
+                        dcs_terrain::los::compare(&terrain, &check)?,
+                    ))
+                });
+            match result {
+                Ok((theatre, models)) => {
+                    std::fs::remove_file(&path)
+                        .with_context(|| format!("deleting {}", path.display()))?;
+                    println!(
+                        "checked  {name}: {theatre}, the editor's line of sight against DCS's:"
+                    );
+                    for a in &models {
+                        let pct = |n: usize| 100.0 * n as f64 / a.checks.max(1) as f64;
+                        println!(
+                            "         {:<7} {:5.1}% agree ({} checks; only DCS sees {}, only the editor {}; {} of them by more than 10 m)",
+                            a.model,
+                            pct(a.agree),
+                            a.checks,
+                            a.only_dcs,
+                            a.only_model,
+                            a.clear
+                        );
+                    }
                     imported += 1;
                 }
                 Err(e) => {

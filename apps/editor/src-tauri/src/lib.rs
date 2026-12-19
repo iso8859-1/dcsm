@@ -1327,6 +1327,70 @@ fn open_in_vscode(state: tauri::State<'_, AppState>, file: Option<String>) -> Re
     }
 }
 
+/// Most cells along one side of a viewshed.
+const MAX_VIEWSHED_CELLS: f64 = 1201.0;
+
+/// Line of sight from a point (`east`, `north`): which terrain within
+/// `radius` can be seen from `eye` metres above the ground, for targets
+/// `target` metres above the ground. `curvature`: refraction factor (1, or
+/// 4/3 for radar), or none for a flat earth.
+///
+/// Binary, little-endian: u32 n, f64 step, f64 north and f64 east of cell
+/// (0, 0) (the north-west corner), f64 eye height above sea level, f64
+/// ground height at the observer; then n x n f32 ground heights (NaN: no
+/// data), n x n u8 visibility (0 hidden, 1 visible, 2 outside) and n x n u8
+/// surface codes, rows from north to south.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn line_of_sight(
+    state: tauri::State<'_, AppState>,
+    theatre: String,
+    east: f64,
+    north: f64,
+    eye: f64,
+    target: f64,
+    radius: f64,
+    curvature: Option<f64>,
+) -> Result<tauri::ipc::Response, String> {
+    let terrain = state.terrain(&theatre)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let radius = radius.clamp(500.0, 150_000.0);
+        let finest = terrain
+            .index_at(north, east, 0.0)
+            .map(|i| terrain.specs()[i].step)
+            .ok_or("no terrain data here")?;
+        let step = finest.max(2.0 * radius / MAX_VIEWSHED_CELLS).ceil();
+        let v = dcs_terrain::los::viewshed(
+            &terrain,
+            &dcs_terrain::los::Params {
+                x: north,
+                z: east,
+                eye,
+                target,
+                radius,
+                step,
+                curvature,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let ground = v.eye - eye;
+        let cells = v.n * v.n;
+        let mut out = Vec::with_capacity(44 + cells * 6);
+        out.extend((v.n as u32).to_le_bytes());
+        for f in [v.step, v.x0, v.z0, v.eye, ground] {
+            out.extend(f.to_le_bytes());
+        }
+        for h in &v.heights {
+            out.extend(h.to_le_bytes());
+        }
+        out.extend(&v.visible);
+        out.extend(&v.surface);
+        Ok(tauri::ipc::Response::new(out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// A road or railway: points `[east, north]`.
 #[derive(Serialize, Debug)]
 pub struct LineView {
@@ -1548,6 +1612,7 @@ pub fn run() {
             set_parking,
             build_miz,
             mission_scripts,
+            line_of_sight,
             add_framework,
             remove_framework,
             new_script,

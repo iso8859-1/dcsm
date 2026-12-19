@@ -6,6 +6,9 @@ import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
 import { ScriptsPanel } from "./ScriptsPanel";
+import { LosPanel } from "./LosPanel";
+import { Los3D } from "./Los3D";
+import * as los from "./los";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
 import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
 import { NewGroupForm, type NewGroupSpec } from "./NewGroupForm";
@@ -432,6 +435,66 @@ export function App() {
     () => mission?.groups.find((g) => g.file === selectedFile) ?? null,
     [mission, selectedFile],
   );
+
+  // Line of sight: settings, the computed viewshed and its overlay image.
+  const [losOpen, setLosOpen] = useState(false);
+  const [losPick, setLosPick] = useState(false);
+  const [losParams, setLosParams] = useState<los.LosParams | null>(null);
+  const [losView, setLosView] = useState<{ viewshed: los.Viewshed; image: HTMLCanvasElement } | null>(null);
+  const [losBusy, setLosBusy] = useState(false);
+  const [los3d, setLos3d] = useState(false);
+  useEffect(() => {
+    if (!losParams) return setLosView(null);
+    let live = true;
+    setLosBusy(true);
+    const t = setTimeout(() => {
+      los.viewshed(theatre, losParams).then(
+        (v) => {
+          if (!live) return;
+          setLosView({ viewshed: v, image: los.overlay(v) });
+          setLosBusy(false);
+          setError(null);
+        },
+        (e) => {
+          if (!live) return;
+          setLosBusy(false);
+          setError(`Line of sight: ${e}`);
+        },
+      );
+    }, 200);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [losParams, theatre]);
+  const losAt = useCallback((east: number, north: number, eye?: number) => {
+    setLosPick(false);
+    setLosParams((p) => ({
+      east,
+      north,
+      eye: eye ?? p?.eye ?? 10,
+      target: p?.target ?? 2,
+      radius: p?.radius ?? 30_000,
+      curvature: p ? p.curvature : null,
+    }));
+  }, []);
+  const losUnit = selectedGroup ? selectedGroup.units[Math.min(selectedUnit, selectedGroup.units.length - 1)] : null;
+  const losFromUnit = useCallback(async () => {
+    if (!selectedGroup || !losUnit) return;
+    const air = selectedGroup.category === "plane" || selectedGroup.category === "helicopter";
+    let eye: number | undefined;
+    if (air && losUnit.alt != null && losUnit.parking == null) {
+      const ground = await api.terrainHeight(theatre, losUnit.east, losUnit.north).catch(() => null);
+      eye = Math.max(2, Math.round(losUnit.alt - (ground?.height ?? 0)));
+    }
+    losAt(losUnit.east, losUnit.north, eye);
+  }, [selectedGroup, losUnit, theatre, losAt]);
+  const closeLos = () => {
+    setLosOpen(false);
+    setLosPick(false);
+    setLosParams(null);
+    setLos3d(false);
+  };
   const deleteWaypoint = useCallback(() => {
     const w = selectedWaypoint;
     if (!w) return;
@@ -506,9 +569,10 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Esc cancels picking on the map even from a list or field.
-      if (e.key === "Escape" && (placing || parkingPick)) {
+      if (e.key === "Escape" && (placing || parkingPick || losPick)) {
         setPlacing(null);
         setParkingPick(false);
+        setLosPick(false);
         return;
       }
       if (["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
@@ -670,6 +734,13 @@ export function App() {
           </>
         )}
         <span className="spacer" />
+        <button
+          className={losOpen ? "active" : undefined}
+          onClick={() => (losOpen ? closeLos() : (setLosOpen(true), setLosPick(true)))}
+          title="Line of sight: what can be seen from a point (click on the map), on the map and in 3D"
+        >
+          Line of sight
+        </button>
         <label title="Roads and railways (from dcsm terrain missions --features)">
           <input
             type="checkbox"
@@ -858,7 +929,25 @@ export function App() {
           onPlace={placeGroup}
           parkingPick={parkingPick && selectedGroup != null}
           onParkingPicked={() => setParkingPick(false)}
+          los={losOpen ? losView : null}
+          losPick={losPick}
+          onLosPick={(e, n) => losAt(e, n)}
         />
+        {losOpen && (
+          <LosPanel
+            params={losParams}
+            viewshed={losView?.viewshed ?? null}
+            busy={losBusy}
+            picking={losPick}
+            unitName={losUnit?.name ?? null}
+            onChange={(p) => setLosParams((old) => (old ? { ...old, ...p } : old))}
+            onPick={() => setLosPick((x) => !x)}
+            onUseUnit={losFromUnit}
+            on3d={() => setLos3d(true)}
+            onClose={closeLos}
+          />
+        )}
+        {los3d && losView && <Los3D viewshed={losView.viewshed} onClose={() => setLos3d(false)} />}
         {showForest && (
           <div className="map-credit">
             Forests: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed

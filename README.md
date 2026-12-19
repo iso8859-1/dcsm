@@ -42,6 +42,7 @@ dcsm terrain missions <map> --geo       export mission for DCS's latitude/longit
 dcsm terrain missions <map> --everything  one mission for all of the above after the overview
                                           (resumes: leaves out what is imported already;
                                           --coarse-roads: roads from 1 km cells only)
+dcsm terrain missions <map> --los       check of the line of sight against DCS's land.isVisible
 dcsm terrain forest <map>               forests from ESA WorldCover (needs --geo)
 dcsm terrain import                    finished exports -> local terrain cache
 dcsm terrain hook [--remove]           DCS hook for parking stand names
@@ -133,6 +134,26 @@ files to keep the version; `add` again updates.
 Changing triggers rewrites `trigrules` and the compiled `trig` table as the
 DCS editor does when saving: rules that move keep their compiled code, the
 code that calls them is rebuilt.
+
+## Line of sight
+
+"Line of sight" in the editor: click a point (or take the selected unit;
+aircraft at their altitude) and the map shows what can be seen from it,
+green, and what cannot, red, for targets at a chosen height above the ground
+(ground vehicles, helicopters, low-flying aircraft, ...), within a radius of
+up to 150 km. "3D view" shows the terrain around the point, to orbit or to
+look around from the eye.
+
+It is computed from the cached heights (100 m grid) by a radial sweep. DCS's
+own line of sight (`land.isVisible`) treats the earth as flat: checked on
+Caucasus and Cold War Germany (65,000 lines each, from hilltops up to 30 km),
+the flat model agrees with it in 99% of the lines, the curved ones in 95 to
+97%. Flat is the default; geometric curvature and the 4/3 radar horizon can
+be chosen. Trees and
+buildings do not block the view, and ridges narrower than about 200 m are
+smoothed out. `dcsm terrain missions <map> --los` makes a mission that asks
+DCS's own `land.isVisible` along lines from a few hilltops; `dcsm terrain
+import` then prints how well each curvature model agrees with it.
 
 ## Terrain data
 

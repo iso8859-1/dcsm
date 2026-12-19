@@ -824,9 +824,52 @@ local function geo_steps(job, out, run)
     end)
 end
 
+-- DCS's own line of sight, to check the editor's against: from each
+-- observer along rays, to targets at a few heights above the ground.
+local function visibility_steps(job, out, run)
+    local targets = {}
+    for i, h in ipairs(job.targets) do targets[i] = ser(h) end
+    out:write(string.format('los %s %s\n', ser(job.eye), table.concat(targets, ' ')))
+    local checks = 0
+    for _, o in ipairs(job.observers) do
+        local eye
+        for r = 0, job.rays - 1 do
+            run(function()
+                if not eye then
+                    eye = { x = o.x, y = land.getHeight({ x = o.x, y = o.z }) + job.eye, z = o.z }
+                    out:write(string.format('o %s %s %s\n', ser(o.x), ser(o.z), ser(eye.y)))
+                end
+                local a = 2 * math.pi * r / job.rays
+                local d = job.ray_step
+                while d <= job.radius do
+                    local x, z = o.x + d * math.cos(a), o.z + d * math.sin(a)
+                    local ground = land.getHeight({ x = x, y = z })
+                    local seen = {}
+                    for i, h in ipairs(job.targets) do
+                        seen[i] = land.isVisible(eye, { x = x, y = ground + h, z = z }) and '1' or '0'
+                        checks = checks + 1
+                    end
+                    out:write(string.format('v %.1f %.1f %.2f %s\n', x, z, ground, table.concat(seen)))
+                    d = d + job.ray_step
+                end
+                return true
+            end)
+        end
+    end
+    run(function()
+        out:flush()
+        log(string.format('line of sight: %d checks from %d observers', checks, #job.observers))
+        return true
+    end)
+end
+
 local function job_steps(job, out)
     local steps = {}
     local function run(fn) steps[#steps + 1] = fn end
+    if job.visibility then
+        visibility_steps(job, out, run)
+        return steps
+    end
     if job.geo then
         geo_steps(job, out, run)
         return steps
@@ -933,7 +976,7 @@ local function start_job()
     out:write('dcsm-terrain ', FORMAT, '\n')
     out:write('theatre ', job.theatre, '\n')
     out:write('name ', job.name, '\n')
-    out:write('kind ', job.geo and 'geo' or job.objects and 'objects' or job.features and 'features' or job.discover and 'overview' or 'tile', '\n')
+    out:write('kind ', job.visibility and 'visibility' or job.geo and 'geo' or job.objects and 'objects' or job.features and 'features' or job.discover and 'overview' or 'tile', '\n')
     steps, current = job_steps(job, out), 1
     log('start: ' .. job.out)
     return true

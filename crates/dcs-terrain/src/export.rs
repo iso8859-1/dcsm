@@ -57,6 +57,17 @@ pub enum Area {
         grid: GridSpec,
         ll_step: f64,
     },
+    /// DCS's own line of sight (`land.isVisible`) from each observer along
+    /// `rays` directions, every `step` metres up to `radius`, to targets
+    /// `targets` metres above the ground (see [`crate::los::Check`]).
+    Visibility {
+        observers: Vec<[f64; 2]>,
+        eye: f64,
+        targets: Vec<f64>,
+        radius: f64,
+        step: f64,
+        rays: usize,
+    },
 }
 
 /// One export mission.
@@ -185,6 +196,31 @@ impl ExportSpec {
         }
     }
 
+    /// A check of the line of sight against DCS's `land.isVisible` from
+    /// `observers` (x, z): 10 m eye height, targets 2 m and 100 m above the
+    /// ground, 36 directions, every 200 m up to 30 km.
+    pub fn visibility(theatre: &str, observers: Vec<[f64; 2]>, out_dir: &Path) -> ExportSpec {
+        let stem = format!("{theatre}_los");
+        ExportSpec {
+            theatre: theatre.to_owned(),
+            name: format!("{theatre} line of sight check"),
+            out: out_path(out_dir, &stem),
+            stem,
+            step: 200.0,
+            area: Area::Visibility {
+                observers,
+                eye: 10.0,
+                targets: vec![2.0, 100.0],
+                radius: 30_000.0,
+                step: 200.0,
+                rays: 36,
+            },
+            airbases: false,
+            features: false,
+            fine_roads: false,
+        }
+    }
+
     /// All map objects of a map by id (trees too), counted per cell; ids
     /// from `first` (see [`OBJECT_IDS_MARGIN`]), or with 0 from the margin
     /// below the lowest map object that features jobs before it in the same
@@ -252,6 +288,20 @@ impl ExportSpec {
             Area::Grid(g) => Some(g.points() as f64 / SAMPLES_PER_SECOND),
             Area::Ids { from, to } => Some((to - from) as f64 * SECONDS_PER_OBJECT_ID),
             Area::Geo { .. } => Some(5.0),
+            Area::Visibility {
+                observers,
+                targets,
+                radius,
+                step,
+                rays,
+                ..
+            } => Some(
+                observers.len() as f64
+                    * *rays as f64
+                    * (radius / step)
+                    * targets.len() as f64
+                    * 2e-4,
+            ),
             Area::Discover { .. } => None,
         }
     }
@@ -284,6 +334,33 @@ impl ExportSpec {
                 t.insert("nx", Value::Int(grid.nx as i64));
                 t.insert("nz", Value::Int(grid.nz as i64));
                 t.insert("ll_step", Value::number(*ll_step));
+            }
+            Area::Visibility {
+                observers,
+                eye,
+                targets,
+                radius,
+                step,
+                rays,
+            } => {
+                t.insert("visibility", Value::Bool(true));
+                let points = observers.iter().map(|[x, z]| {
+                    let mut p = Table::default();
+                    p.insert("x", Value::number(*x));
+                    p.insert("z", Value::number(*z));
+                    Value::Table(p)
+                });
+                t.insert("observers", Value::Table(Table::from_sequence(points)));
+                t.insert("eye", Value::number(*eye));
+                t.insert(
+                    "targets",
+                    Value::Table(Table::from_sequence(
+                        targets.iter().map(|h| Value::number(*h)),
+                    )),
+                );
+                t.insert("radius", Value::number(*radius));
+                t.insert("ray_step", Value::number(*step));
+                t.insert("rays", Value::Int(*rays as i64));
             }
             Area::Ids { from, to } => {
                 t.insert("objects", Value::Bool(true));
@@ -437,7 +514,10 @@ impl ExportMission {
             .iter()
             .filter_map(|j| match &j.area {
                 Area::Grid(g) => Some(*g),
-                Area::Discover { .. } | Area::Ids { .. } | Area::Geo { .. } => None,
+                Area::Discover { .. }
+                | Area::Ids { .. }
+                | Area::Geo { .. }
+                | Area::Visibility { .. } => None,
             })
             .collect();
         let (cx, cz) = if grids.is_empty() {
@@ -465,6 +545,11 @@ impl ExportMission {
             ([job], _) if matches!(job.area, Area::Geo { .. }) => {
                 "how DCS converts map coordinates to latitude and longitude and back (to \
                  place open map data such as forests)"
+                    .to_owned()
+            }
+            ([job], _) if matches!(job.area, Area::Visibility { .. }) => {
+                "DCS's own line of sight from a few points, to check the editor's line of sight \
+                 view against it"
                     .to_owned()
             }
             ([job], _) if matches!(job.area, Area::Ids { .. }) => {

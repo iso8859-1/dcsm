@@ -16,6 +16,7 @@ import {
   type Waypoint,
 } from "./api";
 import * as api from "./api";
+import { bounds as losBounds, type Viewshed } from "./los";
 import { fits, groupStands, isAircraft, misfit, moveUnit, standAt, taken } from "./parking";
 
 export type ViewState = OrthographicViewState & { target: [number, number, number]; zoom: number };
@@ -205,6 +206,11 @@ export function MapView(props: {
   /// Units to highlight (others fade), e.g. those of one mod.
   highlight: ((u: Unit) => boolean) | null;
   onPlace: (east: number, north: number, at: { airbase: Airbase; stand: Stand } | null) => void;
+  /// Line of sight overlay: the viewshed and its image.
+  los: { viewshed: Viewshed; image: HTMLCanvasElement } | null;
+  /// Picking the line of sight point: the next click.
+  losPick: boolean;
+  onLosPick: (east: number, north: number) => void;
 }) {
   const { theatre, terrain, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -401,6 +407,40 @@ export function MapView(props: {
       getColor: [45, 45, 50],
       capRounded: false,
     }),
+    props.los &&
+      new BitmapLayer({
+        id: "los",
+        image: props.los.image,
+        bounds: losBounds(props.los.viewshed),
+        textureParameters: { minFilter: "nearest", magFilter: "nearest" },
+      }),
+    props.los &&
+      new PathLayer<number>({
+        id: "los-range",
+        data: [0],
+        getPath: () => {
+          const p = props.los!.viewshed.params;
+          return Array.from({ length: 129 }, (_, i) => {
+            const a = (i / 128) * 2 * Math.PI;
+            return [p.east + p.radius * Math.cos(a), p.north + p.radius * Math.sin(a)] as [number, number];
+          });
+        },
+        getWidth: 1.5,
+        widthUnits: "pixels",
+        getColor: [255, 212, 0, 220],
+      }),
+    props.los &&
+      new ScatterplotLayer<number>({
+        id: "los-eye",
+        data: [0],
+        getPosition: () => [props.los!.viewshed.params.east, props.los!.viewshed.params.north],
+        getRadius: 6,
+        radiusUnits: "pixels",
+        getFillColor: [255, 212, 0],
+        stroked: true,
+        getLineColor: [30, 30, 30],
+        lineWidthMinPixels: 1.5,
+      }),
     new ScatterplotLayer<StandPoint>({
       id: "stands",
       data: showStands ? stands : [],
@@ -686,7 +726,7 @@ export function MapView(props: {
       layers={layers}
       getTooltip={tooltip}
       getCursor={({ isDragging }) =>
-        drag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing ? "crosshair" : "default"
+        drag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing || props.losPick ? "crosshair" : "default"
       }
       onHover={(info) => {
         setHoverDraggable(draggable(info));
@@ -708,6 +748,7 @@ export function MapView(props: {
           return;
         }
         if (p?.kind === "insert") return;
+        if (props.losPick && info.coordinate) return props.onLosPick(info.coordinate[0], info.coordinate[1]);
         if (props.placing) {
           const air = props.placing === "plane" || props.placing === "helicopter";
           if (air && p?.kind === "stand") {
