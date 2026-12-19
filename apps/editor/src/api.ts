@@ -187,7 +187,10 @@ export interface FeaturesView {
   truncated: boolean;
   available: boolean;
 }
-export const mapFeatures = (
+/// Roads, railways (lines simplified to `tolerance` metres) and, with
+/// `objects`, map objects of an area. Sent in binary: see map_features_bin
+/// in dcs-api.
+export const mapFeatures = async (
   theatre: string,
   west: number,
   south: number,
@@ -195,7 +198,56 @@ export const mapFeatures = (
   north: number,
   tolerance: number,
   objects: boolean,
-) => invoke<FeaturesView>("map_features", { theatre, west, south, east, north, tolerance, objects });
+): Promise<FeaturesView> => {
+  const buf = await invoke<ArrayBuffer>("map_features_bin", { theatre, west, south, east, north, tolerance, objects });
+  return decodeFeatures(buf instanceof ArrayBuffer ? buf : new Uint8Array(buf as unknown as number[]).buffer);
+};
+
+function decodeFeatures(buf: ArrayBuffer): FeaturesView {
+  const head = new Uint32Array(buf, 0, 8);
+  const [, flags, nLines, nPoints, nObjects, namesLen] = head;
+  const origin = new Float64Array(buf, 32, 2);
+  const [oe, on] = [origin[0], origin[1]];
+  let at = 48;
+  const take32 = <T>(make: (b: ArrayBuffer, o: number, n: number) => T, n: number): T => {
+    const a = make(buf, at, n);
+    at += n * 4;
+    return a;
+  };
+  const u32 = (n: number) => take32((b, o, k) => new Uint32Array(b, o, k), n);
+  const f32 = (n: number) => take32((b, o, k) => new Float32Array(b, o, k), n);
+  const starts = u32(nLines + 1);
+  const rail = new Uint8Array(buf, at, nLines);
+  at += Math.ceil(nLines / 4) * 4;
+  const pts = f32(nPoints * 2);
+  const lines: FeatureLine[] = new Array(nLines);
+  for (let i = 0; i < nLines; i++) {
+    const path: [number, number][] = [];
+    for (let p = starts[i]; p < starts[i + 1]; p++) path.push([pts[2 * p] + oe, pts[2 * p + 1] + on]);
+    lines[i] = { rail: rail[i] !== 0, path };
+  }
+  const idLo = u32(nObjects);
+  const idHi = u32(nObjects);
+  const kind = u32(nObjects);
+  const life = f32(nObjects);
+  const centre = f32(nObjects * 2);
+  const corners = f32(nObjects * 8);
+  const names: string[] = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, at, namesLen)) || "[]");
+  const objects: MapObject[] = new Array(nObjects);
+  for (let i = 0; i < nObjects; i++) {
+    const outline: [number, number][] = [];
+    for (let c = 0; c < 4; c++) outline.push([corners[8 * i + 2 * c] + oe, corners[8 * i + 2 * c + 1] + on]);
+    objects[i] = {
+      id: idHi[i] * 2 ** 32 + idLo[i],
+      type: names[kind[i]],
+      east: centre[2 * i] + oe,
+      north: centre[2 * i + 1] + on,
+      life: life[i],
+      outline,
+    };
+  }
+  return { lines, objects, truncated: (flags & 2) !== 0, available: (flags & 1) !== 0 };
+}
 
 export interface TerrainInfo {
   theatre: string;

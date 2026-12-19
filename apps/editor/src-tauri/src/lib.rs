@@ -133,6 +133,26 @@ fn mcp_addr() -> String {
     format!("127.0.0.1:{port}")
 }
 
+/// Roads, railways and map objects of an area, in binary (see
+/// `api::map_features_bin`): it arrives as an ArrayBuffer.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+fn map_features_bin(
+    state: tauri::State<'_, Arc<AppState>>,
+    theatre: String,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    tolerance: f64,
+    objects: bool,
+) -> Result<tauri::ipc::Response, String> {
+    api::map_features_bin(
+        &state, theatre, west, south, east, north, tolerance, objects,
+    )
+    .map(tauri::ipc::Response::new)
+}
+
 #[tauri::command(async)]
 fn file_modified(path: String) -> Option<u64> {
     api::file_modified(path)
@@ -253,6 +273,7 @@ pub fn run() {
             remove_script_rule,
             open_in_vscode,
             map_features,
+            map_features_bin,
             move_unit,
             unit_modules,
             mission_countries,

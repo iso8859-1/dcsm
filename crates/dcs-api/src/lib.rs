@@ -2240,7 +2240,7 @@ pub struct FeaturesView {
 }
 
 /// Most map objects per query.
-const MAX_OBJECTS: usize = 30_000;
+const MAX_OBJECTS: usize = 60_000;
 
 /// Roads and railways in an area (simplified to `tolerance` metres), and
 /// with `objects` its map objects.
@@ -2265,6 +2265,10 @@ pub fn map_features(
         if b[2] < south || b[0] > north || b[3] < west || b[1] > east {
             continue;
         }
+        // Pieces shorter than about two pixels cannot be seen.
+        if (b[2] - b[0]).max(b[3] - b[1]) < 2.0 * tolerance {
+            continue;
+        }
         let pts = dcs_terrain::features::simplify(&l.points, tolerance.max(0.0));
         view.lines.push(LineView {
             rail: l.kind == dcs_terrain::features::LineKind::Railway,
@@ -2272,14 +2276,21 @@ pub fn map_features(
         });
     }
     if objects {
-        for o in &f.features.objects {
-            if o.x < south || o.x > north || o.z < west || o.z > east {
-                continue;
-            }
-            if view.objects.len() >= MAX_OBJECTS {
-                view.truncated = true;
-                break;
-            }
+        let mut inside: Vec<&dcs_terrain::features::MapObject> = f
+            .features
+            .objects
+            .iter()
+            .filter(|o| o.x >= south && o.x <= north && o.z >= west && o.z <= east)
+            .collect();
+        if inside.len() > MAX_OBJECTS {
+            // Too many: the ones nearest the middle of the area.
+            view.truncated = true;
+            let (mx, mz) = ((south + north) / 2.0, (west + east) / 2.0);
+            let d = |o: &&dcs_terrain::features::MapObject| (o.x - mx).powi(2) + (o.z - mz).powi(2);
+            inside.select_nth_unstable_by(MAX_OBJECTS, |a, b| d(a).total_cmp(&d(b)));
+            inside.truncate(MAX_OBJECTS);
+        }
+        for o in inside {
             let t = &f.features.types[o.kind];
             let [x0, z0, x1, z1] = t.footprint().unwrap_or([-2.0, -2.0, 2.0, 2.0]);
             let (s, c) = (o.heading as f64).sin_cos();
@@ -2304,6 +2315,114 @@ pub fn map_features(
         }
     }
     Ok(view)
+}
+
+/// [`map_features`] in a compact binary form for the editor (JSON of a city
+/// view is several MB). Coordinates are `f32` offsets from the middle of
+/// the area. Little endian, every section a multiple of 4 bytes:
+///
+/// - header: `u32` version (1), flags (1 available, 2 truncated), lines,
+///   points, objects, length of the type names, 0, 0; then `f64` origin east,
+///   north;
+/// - lines: `u32` first point of each line, and the end (lines + 1); `u8`
+///   railway per line, padded; `f32` east, north per point;
+/// - objects: `u32` id low bits, high bits, type index; `f32` life; `f32`
+///   east, north; `f32` 4 outline corners east, north;
+/// - the type names as a JSON array (UTF-8).
+#[allow(clippy::too_many_arguments)]
+pub fn map_features_bin(
+    state: &AppState,
+    theatre: String,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    tolerance: f64,
+    objects: bool,
+) -> Result<Vec<u8>, String> {
+    let v = map_features(state, theatre, west, south, east, north, tolerance, objects)?;
+    Ok(encode_features(
+        &v,
+        [(west + east) / 2.0, (south + north) / 2.0],
+    ))
+}
+
+fn encode_features(v: &FeaturesView, origin: [f64; 2]) -> Vec<u8> {
+    let mut types: Vec<&str> = Vec::new();
+    let mut type_index: HashMap<&str, u32> = HashMap::new();
+    let kinds: Vec<u32> = v
+        .objects
+        .iter()
+        .map(|o| {
+            *type_index.entry(o.type_name.as_str()).or_insert_with(|| {
+                types.push(o.type_name.as_str());
+                types.len() as u32 - 1
+            })
+        })
+        .collect();
+    let names = serde_json::to_vec(&types).unwrap_or_default();
+    let points: usize = v.lines.iter().map(|l| l.path.len()).sum();
+    let mut out = Vec::with_capacity(
+        48 + v.lines.len() * 9 + points * 8 + v.objects.len() * 64 + names.len(),
+    );
+    let u32s = |out: &mut Vec<u8>, x: u32| out.extend_from_slice(&x.to_le_bytes());
+    let f32s = |out: &mut Vec<u8>, x: f64| out.extend_from_slice(&(x as f32).to_le_bytes());
+    let flags = u32::from(v.available) | (u32::from(v.truncated) << 1);
+    for x in [
+        1,
+        flags,
+        v.lines.len() as u32,
+        points as u32,
+        v.objects.len() as u32,
+        names.len() as u32,
+        0,
+        0,
+    ] {
+        u32s(&mut out, x);
+    }
+    out.extend_from_slice(&origin[0].to_le_bytes());
+    out.extend_from_slice(&origin[1].to_le_bytes());
+    let mut start = 0u32;
+    for l in &v.lines {
+        u32s(&mut out, start);
+        start += l.path.len() as u32;
+    }
+    u32s(&mut out, start);
+    out.extend(v.lines.iter().map(|l| u8::from(l.rail)));
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    for l in &v.lines {
+        for p in &l.path {
+            f32s(&mut out, p[0] - origin[0]);
+            f32s(&mut out, p[1] - origin[1]);
+        }
+    }
+    for o in &v.objects {
+        u32s(&mut out, o.id as u32);
+    }
+    for o in &v.objects {
+        u32s(&mut out, (o.id >> 32) as u32);
+    }
+    for k in &kinds {
+        u32s(&mut out, *k);
+    }
+    for o in &v.objects {
+        out.extend_from_slice(&o.life.to_le_bytes());
+    }
+    for o in &v.objects {
+        f32s(&mut out, o.east - origin[0]);
+        f32s(&mut out, o.north - origin[1]);
+    }
+    for o in &v.objects {
+        for i in 0..4 {
+            let c = o.outline.get(i).copied().unwrap_or([o.east, o.north]);
+            f32s(&mut out, c[0] - origin[0]);
+            f32s(&mut out, c[1] - origin[1]);
+        }
+    }
+    out.extend_from_slice(&names);
+    out
 }
 
 pub fn terrain_info(state: &AppState, theatre: String) -> Result<TerrainView, String> {

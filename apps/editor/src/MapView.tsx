@@ -342,21 +342,47 @@ export function MapView(props: {
     if (!parkingFor) return [250, 250, 250, 200];
     return fits(d.stand, parkingFor, sizes) ? [70, 175, 95, 220] : [215, 215, 215, 120];
   };
-  // Roads, railways and map objects of the visible area, fetched as the view
-  // settles: lines below a quarter-map view, objects close in.
+  // Roads, railways and map objects around the visible area, fetched as the
+  // view settles: lines below a quarter-map view, objects closer in. A fetch
+  // covers twice the view; panning within it and small zoom changes fetch
+  // nothing new.
   const [features, setFeatures] = useState<api.FeaturesView | null>(null);
+  const fetched = useRef<{ key: string; west: number; south: number; east: number; north: number; mpp: number } | null>(
+    null,
+  );
   const metresPerPixel = 1 / 2 ** zoom;
-  const objectsClose = metresPerPixel < 3;
+  const objectsClose = metresPerPixel < 10;
   const [cx, cy] = viewState.target as number[];
   useEffect(() => {
-    if (!props.showRoads && !props.showObjects) return setFeatures(null);
-    if (metresPerPixel > 150) return setFeatures(null);
+    if ((!props.showRoads && !props.showObjects) || metresPerPixel > 150) {
+      fetched.current = null;
+      return setFeatures(null);
+    }
+    const withObjects = props.showObjects && objectsClose;
+    const key = `${theatre}|${withObjects}`;
+    const vw = (window.innerWidth / 2) * metresPerPixel;
+    const vh = (window.innerHeight / 2) * metresPerPixel;
+    const f = fetched.current;
+    if (
+      f &&
+      f.key === key &&
+      metresPerPixel < f.mpp * 1.5 &&
+      metresPerPixel > f.mpp / 1.5 &&
+      cx - vw >= f.west &&
+      cx + vw <= f.east &&
+      cy - vh >= f.south &&
+      cy + vh <= f.north
+    )
+      return;
     const t = setTimeout(() => {
-      const hw = window.innerWidth * metresPerPixel * 0.75;
-      const hh = window.innerHeight * metresPerPixel * 0.75;
-      api
-        .mapFeatures(theatre, cx - hw, cy - hh, cx + hw, cy + hh, metresPerPixel, props.showObjects && objectsClose)
-        .then(setFeatures, () => setFeatures(null));
+      const area = { west: cx - 2 * vw, south: cy - 2 * vh, east: cx + 2 * vw, north: cy + 2 * vh };
+      api.mapFeatures(theatre, area.west, area.south, area.east, area.north, metresPerPixel, withObjects).then(
+        (r) => {
+          fetched.current = { key, mpp: metresPerPixel, ...area };
+          setFeatures(r);
+        },
+        () => setFeatures(null),
+      );
     }, 200);
     return () => clearTimeout(t);
   }, [theatre, cx, cy, metresPerPixel, objectsClose, props.showRoads, props.showObjects]);
