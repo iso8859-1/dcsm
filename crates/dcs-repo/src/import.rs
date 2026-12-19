@@ -81,6 +81,12 @@ pub fn import(miz: &Miz, previous: Option<&RepoFiles>) -> Result<(RepoFiles, Loc
         let text = dcs_lua::write_chunk_repo(chunk.iter().map(|(n, v)| (n.as_str(), v)));
         repo.insert(format!("data/{name}.lua"), text);
     }
+    // Templates are not part of the mission: they stay.
+    if let Some(p) = previous {
+        for (rel, data) in p.under(crate::templates::DIR) {
+            repo.insert(format!("{}/{rel}", crate::templates::DIR), data.to_vec());
+        }
+    }
     Ok((repo, local))
 }
 

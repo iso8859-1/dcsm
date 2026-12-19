@@ -1677,6 +1677,306 @@ fn set_triggers(
     })
 }
 
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateView {
+    /// `repo` or `library`.
+    pub source: String,
+    /// Repository path, or the file's path in the library.
+    pub path: String,
+    pub name: String,
+    pub description: String,
+    pub side: String,
+    pub country: String,
+    pub groups: Vec<TemplateGroupView>,
+    /// Why the file cannot be used.
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct TemplateGroupView {
+    pub name: String,
+    pub category: String,
+    /// Unit types and their positions relative to the origin: east, north.
+    pub units: Vec<(String, f64, f64)>,
+    /// The route relative to the origin: east, north.
+    pub route: Vec<(f64, f64)>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplatesView {
+    pub templates: Vec<TemplateView>,
+    /// Where the personal library is.
+    pub library: Option<String>,
+    pub state: Option<DocState>,
+}
+
+fn template_view(
+    source: &str,
+    path: String,
+    t: std::result::Result<dcs_repo::templates::Template, String>,
+) -> TemplateView {
+    match t {
+        Ok(t) => TemplateView {
+            source: source.to_owned(),
+            path,
+            name: t.name.clone(),
+            description: t.description.clone(),
+            side: t.side.clone(),
+            country: t.country.clone(),
+            groups: t
+                .groups
+                .iter()
+                .map(|(c, g)| TemplateGroupView {
+                    name: g.name.clone(),
+                    category: c.key().to_owned(),
+                    units: g
+                        .units
+                        .iter()
+                        .map(|u| (u.type_name.clone(), u.y, u.x))
+                        .collect(),
+                    route: g
+                        .route
+                        .as_ref()
+                        .map(|r| r.points.iter().map(|p| (p.y, p.x)).collect())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => TemplateView {
+            source: source.to_owned(),
+            name: path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned(),
+            path,
+            description: String::new(),
+            side: String::new(),
+            country: String::new(),
+            groups: Vec::new(),
+            error: Some(e),
+        },
+    }
+}
+
+fn templates_view(state: &AppState) -> TemplatesView {
+    let mut templates = Vec::new();
+    let doc_state = with_doc(state, |doc| {
+        for (path, t) in dcs_repo::templates::in_repo(doc.repo()) {
+            templates.push(template_view("repo", path, t));
+        }
+        Ok(doc_state(doc))
+    })
+    .ok();
+    let dir = dcs_repo::templates::library_dir();
+    if let Some(dir) = &dir {
+        for (path, t) in dcs_repo::templates::in_dir(dir) {
+            templates.push(template_view(
+                "library",
+                path.to_string_lossy().into_owned(),
+                t,
+            ));
+        }
+    }
+    TemplatesView {
+        templates,
+        library: dir.map(|d| d.to_string_lossy().into_owned()),
+        state: doc_state,
+    }
+}
+
+/// Reads a template from the repository or the library.
+fn load_template(
+    state: &AppState,
+    source: &str,
+    path: &str,
+) -> Result<dcs_repo::templates::Template, String> {
+    let text = match source {
+        "repo" => with_doc(state, |doc| {
+            Ok(doc.repo().text(path).map_err(|e| e.to_string())?.to_owned())
+        })?,
+        "library" => {
+            let dir =
+                dcs_repo::templates::library_dir().ok_or("no folder for the template library")?;
+            let p = PathBuf::from(path);
+            if !p.starts_with(&dir) {
+                return Err(format!("{path} is not in the template library"));
+            }
+            std::fs::read_to_string(&p).map_err(|e| format!("{path}: {e}"))?
+        }
+        other => return Err(format!("unknown template place {other}")),
+    };
+    dcs_repo::templates::Template::parse(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Writes a template to the repository (an undoable edit) or the library.
+fn store_template(
+    state: &AppState,
+    t: &dcs_repo::templates::Template,
+    to: &str,
+    replace: bool,
+) -> Result<(), String> {
+    let file = dcs_repo::templates::file_name(&t.name);
+    let exists = |taken: bool| {
+        if taken && !replace {
+            Err(format!(
+                "EXISTS: a template named {} exists already",
+                t.name
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match to {
+        "repo" => with_doc(state, |doc| {
+            let path = format!("{}/{file}", dcs_repo::templates::DIR);
+            exists(doc.repo().get(&path).is_some())?;
+            doc.edit_files(format!("Save template {}", t.name), |repo| {
+                repo.insert(path, t.to_text().into_bytes());
+                Ok(())
+            })
+        }),
+        "library" => {
+            let dir =
+                dcs_repo::templates::library_dir().ok_or("no folder for the template library")?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = dir.join(file);
+            exists(path.exists())?;
+            std::fs::write(&path, t.to_text()).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        other => Err(format!("unknown template place {other}")),
+    }
+}
+
+/// The templates of the mission's repository and of the personal library.
+#[tauri::command]
+fn templates(state: tauri::State<'_, AppState>) -> TemplatesView {
+    templates_view(&state)
+}
+
+/// Saves group `file` (with the groups of its side within `radius` metres)
+/// as template `name`, in the repository or the library.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn save_template(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    radius: f64,
+    name: String,
+    description: String,
+    to: String,
+    replace: bool,
+) -> Result<TemplatesView, String> {
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err("a template needs a name".to_owned());
+    }
+    let (side, dir, origin, groups) = with_doc(&state, |doc| doc.template_groups(&file, radius))?;
+    // The country's own name, not its folder.
+    let country = with_doc(&state, |doc| {
+        Ok(doc
+            .countries()
+            .into_iter()
+            .find(|(s, c)| {
+                *s == side
+                    && dcs_repo::collision_key(&dcs_repo::sanitize(c))
+                        == dcs_repo::collision_key(&dir)
+            })
+            .map(|(_, c)| c)
+            .unwrap_or(dir.clone()))
+    })?;
+    let t =
+        dcs_repo::templates::Template::new(&name, &description, &side, &country, &groups, origin);
+    store_template(&state, &t, &to, replace)?;
+    Ok(templates_view(&state))
+}
+
+/// Deletes a template: from the repository as an undoable edit, from the
+/// library for good.
+#[tauri::command]
+fn delete_template(
+    state: tauri::State<'_, AppState>,
+    source: String,
+    path: String,
+) -> Result<TemplatesView, String> {
+    let t = load_template(&state, &source, &path).ok();
+    let label = format!(
+        "Delete template {}",
+        t.as_ref().map_or(path.as_str(), |t| t.name.as_str())
+    );
+    match source.as_str() {
+        "repo" => with_doc(&state, |doc| {
+            doc.edit_files(label, |repo| {
+                repo.remove(&path)
+                    .ok_or_else(|| format!("no template {path}"))?;
+                Ok(())
+            })
+        })?,
+        "library" => {
+            load_template(&state, &source, &path)?;
+            std::fs::remove_file(&path).map_err(|e| format!("{path}: {e}"))?;
+        }
+        other => return Err(format!("unknown template place {other}")),
+    }
+    Ok(templates_view(&state))
+}
+
+/// Copies a template from the repository to the library or back.
+#[tauri::command]
+fn copy_template(
+    state: tauri::State<'_, AppState>,
+    source: String,
+    path: String,
+    to: String,
+    replace: bool,
+) -> Result<TemplatesView, String> {
+    let t = load_template(&state, &source, &path)?;
+    store_template(&state, &t, &to, replace)?;
+    Ok(templates_view(&state))
+}
+
+/// Places a template with its origin at (`east`, `north`) for `country` of
+/// `side`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn place_template(
+    state: tauri::State<'_, AppState>,
+    source: String,
+    path: String,
+    side: String,
+    country: String,
+    east: f64,
+    north: f64,
+    turn: f64,
+) -> Result<EditResult, String> {
+    let t = load_template(&state, &source, &path)?;
+    let c = state.catalog()?;
+    let missing: Vec<String> = t
+        .groups
+        .iter()
+        .flat_map(|(_, g)| g.units.iter())
+        .filter(|u| c.has(&country, &u.type_name) == Some(false))
+        .map(|u| u.type_name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{country} does not have {} (DCS would leave them out)",
+            missing.join(", ")
+        ));
+    }
+    let theatre = with_doc(&state, |doc| Ok(doc.theatre.clone()))?;
+    let ground = state
+        .terrain(&theatre)
+        .ok()
+        .and_then(|t| t.height(north, east).ok().flatten());
+    with_doc(&state, |doc| {
+        let id = c.countries.iter().find(|k| k.name == country).map(|k| k.id);
+        let files = doc.place_template(&t, &side, &country, id, north, east, turn, ground)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
 /// Most cells along one side of a viewshed.
 const MAX_VIEWSHED_CELLS: f64 = 1201.0;
 
@@ -1964,6 +2264,11 @@ pub fn run() {
             mission_scripts,
             mission_settings,
             trigger_catalog,
+            templates,
+            save_template,
+            delete_template,
+            copy_template,
+            place_template,
             mission_triggers,
             set_triggers,
             set_mission_settings,

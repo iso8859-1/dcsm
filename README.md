@@ -59,6 +59,7 @@ data/warehouses.lua, data/l10n/...            other Lua data of the .miz
 scripts/*.lua                                  the mission's scripts (l10n/DEFAULT/*.lua in the .miz), byte for byte
 files/...                                      all other .miz entries (theatre, images, sounds), byte for byte
 groups/<side>/<country>/<category>/<name>.lua  one file per group, with its units and route
+templates/<name>.lua                           templates (not part of the .miz)
 .dcsm/editor.lua                               DCS editor map view and currentKey (per user, git-ignored)
 .dcsm/options.lua                              your own game settings from the .miz (per user, git-ignored)
 ```
@@ -133,6 +134,24 @@ is checked against real missions:
 ```
 DCSM_CORPUS="%USERPROFILE%/Saved Games/DCS/Missions" cargo test -p dcs-repo --test trigger_corpus -- --nocapture
 ```
+
+## Templates
+
+A template is a group, or several groups around it, saved with everything
+it has (unit types, skills, loadouts, routes, tasks) to be placed again. In
+the editor's Templates tab: select a group, name the template, optionally
+include the groups of its side within some distance (a SAM site of several
+groups), and save it to the mission (`templates/` in the repository, shared
+through git and kept when a `.miz` is imported again) or to your library
+(`%LOCALAPPDATA%\dcsm\templates`, for all missions). Copy templates between
+the two with one click.
+
+To place one, choose the side and country and press Place: the template
+follows the pointer on the map, the mouse wheel turns it around its first
+unit (15° a step, with Shift 5°; unit headings turn too), a click places it
+and Esc cancels. Placed groups get new ids (tasks referring to each other
+follow), unique names and the next free flight numbers; aircraft saved at an
+airfield, FARP or ship start in the air. Placing is one undo step.
 
 ## Scripting
 

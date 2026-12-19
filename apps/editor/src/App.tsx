@@ -8,6 +8,7 @@ import { GitPanel, STATUS_LABELS } from "./GitPanel";
 import { ScriptsPanel } from "./ScriptsPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { TriggersPanel } from "./TriggersPanel";
+import { TemplatesPanel, type TemplatePlacing } from "./TemplatesPanel";
 import { LosPanel } from "./LosPanel";
 import { Los3D } from "./Los3D";
 import * as los from "./los";
@@ -109,11 +110,15 @@ export function App() {
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [sidebar, setSidebar] = useState(sidebarWidth);
-  const [tab, setTab] = useState<"groups" | "mission" | "triggers" | "scripts" | "changes">("groups");
+  const [tab, setTab] = useState<"groups" | "mission" | "triggers" | "templates" | "scripts" | "changes">("groups");
   // Choosing parking on the map for the selected group.
   const [parkingPick, setParkingPick] = useState(false);
   // Placing a new group: the next click on the map.
   const [placing, setPlacing] = useState<NewGroupSpec | null>(null);
+  // The template being placed with a click on the map.
+  const [templatePlacing, setTemplatePlacing] = useState<TemplatePlacing | null>(null);
+  // Its turn, degrees clockwise (the mouse wheel on the map).
+  const [templateTurn, setTemplateTurn] = useState(0);
   const [countries, setCountries] = useState<api.CountryView[]>([]);
   // Map layers, remembered.
   const [showRoads, setShowRoads] = useState(() => localStorage.getItem("dcsm.roads") !== "0");
@@ -387,6 +392,27 @@ export function App() {
     },
     [placing, terrain, applyEdit],
   );
+  /// Places the template being placed with its origin at a map click.
+  const placeTemplateAt = useCallback(
+    (east: number, north: number) => {
+      const t = templatePlacing;
+      if (!t) return;
+      api.placeTemplate(t.source, t.path, t.side, t.country, east, north, (templateTurn * Math.PI) / 180).then(
+        (r) => {
+          applyEdit(r);
+          setError(null);
+          setTemplatePlacing(null);
+          const g = r.groups[r.groups.length - 1];
+          if (g) {
+            setSelectedFile(g.file);
+            setSelectedWaypoint(null);
+          }
+        },
+        (e) => setError(String(e)),
+      );
+    },
+    [templatePlacing, templateTurn, applyEdit],
+  );
   const groupActions = useMemo(() => {
     const groups = mission?.groups ?? [];
     const sizes = terrain?.aircraft ?? {};
@@ -571,8 +597,9 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Esc cancels picking on the map even from a list or field.
-      if (e.key === "Escape" && (placing || parkingPick || losPick)) {
+      if (e.key === "Escape" && (placing || templatePlacing || parkingPick || losPick)) {
         setPlacing(null);
+        setTemplatePlacing(null);
         setParkingPick(false);
         setLosPick(false);
         return;
@@ -613,7 +640,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, parkingPick]);
+  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -807,6 +834,9 @@ export function App() {
           <button className={tab === "triggers" ? "active" : undefined} onClick={() => setTab("triggers")}>
             Triggers
           </button>
+          <button className={tab === "templates" ? "active" : undefined} onClick={() => setTab("templates")}>
+            Templates
+          </button>
           <button className={tab === "scripts" ? "active" : undefined} onClick={() => setTab("scripts")}>
             Scripts
           </button>
@@ -818,6 +848,21 @@ export function App() {
           <SettingsPanel doc={doc} onState={setDoc} onError={setError} />
         ) : tab === "triggers" ? (
           <TriggersPanel doc={doc} airbases={terrain?.airbases ?? []} onState={setDoc} onError={setError} />
+        ) : tab === "templates" ? (
+          <TemplatesPanel
+            doc={doc}
+            countries={countries}
+            selected={selectedGroup ? { file: selectedGroup.file, name: selectedGroup.name } : null}
+            placing={templatePlacing}
+            turn={templateTurn}
+            onPlace={(p) => {
+              setPlacing(null);
+              setTemplateTurn(0);
+              setTemplatePlacing(p);
+            }}
+            onState={setDoc}
+            onError={setError}
+          />
         ) : tab === "scripts" ? (
           <ScriptsPanel
             doc={doc}
@@ -841,7 +886,15 @@ export function App() {
           />
         ) : (
         <>
-        <NewGroupForm countries={countries} placing={placing != null} onPlace={setPlacing} onError={setError} />
+        <NewGroupForm
+          countries={countries}
+          placing={placing != null}
+          onPlace={(spec) => {
+            if (spec) setTemplatePlacing(null);
+            setPlacing(spec);
+          }}
+          onError={setError}
+        />
         <input placeholder="Filter groups, unit types or mods" value={filter} onChange={(e) => setFilter(e.target.value)} />
         {missionModules.length > 0 && (
           <select
@@ -937,8 +990,10 @@ export function App() {
           showObjects={showObjects}
           showForest={showForest}
           showTowns={showTowns}
-          placing={placing ? placing.category : null}
-          onPlace={placeGroup}
+          placing={placing ? placing.category : templatePlacing ? "template" : null}
+          onPlace={templatePlacing ? placeTemplateAt : placeGroup}
+          ghost={templatePlacing ? { groups: templatePlacing.groups, side: templatePlacing.side, turn: templateTurn } : null}
+          onTurn={(d) => setTemplateTurn((t) => (((t + d) % 360) + 360) % 360)}
           parkingPick={parkingPick && selectedGroup != null}
           onParkingPicked={() => setParkingPick(false)}
           los={losOpen ? losView : null}

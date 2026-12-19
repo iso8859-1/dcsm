@@ -222,3 +222,24 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 .trigger-or::before, .trigger-or::after { content: ""; flex: 1; border-top: 1px dashed #d8b97a; }
 .triggers .warn { color: #a33; margin: 4px 0; }
 button.link { background: none; border: none; color: #3b67a0; cursor: pointer; padding: 0; font-weight: normal; }
+
+.templates .template-save button { margin-top: 4px; }
+.template-list { list-style: none; margin: 4px 0; padding: 0; }
+.template-list .template {
+  /* Not one row like the other sidebar lists. */
+  display: block; white-space: normal; cursor: default;
+  border: 1px solid #dde2e8; border-radius: 3px; padding: 5px 7px; margin: 5px 0; background: #fafbfc;
+}
+.template-list .template:hover { background: #fafbfc; }
+.template-list .template.placing { border-color: #6f8fb8; background: #eef3fa; }
+.template-list .template.error { color: #a33; }
+.template .head { display: flex; justify-content: space-between; gap: 6px; cursor: pointer; }
+.template .side { color: #6b7580; font-size: 11px; white-space: nowrap; }
+.template .description { margin-top: 2px; }
+.template .summary, .template .groups { color: #555e69; font-size: 11px; margin-top: 2px; }
+.template .place { display: flex; gap: 4px; margin-top: 5px; }
+.template .place select { min-width: 0; flex: 1; }
+.template .place button.active { background: #d9e4f2; }
+.template .actions { display: flex; gap: 10px; margin-top: 3px; }
+.templates .note.path { font-size: 11px; word-break: break-all; }
+.template-list .template.fresh { border-color: #4f9a5a; background: #eef8ef; }

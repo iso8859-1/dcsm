@@ -463,3 +463,44 @@ export interface RuleEdit {
 export const triggerCatalog = () => invoke<TriggerCatalog>("trigger_catalog");
 export const missionTriggers = () => invoke<TriggersView>("mission_triggers");
 export const setTriggers = (label: string, rules: RuleEdit[]) => invoke<TriggersView>("set_triggers", { label, rules });
+
+export interface TemplateGroupView {
+  name: string;
+  category: string;
+  /// Unit type, east and north relative to the template's origin.
+  units: [string, number, number][];
+  /// The route: east and north relative to the origin.
+  route: [number, number][];
+}
+export interface TemplateView {
+  /// "repo" or "library".
+  source: string;
+  path: string;
+  name: string;
+  description: string;
+  side: string;
+  country: string;
+  groups: TemplateGroupView[];
+  error: string | null;
+}
+export interface TemplatesView {
+  templates: TemplateView[];
+  library: string | null;
+  state: DocState | null;
+}
+export const templates = () => invoke<TemplatesView>("templates");
+export const saveTemplate = (file: string, radius: number, name: string, description: string, to: string, replace: boolean) =>
+  invoke<TemplatesView>("save_template", { file, radius, name, description, to, replace });
+export const deleteTemplate = (source: string, path: string) => invoke<TemplatesView>("delete_template", { source, path });
+export const copyTemplate = (source: string, path: string, to: string, replace: boolean) =>
+  invoke<TemplatesView>("copy_template", { source, path, to, replace });
+/// `turn`: radians clockwise around the template's origin.
+export const placeTemplate = (
+  source: string,
+  path: string,
+  side: string,
+  country: string,
+  east: number,
+  north: number,
+  turn: number,
+) => invoke<EditResult>("place_template", { source, path, side, country, east, north, turn });

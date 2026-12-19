@@ -7,7 +7,7 @@ use crate::{MANIFEST, Result, invalid};
 
 /// Folders owned by the repository format. `save` replaces them completely;
 /// everything else in the repository (README, .git, ...) is left alone.
-pub const MANAGED_DIRS: [&str; 4] = ["data", "files", "groups", "scripts"];
+pub const MANAGED_DIRS: [&str; 5] = ["data", "files", "groups", "scripts", "templates"];
 
 /// The repository content: relative path (with `/`) to bytes.
 #[derive(Debug, Clone, Default, PartialEq)]

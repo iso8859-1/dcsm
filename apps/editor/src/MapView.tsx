@@ -211,6 +211,10 @@ export function MapView(props: {
   /// Picking the line of sight point: the next click.
   losPick: boolean;
   onLosPick: (east: number, north: number) => void;
+  /// A template being placed: shown at the pointer, turned by `turn`
+  /// degrees clockwise; the mouse wheel turns it instead of zooming.
+  ghost: { groups: api.TemplateGroupView[]; side: string; turn: number } | null;
+  onTurn: (degrees: number) => void;
 }) {
   const { theatre, terrain, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -218,6 +222,40 @@ export function MapView(props: {
   const dragRef = useRef<Drag | null>(null);
   // Something draggable under the pointer: dragging moves it, not the map.
   const [hoverDraggable, setHoverDraggable] = useState(false);
+  // The pointer on the map, for the template preview.
+  const [pointer, setPointer] = useState<[number, number] | null>(null);
+  const ghostRef = useRef(props.ghost);
+  ghostRef.current = props.ghost;
+  const onTurnRef = useRef(props.onTurn);
+  onTurnRef.current = props.onTurn;
+  // While placing a template the wheel turns it.
+  useEffect(() => {
+    if (!props.ghost) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!ghostRef.current || (e.target as HTMLElement).tagName !== "CANVAS") return;
+      e.preventDefault();
+      const step = e.shiftKey ? 5 : 15;
+      onTurnRef.current(Math.sign(e.deltaY || e.deltaX) * step);
+    };
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => window.removeEventListener("wheel", onWheel);
+  }, [props.ghost != null]);
+  const ghost = useMemo(() => {
+    const g = props.ghost;
+    if (!g || !pointer) return null;
+    const a = (g.turn * Math.PI) / 180;
+    const [sin, cos] = [Math.sin(a), Math.cos(a)];
+    // Clockwise on the map: north towards east.
+    const place = ([e, n]: [number, number]): [number, number] => [
+      pointer[0] + n * sin + e * cos,
+      pointer[1] + n * cos - e * sin,
+    ];
+    return {
+      units: g.groups.flatMap((x) => x.units.map(([, e, n]) => place([e, n]))),
+      routes: g.groups.filter((x) => x.route.length > 1).map((x) => x.route.map(place)),
+      color: sideColor(g.side),
+    };
+  }, [props.ghost, pointer]);
 
   const groups = useMemo(
     () => (mission?.groups ?? []).map((g) => (drag && g.file === drag.file ? preview(g, drag) : g)),
@@ -615,6 +653,30 @@ export function MapView(props: {
       fontFamily: "Segoe UI, system-ui, sans-serif",
       characterSet: "auto",
     }),
+    ghost &&
+      new PathLayer<[number, number][]>({
+        id: "template-routes",
+        data: ghost.routes,
+        getPath: (r) => r,
+        getColor: [...ghost.color, 140],
+        getWidth: 2,
+        widthUnits: "pixels",
+        pickable: false,
+      }),
+    ghost &&
+      new ScatterplotLayer<[number, number]>({
+        id: "template-units",
+        data: ghost.units,
+        getPosition: (p) => p,
+        getFillColor: [...ghost.color, 110],
+        getLineColor: [...ghost.color, 230],
+        stroked: true,
+        lineWidthUnits: "pixels",
+        getLineWidth: 1.5,
+        radiusUnits: "pixels",
+        getRadius: 5,
+        pickable: false,
+      }),
   ];
 
   /// What is under the pointer, by layer.
@@ -721,7 +783,7 @@ export function MapView(props: {
     <DeckGL
       views={VIEW}
       viewState={viewState}
-      controller={{ dragPan: !hoverDraggable && !drag, doubleClickZoom: false }}
+      controller={{ dragPan: !hoverDraggable && !drag, doubleClickZoom: false, scrollZoom: !props.ghost }}
       onViewStateChange={({ viewState: v }) => props.onViewState(v as ViewState)}
       layers={layers}
       getTooltip={tooltip}
@@ -730,6 +792,7 @@ export function MapView(props: {
       }
       onHover={(info) => {
         setHoverDraggable(draggable(info));
+        if (props.ghost) setPointer(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
         props.onHover(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
       }}
       onClick={(info, event) => {

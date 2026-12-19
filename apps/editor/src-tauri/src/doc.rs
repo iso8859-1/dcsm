@@ -6,7 +6,7 @@
 //! earlier values, so a file that is edited and then undone saves byte for
 //! byte as before.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -435,6 +435,61 @@ fn set_callsign(u: &mut Unit, flight: Option<i64>, member: Option<i64>) {
 }
 
 /// Removes a waypoint's link to an airfield, FARP or ship.
+/// Group and unit ids in tasks (`groupId`, `unitId`, `linkUnit`, at any
+/// depth) that refer to the template's own groups and units, renumbered.
+fn renumber(t: &mut Table, groups: &HashMap<i64, i64>, units: &HashMap<i64, i64>) {
+    let keys: Vec<dcs_lua::Key> = t.iter().map(|(k, _)| k.clone()).collect();
+    for k in keys {
+        let map = match &k {
+            dcs_lua::Key::Str(s) if s == "groupId" => Some(groups),
+            dcs_lua::Key::Str(s) if s == "unitId" || s == "linkUnit" => Some(units),
+            _ => None,
+        };
+        let Some(v) = t.get_mut(k.clone()) else {
+            continue;
+        };
+        match (map, &mut *v) {
+            (Some(map), Value::Int(id)) => {
+                if let Some(n) = map.get(id) {
+                    *id = *n;
+                }
+            }
+            (_, Value::Table(inner)) => renumber(inner, groups, units),
+            _ => {}
+        }
+    }
+}
+
+/// An aircraft group that starts at an airfield, FARP or ship starts in
+/// the air instead: 2000 m (helicopters 500 m), at least 300 m above
+/// `ground`.
+fn air_start(g: &mut RepoGroup, ground: Option<f64>) {
+    if !matches!(g.category, Category::Plane | Category::Helicopter) {
+        return;
+    }
+    let heli = g.category == Category::Helicopter;
+    let Some(p) = g.group.route.as_mut().and_then(|r| r.points.first_mut()) else {
+        return;
+    };
+    let kind = p.kind.clone().unwrap_or_default();
+    if !(waypoint_linked(p) || kind.starts_with("TakeOff")) {
+        return;
+    }
+    detach(p);
+    let floor = ground.unwrap_or(0.0) + 300.0;
+    p.alt = Some(f64::max(if heli { 500.0 } else { 2000.0 }, floor));
+    p.alt_type = Some("BARO".to_owned());
+    p.kind = Some("Turning Point".to_owned());
+    p.action = Some("Turning Point".to_owned());
+    let alt = p.alt;
+    for u in &mut g.group.units {
+        u.extra.remove("parking");
+        u.extra.remove("parking_id");
+        u.alt = alt;
+        u.alt_type = Some("BARO".to_owned());
+    }
+}
+
 fn detach(p: &mut Waypoint) {
     for key in ["airdromeId", "helipadId", "linkUnit"] {
         p.extra.remove(key);
@@ -1714,26 +1769,7 @@ impl Document {
             "ship" => Category::Ship,
             other => return Err(format!("cannot make a group of {other} units")),
         };
-        let key = dcs_repo::collision_key(&dcs_repo::sanitize(country));
-        let listed = self
-            .countries()
-            .iter()
-            .any(|(s, c)| s == side && dcs_repo::collision_key(&dcs_repo::sanitize(c)) == key);
-        let mut data = Vec::new();
-        if !listed {
-            let id = country_id
-                .filter(|id| self.coalition_ids().contains(&(side.to_owned(), *id)))
-                .ok_or_else(|| format!("{country} is not a country of {side} in this mission"))?;
-            let (before, after) = self.with_country(side, id, country)?;
-            data.push((MISSION.to_owned(), Some(before), Some(after)));
-        }
-        // The country's folder as the repository has it, else as import names it.
-        let dir = self
-            .groups
-            .values()
-            .find(|g| g.side == side && dcs_repo::collision_key(&g.country) == key)
-            .map(|g| g.country.clone())
-            .unwrap_or_else(|| dcs_repo::sanitize(country));
+        let (dir, data) = self.country_dir(side, country, country_id)?;
         let (x, y) = (north, east);
         let ground = ground.unwrap_or(0.0);
         let combo = r#"task = { id = "ComboTask", params = { tasks = {} } }"#;
@@ -1831,6 +1867,186 @@ impl Document {
         let mut files = self.record_with_data(label, vec![(None, Some(g))], data);
         files.retain(|f| f != &path);
         files.push(path);
+        Ok(files)
+    }
+
+    /// The folder of `country` of `side`, and the change to the mission
+    /// that adds the country to `side` (with `country_id`) if it is not
+    /// listed yet.
+    fn country_dir(
+        &self,
+        side: &str,
+        country: &str,
+        country_id: Option<i64>,
+    ) -> Result<(String, Vec<FileChange>), String> {
+        let key = dcs_repo::collision_key(&dcs_repo::sanitize(country));
+        let listed = self
+            .countries()
+            .iter()
+            .any(|(s, c)| s == side && dcs_repo::collision_key(&dcs_repo::sanitize(c)) == key);
+        let mut data = Vec::new();
+        if !listed {
+            let id = country_id
+                .filter(|id| self.coalition_ids().contains(&(side.to_owned(), *id)))
+                .ok_or_else(|| format!("{country} is not a country of {side} in this mission"))?;
+            let (before, after) = self.with_country(side, id, country)?;
+            data.push((MISSION.to_owned(), Some(before), Some(after)));
+        }
+        // The country's folder as the repository has it, else as import names it.
+        let dir = self
+            .groups
+            .values()
+            .find(|g| g.side == side && dcs_repo::collision_key(&g.country) == key)
+            .map(|g| g.country.clone())
+            .unwrap_or_else(|| dcs_repo::sanitize(country));
+        Ok((dir, data))
+    }
+
+    /// The groups for a template from group `file`: it and the groups of its
+    /// side with a unit within `radius` metres of its first unit (the
+    /// template's origin). Returns the side, country folder, origin (x
+    /// north, y east) and the groups, `file` first.
+    #[allow(clippy::type_complexity)]
+    pub fn template_groups(
+        &self,
+        file: &str,
+        radius: f64,
+    ) -> Result<(String, String, (f64, f64), Vec<(Category, Group)>), String> {
+        let g = self
+            .groups
+            .get(file)
+            .ok_or_else(|| format!("no group in {file}"))?;
+        let u = g.group.units.first().ok_or("the group has no units")?;
+        let origin = (u.x, u.y);
+        let mut out = vec![(g.category, g.group.clone())];
+        if radius > 0.0 {
+            for o in self.groups.values() {
+                if o.path == g.path || o.side != g.side {
+                    continue;
+                }
+                let near = o
+                    .group
+                    .units
+                    .iter()
+                    .any(|u| (u.x - origin.0).hypot(u.y - origin.1) <= radius);
+                if near {
+                    out.push((o.category, o.group.clone()));
+                }
+            }
+        }
+        Ok((g.side.clone(), g.country.clone(), origin, out))
+    }
+
+    /// Places template `t`, turned by `turn` radians clockwise around its
+    /// origin, with the origin at (`north`, `east`) for `country`
+    /// of `side` (added to the mission with `country_id` if needed), as one
+    /// edit: new group and unit ids (references between its groups follow),
+    /// unique names, the next free flight numbers, `Client` for `Player`.
+    /// Aircraft that start at an airfield, FARP or ship start in the air
+    /// instead (`ground`: terrain height at the origin). Returns the affected
+    /// files; the new ones last.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_template(
+        &mut self,
+        t: &dcs_repo::templates::Template,
+        side: &str,
+        country: &str,
+        country_id: Option<i64>,
+        north: f64,
+        east: f64,
+        turn: f64,
+        ground: Option<f64>,
+    ) -> Result<Vec<String>, String> {
+        let (dir, data) = self.country_dir(side, country, country_id)?;
+        let placed = t.placed(north, east, turn);
+        let mut next_unit = self.next_unit_id();
+        // Old ids to new ones, for tasks that refer to another group or unit
+        // of the template.
+        let mut group_ids = HashMap::new();
+        let mut unit_ids = HashMap::new();
+        for (next_group, (_, g)) in (self.next_group_id()..).zip(&placed) {
+            group_ids.insert(g.group_id, next_group);
+            for u in &g.units {
+                unit_ids.insert(u.unit_id, next_unit);
+                next_unit += 1;
+            }
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut unit_names: Vec<String> = Vec::new();
+        let mut flights: HashMap<i64, i64> = HashMap::new();
+        let mut new_groups = Vec::new();
+        for (category, mut group) in placed {
+            let old_name = group.name.clone();
+            let name = self.unique_name(&old_name, |n| {
+                self.group_named(n) || names.iter().any(|m| m == n)
+            });
+            names.push(name.clone());
+            group.name = name.clone();
+            group.group_id = group_ids[&group.group_id];
+            // Callsign flight: the next free one of its name, counting the
+            // groups placed before.
+            let mut rg = RepoGroup {
+                path: format!("groups/{side}/{dir}/{}/", category.key()),
+                side: side.to_owned(),
+                country: dir.clone(),
+                category,
+                group,
+            };
+            let index = rg.group.units.first().and_then(|u| callsign_part(u, 1));
+            let flight = index.and_then(|i| {
+                let f = flights
+                    .get(&i)
+                    .map(|f| f + 1)
+                    .or_else(|| self.next_flight(&rg))?;
+                (f <= 9).then(|| {
+                    flights.insert(i, f);
+                    f
+                })
+            });
+            for u in &mut rg.group.units {
+                u.unit_id = unit_ids[&u.unit_id];
+                let wanted = match u.name.strip_prefix(&old_name) {
+                    Some(rest) => format!("{name}{rest}"),
+                    None => u.name.clone(),
+                };
+                u.name = self.unique_name(&wanted, |n| {
+                    self.unit_named(n) || unit_names.iter().any(|m| m == n)
+                });
+                unit_names.push(u.name.clone());
+                if u.skill.as_deref() == Some("Player") {
+                    u.skill = Some("Client".to_owned());
+                }
+                if let Some(f) = flight {
+                    set_callsign(u, Some(f), None);
+                }
+            }
+            renumber(&mut rg.group.extra, &group_ids, &unit_ids);
+            if let Some(route) = &mut rg.group.route {
+                for p in &mut route.points {
+                    renumber(&mut p.extra, &group_ids, &unit_ids);
+                }
+            }
+            air_start(&mut rg, ground);
+            rg.path = self.file_for(&rg, &name);
+            // Two new groups of the same file name in one folder.
+            while new_groups.iter().any(|o: &RepoGroup| {
+                dcs_repo::collision_key(&o.path) == dcs_repo::collision_key(&rg.path)
+            }) {
+                rg.path = format!(
+                    "{}/{}~{}.lua",
+                    dir_of(&rg.path),
+                    dcs_repo::sanitize(&name),
+                    rg.group.group_id
+                );
+            }
+            new_groups.push(rg);
+        }
+        let label = format!("Place template {}", t.name);
+        let paths: Vec<String> = new_groups.iter().map(|g| g.path.clone()).collect();
+        let changes = new_groups.into_iter().map(|g| (None, Some(g))).collect();
+        let mut files = self.record_with_data(label, changes, data);
+        files.retain(|f| !paths.contains(f));
+        files.extend(paths);
         Ok(files)
     }
 
@@ -3034,6 +3250,83 @@ mod tests {
         let before = doc.repo.text(MISSION).unwrap().to_owned();
         doc.move_group(&path, 10.0, 10.0, true).unwrap();
         assert_eq!(doc.repo.text(MISSION).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn templates_save_and_place() {
+        let dir = repo_dir("templates");
+        let mut doc = Document::open(&dir).unwrap();
+        with_callsign(&mut doc);
+        doc.repo.insert(
+            "data/mission.lua",
+            r#"mission = { coalition = { blue = { country = { { id = 2, name = "USA" } } } } }"#,
+        );
+        // The parked group escorts the air group: the reference follows.
+        doc.change(PARKED, |_, g| {
+            let mut after = g.clone();
+            let p = &mut after.group.route.as_mut().unwrap().points[0];
+            p.extra.insert(
+                "task",
+                dcs_lua::parse_value(r#"{ id = "ComboTask", params = { tasks = { { id = "Escort", params = { groupId = 1 } } } } }"#).unwrap(),
+            );
+            Ok(("escort".to_owned(), after))
+        })
+        .unwrap();
+        // Within 1 km of Parked's first unit (0, 0): Air at (100, 200) too.
+        let (side, country, origin, groups) = doc.template_groups(PARKED, 1000.0).unwrap();
+        assert_eq!(
+            (side.as_str(), country.as_str(), origin),
+            ("blue", "usa", (0.0, 0.0))
+        );
+        assert_eq!(groups.len(), 2);
+        let t = dcs_repo::templates::Template::new("Pair", "", "blue", "USA", &groups, origin);
+
+        let files = doc
+            .place_template(&t, "blue", "USA", None, 10000.0, 20000.0, 0.0, Some(100.0))
+            .unwrap();
+        let new: Vec<&RepoGroup> = files[files.len() - 2..]
+            .iter()
+            .map(|f| doc.group(f).unwrap())
+            .collect();
+        let parked = new
+            .iter()
+            .find(|g| g.group.name.starts_with("Parked"))
+            .unwrap();
+        let air = new
+            .iter()
+            .find(|g| g.group.name.starts_with("Air"))
+            .unwrap();
+        assert_eq!(parked.group.name, "Parked-2");
+        assert_eq!(air.group.name, "Air-2");
+        assert_eq!(
+            (air.group.units[0].x, air.group.units[0].y),
+            (10100.0, 20200.0)
+        );
+        // New ids; the escort now refers to the new air group.
+        assert_eq!((parked.group.group_id, air.group.group_id), (3, 4));
+        let p = &parked.group.route.as_ref().unwrap().points[0];
+        let escort = p.extra.get("task").and_then(Value::as_table).and_then(|t| {
+            t.get("params")?
+                .as_table()?
+                .get("tasks")?
+                .as_table()?
+                .get(1)?
+                .as_table()?
+                .get("params")?
+                .as_table()?
+                .get("groupId")
+                .cloned()
+        });
+        assert_eq!(escort, Some(Value::Int(4)));
+        // Not at an airfield any more: in the air.
+        assert_eq!(p.kind.as_deref(), Some("Turning Point"));
+        assert!(p.extra.get("airdromeId").is_none());
+        assert_eq!(p.alt, Some(2000.0));
+        assert!(parked.group.units[0].extra.get("parking").is_none());
+        assert_eq!(doc.undo_label(), Some("Place template Pair"));
+        doc.undo();
+        assert_eq!(doc.groups().count(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

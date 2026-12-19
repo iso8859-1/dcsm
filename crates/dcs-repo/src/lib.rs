@@ -32,6 +32,7 @@ mod import;
 mod names;
 pub mod scripts;
 pub mod settings;
+pub mod templates;
 pub mod triggers;
 mod warehouses;
 
