@@ -161,7 +161,7 @@ export function ScriptsPanel(props: {
       <button disabled={!view.folder} onClick={() => vscode(null)} title={view.folder ?? "Save the mission as a repository first"}>
         Open in VS Code
       </button>
-      <label className="check" title="The .miz contains small loaders that run the scripts from this repository's scripts/ folder: edit, then restart the mission in DCS. The .miz only works on this computer: build without it to share the mission.">
+      <label className="check" title="The .miz contains small loaders that run the scripts from this repository's scripts/ folder: edit, then restart the mission in DCS. Needs a de-sanitized MissionScripting.lua (os and io). The .miz only works on this computer: build without it to share the mission.">
         <input type="checkbox" checked={props.externalScripts} onChange={(e) => props.onExternalScripts(e.target.checked)} /> Build .miz with
         scripts from the repository (for testing)
       </label>
