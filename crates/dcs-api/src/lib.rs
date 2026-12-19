@@ -41,6 +41,8 @@ pub struct AppState {
     towns: Mutex<HashMap<String, Arc<dcs_terrain::objects::Density>>>,
     /// Latitude/longitude conversion per map, loaded on first use.
     geos: Mutex<HashMap<String, Option<Arc<dcs_terrain::geo::Geo>>>>,
+    /// The last import's repository and what it changed, to take it back.
+    last_import: Mutex<Option<(PathBuf, dcs_git::ImportUndo)>>,
 }
 
 /// What the forest overlay draws.
@@ -77,6 +79,7 @@ impl AppState {
             forests: Mutex::new(HashMap::new()),
             towns: Mutex::new(HashMap::new()),
             geos: Mutex::new(HashMap::new()),
+            last_import: Mutex::new(None),
         }
     }
 
@@ -1028,6 +1031,158 @@ pub struct BuildView {
     /// Warnings of the build, and a note if a later import of this `.miz`
     /// is not protected against reverting newer changes.
     pub warnings: Vec<String>,
+    /// When the `.miz` was written (ms since 1970): a later time means it
+    /// was saved again, e.g. in the DCS mission editor.
+    pub modified: Option<u64>,
+}
+
+/// When a file was last written, in ms since 1970; None if it does not exist.
+pub fn file_modified(path: String) -> Option<u64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+/// Result of importing a `.miz` into the open mission's repository.
+#[derive(Serialize, Debug)]
+pub struct ImportView {
+    /// `plain` (not under git: the files were replaced), `applied` (the
+    /// changes are in the files, not committed) or `unchanged`.
+    pub outcome: String,
+    /// What happened, for the user.
+    pub message: String,
+    /// Files the import changed.
+    pub changed: Vec<String>,
+    /// Files changed both in the DCS editor and here: to resolve by hand.
+    pub conflicts: Vec<String>,
+    /// [`undo_import`] can take it back.
+    pub can_undo: bool,
+    /// The mission after the import; None if it cannot be opened (conflict
+    /// markers): it is closed then.
+    pub mission: Option<MissionView>,
+}
+
+/// Imports a `.miz` into a mission repository, as `dcsm import` does: in a
+/// git repository as a commit on top of the commit the `.miz` was built
+/// from, merged into the current branch (see [`dcs_git::import`]).
+pub fn import_file(
+    root: &Path,
+    miz_path: &Path,
+) -> Result<(dcs_git::Imported, dcs_repo::RepoFiles), String> {
+    let miz =
+        dcs_miz::Miz::open(miz_path).map_err(|e| format!("reading {}: {e}", miz_path.display()))?;
+    let mut local = None;
+    let (outcome, repo) = dcs_git::import(root, miz_path, |previous| {
+        let (repo, state) = dcs_repo::import(&miz, previous)?;
+        local = Some(state);
+        Ok(repo)
+    })
+    .map_err(|e| format!("{e:#}"))?;
+    if let Some(local) = local {
+        local.save(root).map_err(|e| e.to_string())?;
+    }
+    dcs_repo::ensure_git_files(root).map_err(|e| e.to_string())?;
+    Ok((outcome, repo))
+}
+
+/// Imports `miz` (saved in the DCS mission editor) into the open mission's
+/// repository and reopens it. Under git, the changes made in the DCS editor
+/// are merged into the files, with what changed there since the build
+/// (committed or not), and left uncommitted. The mission must be saved.
+pub fn import_miz(state: &AppState, miz: String) -> Result<ImportView, String> {
+    let root = repo_root(state)?;
+    if with_doc(state, |doc| Ok(doc.dirty()))? {
+        return Err("save the mission first".to_owned());
+    }
+    let path = PathBuf::from(&miz);
+    let (outcome, _) = import_file(&root, &path)?;
+    let file = path
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_else(|| miz.clone());
+    let mut view = ImportView {
+        outcome: "plain".to_owned(),
+        message: format!("Imported {file} (the mission is not under git: its files were replaced)"),
+        changed: Vec::new(),
+        conflicts: Vec::new(),
+        can_undo: false,
+        mission: None,
+    };
+    *state.last_import.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let dcs_git::Imported::Applied(c) = outcome {
+        let n = c.changed.len();
+        view.outcome = if n == 0 { "unchanged" } else { "applied" }.to_owned();
+        view.message = if n == 0 {
+            format!("{file} has no changes to import")
+        } else {
+            let files = if n == 1 {
+                "1 file".to_owned()
+            } else {
+                format!("{n} files")
+            };
+            let base = if c.from_build {
+                ""
+            } else {
+                " It was not built here by dcsm, so it was compared with the last commit."
+            };
+            format!("Imported {file}: {files} changed, not committed yet (Changes tab).{base}")
+        };
+        if !c.conflicts.is_empty() {
+            view.message = format!(
+                "Imported {file}, but {} changed both in the DCS editor and here: resolve the \
+                 conflicts in these files (e.g. in VS Code), then open the mission again. Or \
+                 undo the import.",
+                c.conflicts.join(", ")
+            );
+        }
+        view.changed = c.changed;
+        view.conflicts = c.conflicts;
+        view.can_undo = n > 0;
+        if n > 0 {
+            *state.last_import.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((root.clone(), c.undo));
+        }
+    }
+    match open_mission(state, root.to_string_lossy().into_owned()) {
+        Ok(m) => view.mission = Some(m),
+        Err(e) => {
+            // Conflict markers: the mission cannot be read until resolved.
+            *state.doc.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if view.conflicts.is_empty() {
+                view.message = format!("{} The mission cannot be opened: {e}", view.message);
+            }
+        }
+    }
+    Ok(view)
+}
+
+/// Takes back the last import and reopens the mission.
+pub fn undo_import(state: &AppState) -> Result<MissionView, String> {
+    let (root, undo) = state
+        .last_import
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or("there is no import to undo")?;
+    let open_here = with_doc(state, |doc| {
+        Ok(matches!(&doc.source, Source::Repo(r) if *r == root) && doc.dirty())
+    })
+    .unwrap_or(false);
+    if open_here {
+        return Err(
+            "the mission has unsaved changes since the import: save or undo them first".to_owned(),
+        );
+    }
+    dcs_git::undo_import(&root, &undo).map_err(|e| format!("{e:#}"))?;
+    *state.last_import.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    open_mission(state, root.to_string_lossy().into_owned())
+}
+
+/// Discards the mission's uncommitted changes (and unsaved edits): its
+/// files go back to the last commit. Reopens it.
+pub fn discard_changes(state: &AppState) -> Result<MissionView, String> {
+    let root = repo_root(state)?;
+    dcs_git::discard_changes(&root).map_err(|e| format!("{e:#}"))?;
+    open_mission(state, root.to_string_lossy().into_owned())
 }
 
 /// Builds a `.miz` from the saved repository, as `dcsm build` does, and
@@ -1064,7 +1219,11 @@ pub fn build_miz(
         Ok(None) => {}
         Err(e) => warnings.push(format!("could not record the build in git: {e}")),
     }
-    Ok(BuildView { path: to, warnings })
+    Ok(BuildView {
+        modified: file_modified(to.clone()),
+        path: to,
+        warnings,
+    })
 }
 
 #[derive(Serialize, Debug)]

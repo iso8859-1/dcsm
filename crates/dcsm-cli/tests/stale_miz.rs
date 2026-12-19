@@ -194,24 +194,31 @@ fn unit_x(env: &Env, group: &str) -> String {
 #[test]
 fn import_of_a_stale_miz_keeps_newer_commits() {
     let env = setup("stale");
+    let head = env.git(&["rev-parse", "HEAD"]);
 
     // A colleague's commit arrives after the build.
     env.colleague_moves("Bravo", "x = 200,", "x = 250,");
+    let pulled = env.git(&["rev-parse", "HEAD"]);
+    assert_ne!(head, pulled);
 
     // Meanwhile Alpha is moved in the DCS editor, in the stale .miz.
     env.edit_miz(|m| set_unit_x(m, 1, 111.0));
     let (ok, out) = env.dcsm(&[Path::new("import"), &env.miz(), &env.repo()]);
     assert!(ok, "{out}");
-    assert!(out.contains("git: merged with newer commits"), "{out}");
+    assert!(out.contains("1 files changed, not committed"), "{out}");
 
-    // Both changes are there, committed; the working tree is clean.
+    // Both changes are there; the import is not committed.
     assert_eq!(unit_x(&env, "Alpha"), "111");
     let bravo = std::fs::read_to_string(env.group_file("Bravo")).unwrap();
     assert!(
         bravo.contains("x = 250,"),
         "colleague's change was reverted:\n{bravo}"
     );
-    assert_eq!(env.git(&["status", "--porcelain"]).trim(), "");
+    assert_eq!(env.git(&["rev-parse", "HEAD"]), pulled);
+    assert_eq!(
+        env.git(&["status", "--porcelain"]).trim(),
+        "M groups/blue/USA/vehicle/Alpha.lua"
+    );
 
     // Editing the same .miz again: only the new edit is imported, without a
     // conflict with the first edit of the same unit.
@@ -225,31 +232,30 @@ fn import_of_a_stale_miz_keeps_newer_commits() {
     // Importing it once more changes nothing.
     let (ok, out) = env.dcsm(&[Path::new("import"), &env.miz(), &env.repo()]);
     assert!(ok, "{out}");
-    assert!(out.contains("git: no changes"), "{out}");
+    assert!(out.contains("no changes to import"), "{out}");
 }
 
 #[test]
-fn import_without_newer_commits_fast_forwards() {
-    let env = setup("ff");
-    let before = env.git(&["rev-parse", "HEAD"]);
+fn import_keeps_uncommitted_changes_made_before_and_after_the_build() {
+    let env = setup("dirty");
+    // Uncommitted when building, and changed again after the build.
+    let path = env.group_file("Bravo");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replacen("x = 200,", "x = 201,", 1)).unwrap();
+    let (ok, out) = env.dcsm(&[Path::new("build"), &env.repo(), &env.miz()]);
+    assert!(ok, "{out}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replacen("x = 201,", "x = 202,", 1)).unwrap();
+
     env.edit_miz(|m| set_unit_x(m, 1, 111.0));
     let (ok, out) = env.dcsm(&[Path::new("import"), &env.miz(), &env.repo()]);
     assert!(ok, "{out}");
-    assert!(out.contains("git: committed"), "{out}");
-    let parents = env.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
-    assert_eq!(
-        parents.split_whitespace().nth(1),
-        Some(before.trim()),
-        "one plain commit"
-    );
-    assert!(
-        env.git(&["log", "-1", "--format=%s"])
-            .contains("Import work.miz")
-    );
+    assert_eq!(unit_x(&env, "Alpha"), "111");
+    assert_eq!(unit_x(&env, "Bravo"), "202");
 }
 
 #[test]
-fn conflicting_edits_stop_with_a_merge_conflict() {
+fn conflicting_edits_are_marked_for_resolving() {
     let env = setup("conflict");
     let path = env.group_file("Alpha");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -265,8 +271,13 @@ fn conflicting_edits_stop_with_a_merge_conflict() {
     env.edit_miz(|m| set_unit_x(m, 1, 111.0));
     let (ok, out) = env.dcsm(&[Path::new("import"), &env.miz(), &env.repo()]);
     assert!(!ok, "{out}");
-    assert!(out.contains("conflicts with newer commits"), "{out}");
+    assert!(out.contains("changed both in the DCS editor"), "{out}");
     assert!(out.contains("groups/blue/USA/vehicle/Alpha.lua"), "{out}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("<<<<<<< here") && text.contains(">>>>>>> DCS editor"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -284,15 +295,4 @@ fn miz_not_built_here_is_imported_against_the_latest_commit() {
     assert!(ok, "{out}");
     assert!(out.contains("was not built by dcsm"), "{out}");
     assert_eq!(unit_x(&env, "Bravo"), "222");
-}
-
-#[test]
-fn build_with_uncommitted_changes_warns() {
-    let env = setup("dirty");
-    let path = env.group_file("Alpha");
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replacen("x = 100,", "x = 101,", 1)).unwrap();
-    let (ok, out) = env.dcsm(&[Path::new("build"), &env.repo(), &env.miz()]);
-    assert!(ok, "{out}");
-    assert!(out.contains("uncommitted changes"), "{out}");
 }

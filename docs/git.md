@@ -67,31 +67,48 @@ zones, drawings). That works:
 
 1. In the editor, **Build .miz**.
 2. Open that `.miz` in the DCS mission editor, change it, save it.
-3. Import it into the mission folder:
+3. Back in the editor, a bar says the `.miz` was saved in the DCS mission
+   editor: press **Import changes** (or **Import .miz** in the toolbar).
+4. The changes are now in the mission's files, **not committed**. Look at
+   them in the Changes tab and commit them, with your own message, alone or
+   together with other changes (say, the scripts you edited while testing).
 
-   ```
-   dcsm import "C:\...\Missions\training.miz" D:\missions\training
-   ```
+On the command line, step 3 is
 
-4. Reopen the mission in the editor.
+```
+dcsm import "C:\...\Missions\training.miz" D:\missions\training
+```
 
-The import keeps unchanged groups byte for byte, so `git diff` shows exactly
+followed by `git status` / `git diff` and a commit.
+
+The import keeps unchanged groups byte for byte, so the diff shows exactly
 what you changed in the DCS editor.
 
 **It does not undo work done in between.** A `.miz` is a full snapshot. If
-the repository changed after the `.miz` was built (you pulled a colleague's
+the mission changed after the `.miz` was built (you pulled a colleague's
 work, or edited in the dcsm editor), a plain import would revert that. dcsm
-prevents it: the build remembers the commit it was built from; the import
-commits the `.miz` as changes to that commit and merges them into your
-branch. Both sides' changes are kept, and edits of the same value by both
-end in a normal git conflict.
+prevents it: the build remembers exactly what it was built from, including
+changes that were not committed. The import works out what was changed in
+the DCS editor since then, and applies only that to the mission's files.
+Both sides' changes are kept, committed or not. If both changed the same
+value, the file gets git's conflict markers to resolve by hand (VS Code
+shows both sides); until then the editor cannot open the mission.
 
-So `import` makes a commit ("Import training.miz"). Reword it with
-`git commit --amend`, or undo it with `git reset HEAD~`. After an import
-that merged, build the `.miz` again before you fly it.
+With uncommitted changes, the editor asks first:
 
-A `.miz` that dcsm did not build (downloaded, or built with uncommitted
-changes) is imported as changes to the latest commit; the import says so.
+- **Commit first**: opens the Changes tab. Commit, then import again: the
+  import is then a change of its own.
+- **Import anyway**: the DCS editor's changes are added to yours, to commit
+  together.
+- **Discard them and import**: throws your uncommitted changes away (back to
+  the last commit), then imports.
+
+Right after an import, **Undo import** puts the files back as they were
+before it (as long as you have not changed them since). After an import that
+merged with other changes, build the `.miz` again before you fly it.
+
+A `.miz` that dcsm did not build here (downloaded, or built on another
+computer) is compared with the last commit instead; the import says so.
 
 ## Starting from an existing .miz
 

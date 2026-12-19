@@ -97,23 +97,30 @@ templates/<name>.lua                           templates (not part of the .miz)
 
 ### Importing a stale `.miz`
 
-A `.miz` is a full snapshot, so a plain import would revert anything committed
+A `.miz` is a full snapshot, so a plain import would revert anything changed
 after the `.miz` was built (e.g. pulled changes of a colleague). In a git
 repository dcsm prevents that:
 
-- `build` records the commit the `.miz` was built from, in a local ref
-  `refs/dcsm/<name>-<hash>` per `.miz` path (git does not push these).
-- `import` commits the `.miz` as changes to that commit ("Import <file>"), in a
-  temporary worktree, and merges it into the current branch: a fast-forward if
-  nothing happened in between, otherwise a merge that keeps both sides. Edits of
-  the same values on both sides stop as a normal git merge conflict.
+- `build` records the state the `.miz` was built from, uncommitted changes
+  included (a snapshot commit on no branch, made with a temporary index), in a
+  local ref `refs/dcsm/<name>-<hash>` per `.miz` path (git does not push these).
+- `import` commits the `.miz` on top of that snapshot, in a temporary worktree:
+  that commit holds exactly the changes made in the DCS editor. It then applies
+  them to the repository's files: files not changed here since the build take
+  the import; files changed on both sides are merged with `git merge-file`, and
+  conflicts are left with conflict markers (the command fails and names them).
+  Nothing is committed: review with `git diff`, then commit.
 - The ref then moves to the import commit, so editing and importing the same
   `.miz` again imports only the new changes.
-- A `.miz` dcsm did not build (or built with uncommitted changes in the
-  repository) is imported as changes to the latest commit, with a note.
+- A `.miz` dcsm did not build here is compared with the latest commit, with a
+  note.
 
-So `import` commits; use `git commit --amend` to reword, or `git reset HEAD~` to
-undo it. After a merge, build the `.miz` again to see the merged mission in DCS.
+The editor does the same with "Import .miz" (the `.miz` built last, or
+another). It remembers when it built the `.miz` and offers the import when
+the file was saved again since (in the DCS mission editor). With uncommitted
+changes it offers to commit first, import anyway, or discard them (back to
+HEAD) and import. "Undo import" writes the changed files back as they were
+and restores the `.miz`'s record; it refuses if a file changed since.
 
 ## Mission settings
 

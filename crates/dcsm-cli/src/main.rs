@@ -136,20 +136,8 @@ fn import(miz_path: &Path, root: &Path, force: bool) -> Result<()> {
             root.display()
         );
     }
-    let miz = open(miz_path)?;
-    let mut local = None;
-    let (outcome, repo) = git::import(root, miz_path, |previous| {
-        // `previous` is the state the .miz was built from: importing keeps what
-        // the saving machine could not see (warehouse entries of types it has
-        // not installed).
-        let (repo, state) = dcs_repo::import(&miz, previous)?;
-        local = Some(state);
-        Ok(repo)
-    })?;
-    if let Some(local) = local {
-        local.save(root)?;
-    }
-    dcs_repo::ensure_git_files(root)?;
+    let recorded = git::build_record(root, miz_path)?.is_some();
+    let (outcome, repo) = dcs_api::import_file(root, miz_path).map_err(anyhow::Error::msg)?;
     let groups = repo.under("groups").count();
     println!(
         "imported {} into {} ({groups} group files)",
@@ -158,20 +146,34 @@ fn import(miz_path: &Path, root: &Path, force: bool) -> Result<()> {
     );
     match outcome {
         git::Imported::Plain => {
-            if !git::is_work_tree(root) {
+            println!(
+                "hint: put the folder under git (git init, commit) to protect against \
+                 importing a stale .miz"
+            );
+        }
+        git::Imported::Applied(c) => {
+            if c.changed.is_empty() {
+                println!("no changes to import");
+            } else {
                 println!(
-                    "hint: put the folder under git (git init, commit) to protect against \
-                     importing a stale .miz"
+                    "{} files changed, not committed (review with git status / git diff, then commit)",
+                    c.changed.len()
                 );
             }
-        }
-        git::Imported::Merged { summary } => println!("git: {summary}"),
-        git::Imported::Conflicts { files } => {
-            bail!(
-                "the import conflicts with newer commits in {}. Resolve the conflicts and \
-                 commit (or `git merge --abort`), then build the .miz again before editing it.",
-                files.join(", ")
-            );
+            if !recorded {
+                println!(
+                    "note: {} was not built by dcsm from this repository: it was compared \
+                     with the last commit",
+                    miz_path.display()
+                );
+            }
+            if !c.conflicts.is_empty() {
+                bail!(
+                    "changed both in the DCS editor and in the repository since the build: {}. \
+                     Resolve the conflicts in these files, then commit.",
+                    c.conflicts.join(", ")
+                );
+            }
         }
     }
     Ok(())

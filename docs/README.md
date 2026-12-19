@@ -43,7 +43,9 @@ Then:
 2. **Open a mission**: "Open .miz…" opens any `.miz`. "Save as repository…"
    turns it into a mission folder; from then on, open that folder with
    "Open repository…". See [The editor](editor.md).
-3. **Build and fly**: "Build .miz" writes the `.miz` for DCS.
+3. **Build and fly**: "Build .miz" writes the `.miz` for DCS. Changes you then make
+   to it in the DCS mission editor come back with "Import .miz"; the editor
+   offers that by itself when it sees the file was saved.
 
 ## Words used in the guides
 

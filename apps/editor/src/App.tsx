@@ -274,6 +274,8 @@ export function App() {
 
   const load = useCallback(async (path: string) => {
     setLoadingMission(path.split(/[\\/]/).filter(Boolean).pop() ?? path);
+    setImportUndo(null);
+    setPendingImport(null);
     try {
       const m = await api.openMission(path);
       setMission(m);
@@ -602,6 +604,45 @@ export function App() {
   }, [doc, run, refreshGit]);
 
   // Where each repository's .miz is built to (local to this computer).
+  // The .miz last built and when it was written: a later write means it was
+  // saved in the DCS mission editor, and the changes can be imported.
+  const builtKey = doc ? `dcsm.built.${doc.path}` : null;
+  const [savedInDcs, setSavedInDcs] = useState<string | null>(null);
+  // The last import can be taken back (until the next build or mission).
+  const [importUndo, setImportUndo] = useState<string | null>(null);
+  // An import waiting for a decision about uncommitted changes: the .miz.
+  const [pendingImport, setPendingImport] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const remember = useCallback(
+    async (path: string) => {
+      if (!builtKey) return;
+      const modified = await api.fileModified(path).catch(() => null);
+      localStorage.setItem(builtKey, JSON.stringify({ path, modified }));
+      setSavedInDcs(null);
+    },
+    [builtKey],
+  );
+  useEffect(() => {
+    setSavedInDcs(null);
+    if (!builtKey || doc?.from_miz) return;
+    let live = true;
+    const check = async () => {
+      const raw = localStorage.getItem(builtKey);
+      if (!raw) return;
+      const built = JSON.parse(raw) as { path: string; modified: number | null };
+      const now = await api.fileModified(built.path).catch(() => null);
+      if (live && now != null && built.modified != null && now > built.modified + 1000) setSavedInDcs(built.path);
+    };
+    check();
+    const timer = window.setInterval(check, 5000);
+    window.addEventListener("focus", check);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, [builtKey, doc?.from_miz]);
+
   const buildKey = doc ? `dcsm.build.${doc.path}` : null;
   const buildTarget = buildKey ? localStorage.getItem(buildKey) : null;
   // Build with scripts from the repository (per repository, this computer).
@@ -634,6 +675,9 @@ export function App() {
       if (doc.dirty) await run(api.save(null));
       try {
         const r = await api.buildMiz(to, externalScripts);
+        if (builtKey) localStorage.setItem(builtKey, JSON.stringify({ path: r.path, modified: r.modified }));
+        setSavedInDcs(null);
+        setImportUndo(null);
         setError(null);
         const how = externalScripts ? " (scripts run from the repository: restart the mission in DCS after editing)" : "";
         setNotice([`Built ${r.path}${how}`, ...r.warnings].join(" · "));
@@ -642,8 +686,101 @@ export function App() {
         setError(String(e));
       }
     },
-    [doc, buildKey, run, refreshGit, externalScripts],
+    [doc, buildKey, builtKey, run, refreshGit, externalScripts],
   );
+
+  // The mission as it is after an import, undo or discard.
+  const showReopened = useCallback((m: Mission) => {
+    setMission(m);
+    setDoc(m.state);
+    const files = new Set(m.groups.map((g) => g.file));
+    setSelectedFile((f) => (f && !files.has(f) ? null : f));
+    setSelectedWaypoint((w) => (w && !files.has(w.file) ? null : w));
+  }, []);
+  // Uncommitted changes of the mission's own files (git), or unsaved edits.
+  const MANAGED = ["dcsm.lua", "data/", "files/", "groups/", "scripts/", "templates/"];
+  const uncommitted = !!doc?.dirty || (git?.changes ?? []).some((c) => MANAGED.some((m) => c.path.startsWith(m)));
+
+  // Import a .miz saved in the DCS mission editor: the one built last, or
+  // (choose) another. With uncommitted changes, `how` says what to do.
+  const importMiz = useCallback(
+    async (choose: boolean, how?: { path: string; mode: "import" | "discard" }) => {
+      if (!doc || doc.from_miz) return;
+      let path =
+        how?.path ??
+        savedInDcs ??
+        (builtKey ? (JSON.parse(localStorage.getItem(builtKey) ?? "null")?.path as string | undefined) : undefined) ??
+        buildTarget;
+      if (!how && (!path || choose)) {
+        const picked = await open({
+          title: "Import a .miz saved in the DCS mission editor",
+          defaultPath: path ?? undefined,
+          filters: [{ name: "DCS mission", extensions: ["miz"] }],
+        });
+        if (typeof picked !== "string") return;
+        path = picked;
+      }
+      if (!path) return;
+      const name = path.split(/[\\/]/).pop();
+      if (git && !git.repo) {
+        const ok = await ask(
+          `This mission is not under git: importing replaces its files with ${name}, and changes made here since that .miz was built are lost. Import anyway?`,
+          { title: "Import .miz", kind: "warning" },
+        );
+        if (!ok) return;
+      } else if (git?.repo && uncommitted && !how) {
+        // Ask in the bar: commit first, import into them, or discard them.
+        setPendingImport(path);
+        return;
+      }
+      setPendingImport(null);
+      setImporting(true);
+      try {
+        if (how?.mode === "discard") {
+          const sure = await ask("Discard all changes of the mission that are not committed? This cannot be undone.", {
+            title: "Discard changes",
+            kind: "warning",
+          });
+          if (!sure) return;
+          showReopened(await api.discardChanges());
+        } else if (doc.dirty) {
+          await api.save(null).then((r) => setDoc(r.state));
+        }
+        const r = await api.importMiz(path);
+        if (r.mission) {
+          showReopened(r.mission);
+          if (r.conflicts.length) setError(r.message);
+          else {
+            setError(null);
+            setNotice(r.message);
+          }
+        } else {
+          setMission(null);
+          setDoc(null);
+          setError(r.message);
+        }
+        setImportUndo(r.can_undo ? name ?? path : null);
+        await remember(path);
+        refreshGit();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setImporting(false);
+      }
+    },
+    [doc, git, uncommitted, savedInDcs, builtKey, buildTarget, remember, refreshGit, showReopened],
+  );
+  const undoImportNow = useCallback(async () => {
+    try {
+      showReopened(await api.undoImport());
+      setImportUndo(null);
+      setError(null);
+      setNotice("Import undone");
+      refreshGit();
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [refreshGit, showReopened]);
 
   // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save; Delete
   // removes the selected waypoint, or else the selected unit; Insert adds a
@@ -813,6 +950,17 @@ export function App() {
               }
             >
               {externalScripts ? "Build .miz (live scripts)" : "Build .miz"}
+            </button>
+            <button
+              onClick={(e) => importMiz(e.shiftKey)}
+              disabled={doc.from_miz || importing}
+              title={
+                doc.from_miz
+                  ? "Save as a repository first"
+                  : "Import the changes of a .miz saved in the DCS mission editor (default: the .miz built last; Shift+click: another file)"
+              }
+            >
+              {importing ? "Importing…" : "Import .miz"}
             </button>
           </>
         )}
@@ -1024,6 +1172,62 @@ export function App() {
         onDone={(w) => localStorage.setItem(SIDEBAR_WIDTH, String(w))}
       />
       <main>
+        {(savedInDcs || importUndo || pendingImport) && !importing && (
+          <div className="import-banner">
+            {pendingImport ? (
+              <>
+                <span>
+                  The mission has changes that are not committed. Import <b>{pendingImport.split(/[\\/]/).pop()}</b>:
+                </span>
+                <button
+                  onClick={() => {
+                    setPendingImport(null);
+                    setTab("changes");
+                    setNotice("Commit your changes, then import again");
+                  }}
+                  title="Commit your changes in the Changes tab first, then import: the import is then a change of its own"
+                >
+                  Commit first
+                </button>
+                <button
+                  className="primary"
+                  onClick={() => importMiz(false, { path: pendingImport, mode: "import" })}
+                  title="Merge the changes from the DCS editor into your uncommitted changes, to commit them together"
+                >
+                  Import anyway
+                </button>
+                <button
+                  onClick={() => importMiz(false, { path: pendingImport, mode: "discard" })}
+                  title="Throw away your uncommitted changes (and unsaved edits), then import"
+                >
+                  Discard them and import
+                </button>
+                <button onClick={() => setPendingImport(null)}>Cancel</button>
+              </>
+            ) : savedInDcs ? (
+              <>
+                <span>
+                  <b>{savedInDcs.split(/[\\/]/).pop()}</b> was saved in the DCS mission editor.
+                </span>
+                <button className="primary" onClick={() => importMiz(false)}>
+                  Import changes
+                </button>
+                <button onClick={() => savedInDcs && remember(savedInDcs)} title="Don't ask again until it is saved again">
+                  Ignore
+                </button>
+              </>
+            ) : (
+              <>
+                <span>Imported {importUndo}: the changes are not committed yet.</span>
+                <button onClick={() => setTab("changes")}>Review and commit</button>
+                <button onClick={undoImportNow} title="Put the files back as they were before the import">
+                  Undo import
+                </button>
+                <button onClick={() => setImportUndo(null)}>OK</button>
+              </>
+            )}
+          </div>
+        )}
         {(loadingMission || loadingTerrain) && (
           <div className="loading">
             <span className="spinner" />

@@ -24,10 +24,38 @@ familiar. Every change can be undone.
   change, also for changes made by an LLM (see [LLM access](mcp.md)). The
   buttons' tooltips say what they would undo or redo.
 
-Edited a mission in the DCS mission editor? Save it there, then bring the
-changes into the mission folder with `dcsm import <file.miz> <folder>` and
-reopen the folder. See [Git and teamwork](git.md) for how that keeps work
-done in between.
+### Changes made in the DCS mission editor
+
+Some things are done best in the DCS mission editor (loadouts, AI tasks,
+zones). Open the `.miz` you built there, change it and save it. When you
+come back to dcsm, it notices: a bar above the map says "training.miz was
+saved in the DCS mission editor". **Import changes** brings them into the
+mission; **Ignore** leaves them out (until the file is saved again).
+
+You can also import any time with **Import .miz** in the toolbar: it takes
+the `.miz` you built last (Shift+click: choose another file).
+
+What the import does:
+
+- It brings in what was changed in the DCS editor, and keeps everything
+  else: changes made in dcsm or pulled from others since the build stay,
+  committed or not (see [Git and teamwork](git.md)).
+- The changes are not committed: they show up in the Changes tab, for you to
+  review and commit with your own message, together with other changes if
+  they belong together.
+- If the mission has changes that are not committed, the bar asks first:
+  **Commit first**, **Import anyway** (to commit them together) or
+  **Discard them and import** (back to the last commit).
+- Afterwards the map shows the result, and the bar offers **Undo import**,
+  which puts the files back as they were before. (Ctrl+Z does not undo an
+  import.)
+- If the same thing was changed on both sides, the file gets git's conflict
+  markers and the editor names it; it cannot open the mission until you
+  resolve them (VS Code shows both sides). Or press **Undo import**.
+- A mission that is not under git has nothing to compare with: the import
+  replaces its files with the `.miz`. The editor asks before it does that.
+
+The command line does the same: `dcsm import <file.miz> <folder>`.
 
 ## The map
 
@@ -183,6 +211,7 @@ the earth as flat for line of sight, which is the default here too.
 | Ctrl+Z | Undo |
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
 | Ctrl+S | Save |
+| Shift+click Build .miz / Import .miz | Build to, or import from, another file |
 | Delete | Remove the selected waypoint, or else the selected unit |
 | Insert | Add a unit to the selected group |
 | Esc | Cancel placing or picking; deselect the waypoint |

@@ -258,3 +258,11 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
   border: 2px solid #cdd3da; border-top-color: #3b67a0; animation: spin 0.8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.import-banner {
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 21;
+  display: flex; align-items: center; gap: 10px;
+  background: #fff8d6; border: 1px solid #d9c36a; border-radius: 4px;
+  padding: 7px 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); color: #333a42;
+}
+.import-banner button.primary { background: #3b67a0; color: #fff; border-color: #2f5588; }

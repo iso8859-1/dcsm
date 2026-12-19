@@ -284,11 +284,37 @@ export const newGroup = (
 export interface BuildResult {
   path: string;
   warnings: string[];
+  /// When the .miz was written, ms since 1970.
+  modified: number | null;
 }
 /// Builds a .miz from the saved repository (as dcsm build does).
 /// `externalScripts`: the .miz runs the scripts from the repository's scripts/ folder.
 export const buildMiz = (to: string, externalScripts = false) =>
   invoke<BuildResult>("build_miz", { to, externalScripts });
+
+/// When a file was last written (ms since 1970), null if it does not exist.
+export const fileModified = (path: string) => invoke<number | null>("file_modified", { path });
+
+export interface ImportResult {
+  /// plain (no git: files replaced), applied (changes in the files, not
+  /// committed) or unchanged.
+  outcome: "plain" | "applied" | "unchanged";
+  message: string;
+  changed: string[];
+  /// Changed both in the DCS editor and here: to resolve by hand.
+  conflicts: string[];
+  can_undo: boolean;
+  /// The mission after the import; null if it cannot be opened (conflict
+  /// markers): it is closed then.
+  mission: Mission | null;
+}
+/// Imports a .miz saved in the DCS mission editor into the open mission
+/// (as dcsm import does) and reopens it.
+export const importMiz = (miz: string) => invoke<ImportResult>("import_miz", { miz });
+/// Takes back the last import.
+export const undoImport = () => invoke<Mission>("undo_import");
+/// Discards the mission's uncommitted changes and unsaved edits.
+export const discardChanges = () => invoke<Mission>("discard_changes");
 
 export interface ScriptInfo {
   name: string;

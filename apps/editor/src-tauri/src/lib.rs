@@ -37,6 +37,9 @@ type R<T> = Result<T, String>;
 commands! {
     fn theatres() -> R<Vec<String>>;
     fn current_mission() -> R<Option<MissionView>>;
+    fn import_miz(miz: String) -> R<api::ImportView>;
+    fn undo_import() -> R<MissionView>;
+    fn discard_changes() -> R<MissionView>;
     fn open_mission(path: String) -> R<MissionView>;
     fn move_group(file: String, east: f64, north: f64, whole_route: bool) -> R<EditResult>;
     fn move_waypoint(file: String, index: usize, east: f64, north: f64) -> R<EditResult>;
@@ -131,6 +134,11 @@ fn mcp_addr() -> String {
 }
 
 #[tauri::command(async)]
+fn file_modified(path: String) -> Option<u64> {
+    api::file_modified(path)
+}
+
+#[tauri::command(async)]
 fn mcp_status(status: tauri::State<'_, McpStatus>) -> Result<String, String> {
     status.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -211,6 +219,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             theatres,
             current_mission,
+            import_miz,
+            undo_import,
+            discard_changes,
+            file_modified,
             mcp_status,
             open_mission,
             move_group,
