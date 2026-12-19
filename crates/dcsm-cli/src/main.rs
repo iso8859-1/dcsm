@@ -77,6 +77,16 @@ enum Command {
 
     /// Terrain data of the DCS maps: export missions, import, queries.
     Terrain(terrain::TerrainArgs),
+
+    /// Serve the Model Context Protocol on stdin/stdout, so that LLM clients
+    /// (Claude Code, Claude Desktop, ...) can open, read and edit missions.
+    ///
+    /// For Claude Code: `claude mcp add --scope user dcsm -- <path of dcsm.exe> mcp`.
+    Mcp {
+        /// A mission (repository folder or .miz) to open at the start.
+        #[arg(long)]
+        open: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -92,7 +102,20 @@ fn main() -> Result<()> {
         } => build(&repo, &miz, external_scripts),
         Command::Scripts { repo, action } => scripts(&repo, action),
         Command::Terrain(args) => terrain::run(args),
+        Command::Mcp { open } => mcp(open),
     }
+}
+
+fn mcp(open: Option<PathBuf>) -> Result<()> {
+    let state = std::sync::Arc::new(dcs_api::AppState::new(dcs_terrain::cache::default_root()));
+    if let Some(path) = open {
+        dcs_api::open_mission(&state, path.to_string_lossy().into_owned())
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("opening {}", path.display()))?;
+    }
+    eprintln!("dcsm mcp: serving the Model Context Protocol on stdin/stdout");
+    dcs_mcp::serve_stdio(&dcs_mcp::Server::new(state))?;
+    Ok(())
 }
 
 fn import(miz_path: &Path, root: &Path, force: bool) -> Result<()> {

@@ -636,6 +636,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcs-api"
+version = "0.1.0"
+dependencies = [
+ "dcs-frameworks",
+ "dcs-git",
+ "dcs-lua",
+ "dcs-miz",
+ "dcs-model",
+ "dcs-repo",
+ "dcs-terrain",
+ "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dcs-frameworks"
 version = "0.1.0"
 dependencies = [
@@ -655,6 +671,15 @@ dependencies = [
 [[package]]
 name = "dcs-lua"
 version = "0.1.0"
+
+[[package]]
+name = "dcs-mcp"
+version = "0.1.0"
+dependencies = [
+ "dcs-api",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "dcs-miz"
@@ -698,9 +723,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dcs-api",
  "dcs-frameworks",
  "dcs-git",
  "dcs-lua",
+ "dcs-mcp",
  "dcs-miz",
  "dcs-repo",
  "dcs-terrain",
@@ -711,16 +738,8 @@ dependencies = [
 name = "dcsm-editor"
 version = "0.1.0"
 dependencies = [
- "dcs-frameworks",
- "dcs-git",
- "dcs-lua",
- "dcs-miz",
- "dcs-model",
- "dcs-repo",
+ "dcs-api",
  "dcs-terrain",
- "png",
- "serde",
- "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

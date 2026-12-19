@@ -15,6 +15,8 @@ stay compatible with the DCS mission editor (import after editing there).
 | `crates/dcs-terrain` | Terrain data sampled by DCS: export missions, cache, height/surface queries | working |
 | `crates/dcs-frameworks` | Scripting frameworks (MIST, MOOSE, CTLD, CSAR, Skynet): download and add to a mission | working |
 | `crates/dcs-git` | Protection against importing a stale `.miz` (records what each `.miz` was built from) | working |
+| `crates/dcs-api` | The mission editing operations, shared by the editor and the MCP server | working |
+| `crates/dcs-mcp` | MCP server: LLM clients read and edit missions with the editor's operations | working |
 | `crates/dcsm-cli` | `dcsm` command line tool | working |
 | `apps/editor` | Tauri app (Rust backend, TypeScript + deck.gl UI): map viewer for missions and terrain | started |
 | `dcs-scripts` | Further Lua scripts that run inside DCS (unit data export) | planned |
@@ -48,6 +50,7 @@ dcsm terrain import                    finished exports -> local terrain cache
 dcsm terrain hook [--remove]           DCS hook for parking stand names
 dcsm terrain info [<map>]              cached grids and airfields
 dcsm terrain height <map> <x> <z>      height and surface at a point
+dcsm mcp [--open <repo or .miz>]       MCP server on stdin/stdout (see LLM access)
 ```
 
 ## Mission repository layout
@@ -152,6 +155,42 @@ unit (15° a step, with Shift 5°; unit headings turn too), a click places it
 and Esc cancels. Placed groups get new ids (tasks referring to each other
 follow), unique names and the next free flight numbers; aircraft saved at an
 airfield, FARP or ship start in the air. Placing is one undo step.
+
+## LLM access (MCP)
+
+`dcsm mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server: an LLM client such as Claude Code or Claude Desktop can open a
+mission and read and edit it with the editor's own operations. Build it once
+(`cargo build --release -p dcsm-cli`), then register it, for Claude Code:
+
+```
+claude mcp add --scope user dcsm -- D:/DCS/development/editor/target/release/dcsm.exe mcp
+```
+
+For Claude Desktop, in `claude_desktop_config.json`:
+
+```json
+{ "mcpServers": { "dcsm": { "command": "D:/DCS/development/editor/target/release/dcsm.exe", "args": ["mcp"] } } }
+```
+
+Then ask, for example: "open D:\DCS\missions\training, put two F-16s cold
+on parking at Kobuleti as clients, a Russian SA-11 site 40 km north-east with
+a message trigger when they enter its zone, and save".
+
+The tools (44): open a mission and read it (summary, groups, countries, unit
+types, airbases with free parking stands, terrain height, latitude/longitude
+conversion); create, move, copy and delete groups, units and waypoints, and
+change their properties and starts (parking is picked as in the editor: free
+stands that fit the aircraft); templates; mission settings and briefing
+texts; trigger rules (missing fields get the DCS editor's defaults, rules
+compile as the DCS editor compiles them); script files and frameworks; undo
+and redo; save, build a `.miz`, git status and commit. Positions are map
+metres (east, north) or latitude/longitude where the map's conversion was
+exported (`dcsm terrain missions <map> --geo`).
+
+Edits stay in the server's memory until it saves, as in the editor. The
+server works on files: if the editor has the same mission open, reopen it
+there after the LLM saved (and don't edit in both at once).
 
 ## Scripting
 

@@ -1,0 +1,19 @@
+[package]
+name = "dcs-api"
+description = "Mission editing API shared by the dcsm editor and the MCP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dcs-frameworks.workspace = true
+dcs-git.workspace = true
+dcs-lua.workspace = true
+dcs-miz.workspace = true
+dcs-model.workspace = true
+dcs-repo.workspace = true
+dcs-terrain.workspace = true
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -9,9 +9,11 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+dcs-api = { path = "crates/dcs-api" }
 dcs-frameworks = { path = "crates/dcs-frameworks" }
 dcs-git = { path = "crates/dcs-git" }
 dcs-lua = { path = "crates/dcs-lua" }
+dcs-mcp = { path = "crates/dcs-mcp" }
 dcs-miz = { path = "crates/dcs-miz" }
 dcs-model = { path = "crates/dcs-model" }
 dcs-repo = { path = "crates/dcs-repo" }
@@ -29,4 +31,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.dcsm-editor]
+opt-level = 3
+
+[profile.dev.package.dcs-api]
 opt-level = 3

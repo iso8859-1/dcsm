@@ -13,9 +13,11 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+dcs-api.workspace = true
 dcs-frameworks.workspace = true
 dcs-git.workspace = true
 dcs-lua.workspace = true
+dcs-mcp.workspace = true
 dcs-miz.workspace = true
 dcs-repo.workspace = true
 dcs-terrain.workspace = true

@@ -1,0 +1,2249 @@
+//! The mission editing API: what the dcsm editor and the MCP server
+//! (`dcsm mcp`) do with a mission.
+//!
+//! [`AppState`] holds the open mission ([`doc::Document`]) and the caches
+//! (terrain, unit catalog). Each operation is a function taking the state:
+//! reads return plain data views, edits (`move_group`, `undo`, `redo`,
+//! `save`) return the changed groups. Positions are map metres: east is DCS
+//! `z` (mission `y`), north is DCS `x`. Terrain images:
+//! [`tile_response`] for a path
+//! `/<theatre>/<west>/<south>/<east>/<north>/<width>/<height>`.
+
+pub mod catalog;
+pub mod doc;
+pub mod git;
+pub mod render;
+
+pub use dcs_repo::triggers;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use dcs_lua::{Table, Value};
+use dcs_repo::RepoGroup;
+use dcs_terrain::Terrain;
+use doc::{Document, Source};
+use serde::{Deserialize, Serialize};
+
+/// Shared state: the open mission, the terrain cache, maps opened so far.
+pub struct AppState {
+    cache_root: Option<PathBuf>,
+    terrains: Mutex<HashMap<String, Arc<Terrain>>>,
+    doc: Mutex<Option<Document>>,
+    /// Unit types and countries, loaded on first use.
+    catalog: Mutex<Option<Arc<catalog::Catalog>>>,
+    /// Map objects, roads and railways per map, loaded on first use.
+    features: Mutex<HashMap<String, Arc<MapFeatures>>>,
+    /// Forest per map (land cover and DCS's single trees), loaded on first use.
+    forests: Mutex<HashMap<String, Arc<Forest>>>,
+    /// Built-up density per map (from the map objects), made on first use.
+    towns: Mutex<HashMap<String, Arc<dcs_terrain::objects::Density>>>,
+    /// Latitude/longitude conversion per map, loaded on first use.
+    geos: Mutex<HashMap<String, Option<Arc<dcs_terrain::geo::Geo>>>>,
+}
+
+/// What the forest overlay draws.
+#[derive(Default)]
+pub struct Forest {
+    /// DCS's single trees per 100 m cell (map objects).
+    pub trees: dcs_terrain::objects::Density,
+    /// Tree cover from ESA WorldCover.
+    pub cover: Option<dcs_terrain::landcover::LandCover>,
+}
+
+/// Buildings: types whose footprint is at least this many square metres
+/// (smaller ones are poles, signs, vehicles, ...).
+const MIN_BUILDING_AREA: f32 = 30.0;
+/// Built-up density: footprint area per 100 m cell, spread over the 3 x 3
+/// cells around it, so that a town is one area rather than its houses.
+const TOWN_CELL: f64 = 100.0;
+
+/// A map's features with the bounds of each line, for area queries.
+pub struct MapFeatures {
+    features: dcs_terrain::features::Features,
+    /// Per line: min x, min z, max x, max z.
+    bounds: Vec<[f64; 4]>,
+}
+
+impl AppState {
+    pub fn new(cache_root: Option<PathBuf>) -> AppState {
+        AppState {
+            cache_root,
+            terrains: Mutex::new(HashMap::new()),
+            doc: Mutex::new(None),
+            catalog: Mutex::new(None),
+            features: Mutex::new(HashMap::new()),
+            forests: Mutex::new(HashMap::new()),
+            towns: Mutex::new(HashMap::new()),
+            geos: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A map's conversion to latitude/longitude, if it was exported.
+    pub fn geo(&self, theatre: &str) -> Result<Option<Arc<dcs_terrain::geo::Geo>>, String> {
+        let mut geos = self.geos.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(g) = geos.get(theatre) {
+            return Ok(g.clone());
+        }
+        let g = match &self.cache_root {
+            Some(root) => dcs_terrain::cache::Cache::new(root)
+                .geo(theatre)
+                .map_err(|e| e.to_string())?
+                .map(Arc::new),
+            None => None,
+        };
+        geos.insert(theatre.to_owned(), g.clone());
+        Ok(g)
+    }
+
+    /// Built-up density: the share of the ground covered by buildings
+    /// around each 100 m cell.
+    pub fn towns(&self, theatre: &str) -> Result<Arc<dcs_terrain::objects::Density>, String> {
+        if let Some(t) = self
+            .towns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(theatre)
+        {
+            return Ok(t.clone());
+        }
+        let f = self.features(theatre)?;
+        let area: Vec<Option<f32>> = f
+            .features
+            .types
+            .iter()
+            .map(|t| {
+                let a = t.footprint().map(|[x0, z0, x1, z1]| (x1 - x0) * (z1 - z0));
+                a.filter(|&a| a >= MIN_BUILDING_AREA && !t.is_bridge())
+            })
+            .collect();
+        let mut cells: HashMap<(i32, i32), f32> = HashMap::new();
+        let cell_area = (TOWN_CELL * TOWN_CELL * 9.0) as f32;
+        for o in &f.features.objects {
+            let Some(a) = area[o.kind] else { continue };
+            let (i, j) = (
+                (o.x / TOWN_CELL).floor() as i32,
+                (o.z / TOWN_CELL).floor() as i32,
+            );
+            for di in -1..=1 {
+                for dj in -1..=1 {
+                    *cells.entry((i + di, j + dj)).or_default() += a / cell_area;
+                }
+            }
+        }
+        let towns = Arc::new(dcs_terrain::objects::Density::new(TOWN_CELL, cells));
+        self.towns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(theatre.to_owned(), towns.clone());
+        Ok(towns)
+    }
+
+    pub fn forest(&self, theatre: &str) -> Result<Arc<Forest>, String> {
+        let mut all = self.forests.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = all.get(theatre) {
+            return Ok(f.clone());
+        }
+        let forest = match &self.cache_root {
+            Some(root) => {
+                let cache = dcs_terrain::cache::Cache::new(root);
+                let counts = cache.objects(theatre).map_err(|e| e.to_string())?;
+                Forest {
+                    trees: counts
+                        .map(|c| dcs_terrain::objects::Density::trees(&c))
+                        .unwrap_or_default(),
+                    cover: cache.landcover(theatre).map_err(|e| e.to_string())?,
+                }
+            }
+            None => Forest::default(),
+        };
+        let forest = Arc::new(forest);
+        all.insert(theatre.to_owned(), forest.clone());
+        Ok(forest)
+    }
+
+    pub fn features(&self, theatre: &str) -> Result<Arc<MapFeatures>, String> {
+        let mut all = self.features.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = all.get(theatre) {
+            return Ok(f.clone());
+        }
+        let features = match &self.cache_root {
+            Some(root) => dcs_terrain::cache::Cache::new(root)
+                .features(theatre)
+                .map_err(|e| e.to_string())?,
+            None => Default::default(),
+        };
+        let bounds = features
+            .lines
+            .iter()
+            .map(|l| {
+                l.points.iter().fold(
+                    [
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ],
+                    |b, &(x, z)| [b[0].min(x), b[1].min(z), b[2].max(x), b[3].max(z)],
+                )
+            })
+            .collect();
+        let f = Arc::new(MapFeatures { features, bounds });
+        all.insert(theatre.to_owned(), f.clone());
+        Ok(f)
+    }
+
+    /// Unit types and countries from the cache (empty without them).
+    pub fn catalog(&self) -> Result<Arc<catalog::Catalog>, String> {
+        let mut c = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = &*c {
+            return Ok(c.clone());
+        }
+        let loaded = match &self.cache_root {
+            Some(root) => {
+                let units = dcs_terrain::cache::Cache::new(root)
+                    .units()
+                    .map_err(|e| e.to_string())?;
+                catalog::Catalog::from_table(&units)
+            }
+            None => catalog::Catalog::default(),
+        };
+        let loaded = Arc::new(loaded);
+        *c = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    /// The cached terrain of a map (empty if nothing is cached).
+    pub fn terrain(&self, theatre: &str) -> Result<Arc<Terrain>, String> {
+        let mut terrains = self.terrains.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = terrains.get(theatre) {
+            return Ok(t.clone());
+        }
+        let terrain = match &self.cache_root {
+            Some(root) => Terrain::load(root, theatre).map_err(|e| e.to_string())?,
+            None => Terrain::new(theatre, Vec::new(), Vec::new()),
+        };
+        let terrain = Arc::new(terrain);
+        terrains.insert(theatre.to_owned(), terrain.clone());
+        Ok(terrain)
+    }
+}
+
+#[derive(Serialize, Debug)]
+pub struct MissionView {
+    pub theatre: String,
+    pub groups: Vec<GroupView>,
+    pub state: DocState,
+}
+
+/// Edit state of the open mission.
+#[derive(Serialize, Debug)]
+pub struct DocState {
+    pub path: String,
+    /// The mission came from a `.miz`: saving needs a folder.
+    pub from_miz: bool,
+    pub dirty: bool,
+    pub undo: Option<String>,
+    pub redo: Option<String>,
+}
+
+/// Result of an edit: the groups it changed, and the edit state.
+#[derive(Serialize, Debug)]
+pub struct EditResult {
+    pub groups: Vec<GroupView>,
+    /// Files that no longer hold a group (the old file of a renamed group).
+    pub removed: Vec<String>,
+    pub state: DocState,
+}
+
+#[derive(Serialize, Debug)]
+pub struct GroupView {
+    pub name: String,
+    pub side: String,
+    pub country: String,
+    pub category: String,
+    /// Repository file of the group.
+    pub file: String,
+    pub units: Vec<UnitView>,
+    pub route: Vec<WaypointView>,
+    /// Why the group cannot be moved, if it cannot.
+    pub locked: Option<String>,
+    pub hidden: bool,
+    pub late_activation: bool,
+    pub uncontrolled: bool,
+    /// Radio frequency in MHz and modulation (0 AM, 1 FM), for aircraft.
+    pub frequency: Option<f64>,
+    pub modulation: Option<i64>,
+    /// Main task, e.g. `CAP` (read-only for now).
+    pub task: Option<String>,
+    /// Type of the first waypoint: how the group starts.
+    pub start: Option<String>,
+    /// The airfield it starts at.
+    pub airbase: Option<i64>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct WaypointView {
+    pub east: f64,
+    pub north: f64,
+    pub name: Option<String>,
+    /// Waypoint type, e.g. `Turning Point`, `TakeOffParking`, `Land`.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub alt: Option<f64>,
+    /// At an airfield, FARP or ship: cannot be moved yet.
+    pub linked: bool,
+    pub alt_type: Option<String>,
+    /// Metres per second.
+    pub speed: Option<f64>,
+    pub action: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct UnitView {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub east: f64,
+    pub north: f64,
+    /// Degrees, clockwise from north.
+    pub heading: f64,
+    pub skill: Option<String>,
+    pub alt: Option<f64>,
+    /// Parking spot number and stand name, when parked.
+    pub parking: Option<i64>,
+    pub parking_id: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct TerrainView {
+    pub theatre: String,
+    pub grids: Vec<GridView>,
+    pub airbases: Vec<AirbaseView>,
+    /// Aircraft sizes by type (from the dcsm hook; the same for all maps).
+    pub aircraft: HashMap<String, SizeView>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct SizeView {
+    /// Wing span or rotor diameter, length and height, in metres.
+    pub span: Option<f64>,
+    pub length: Option<f64>,
+    pub height: Option<f64>,
+}
+
+/// Aircraft sizes from the cache's `aircraft` table.
+pub fn aircraft_sizes(t: &Table) -> HashMap<String, SizeView> {
+    t.iter()
+        .filter_map(|(k, v)| {
+            let name = match k {
+                dcs_lua::Key::Str(s) => s.clone(),
+                _ => return None,
+            };
+            let a = v.as_table()?;
+            let n = |key: &str| a.get(key).and_then(Value::as_f64);
+            Some((
+                name,
+                SizeView {
+                    span: n("span"),
+                    length: n("length"),
+                    height: n("height"),
+                },
+            ))
+        })
+        .collect()
+}
+
+#[derive(Serialize, Debug)]
+pub struct GridView {
+    pub step: f64,
+    pub west: f64,
+    pub south: f64,
+    pub east: f64,
+    pub north: f64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct AirbaseView {
+    pub id: i64,
+    pub name: String,
+    /// 0 airfield, 1 helipad, 2 ship (DCS `Airbase.Category`).
+    pub category: i64,
+    pub east: f64,
+    pub north: f64,
+    pub height: f64,
+    pub runways: Vec<RunwayView>,
+    /// Parking stands with names (from the dcsm hook).
+    pub parking: Vec<StandView>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct StandView {
+    /// Spot number (a unit's `parking`).
+    pub index: i64,
+    /// Stand name (a unit's `parking_id`).
+    pub name: String,
+    pub east: f64,
+    pub north: f64,
+    pub height: f64,
+    pub width: f64,
+    pub length: f64,
+    pub shelter: bool,
+    pub helicopters: bool,
+    pub airplanes: bool,
+}
+
+#[derive(Serialize, Debug)]
+pub struct RunwayView {
+    pub name: String,
+    pub east: f64,
+    pub north: f64,
+    /// Degrees, clockwise from north.
+    pub heading: f64,
+    pub length: f64,
+    pub width: f64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct HeightView {
+    pub height: f64,
+    pub surface: String,
+    /// Spacing of the grid the value comes from.
+    pub step: f64,
+}
+
+fn flag(t: &Table, key: &str) -> bool {
+    t.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub fn group_view(g: &RepoGroup) -> GroupView {
+    let x = &g.group.extra;
+    GroupView {
+        name: g.group.name.clone(),
+        side: g.side.clone(),
+        country: g.country.clone(),
+        category: g.category.key().to_owned(),
+        file: g.path.clone(),
+        units: g
+            .group
+            .units
+            .iter()
+            .map(|u| UnitView {
+                name: u.name.clone(),
+                type_name: u.type_name.clone(),
+                east: u.y,
+                north: u.x,
+                heading: u.heading.unwrap_or(0.0).to_degrees().rem_euclid(360.0),
+                skill: u.skill.clone(),
+                alt: u.alt,
+                parking: doc::parking_of(u),
+                parking_id: u
+                    .extra
+                    .get("parking_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })
+            .collect(),
+        route: g
+            .group
+            .route
+            .iter()
+            .flat_map(|r| &r.points)
+            .map(|p| WaypointView {
+                east: p.y,
+                north: p.x,
+                name: p.name.clone(),
+                kind: p.kind.clone(),
+                alt: p.alt,
+                linked: doc::waypoint_linked(p),
+                alt_type: p.alt_type.clone(),
+                speed: p.speed,
+                action: p.action.clone(),
+            })
+            .collect(),
+        locked: doc::locked(&g.group),
+        hidden: flag(x, "hidden"),
+        late_activation: flag(x, "lateActivation"),
+        uncontrolled: flag(x, "uncontrolled"),
+        frequency: x.get("frequency").and_then(Value::as_f64),
+        modulation: x.get("modulation").and_then(Value::as_i64),
+        task: x.get("task").and_then(Value::as_str).map(str::to_owned),
+        airbase: doc::airfield_of(&g.group),
+        start: g
+            .group
+            .route
+            .as_ref()
+            .and_then(|r| r.points.first())
+            .and_then(|p| p.kind.clone()),
+    }
+}
+
+pub fn doc_state(doc: &Document) -> DocState {
+    let (path, from_miz) = match &doc.source {
+        Source::Repo(p) => (p, false),
+        Source::Miz(p) => (p, true),
+    };
+    DocState {
+        path: path.display().to_string(),
+        from_miz,
+        dirty: doc.dirty(),
+        undo: doc.undo_label().map(str::to_owned),
+        redo: doc.redo_label().map(str::to_owned),
+    }
+}
+
+pub fn mission_view(doc: &Document) -> MissionView {
+    MissionView {
+        theatre: doc.theatre.clone(),
+        groups: doc.groups().map(group_view).collect(),
+        state: doc_state(doc),
+    }
+}
+
+fn edit_result(doc: &Document, files: &[String]) -> EditResult {
+    let mut files = files.to_vec();
+    files.sort();
+    files.dedup();
+    EditResult {
+        groups: files
+            .iter()
+            .filter_map(|f| doc.group(f))
+            .map(group_view)
+            .collect(),
+        removed: files
+            .iter()
+            .filter(|f| doc.group(f).is_none())
+            .cloned()
+            .collect(),
+        state: doc_state(doc),
+    }
+}
+
+fn num(t: &Table, key: &str) -> f64 {
+    t.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn text(t: &Table, key: &str) -> String {
+    match t.get(key) {
+        Some(Value::Str(s)) => s.clone(),
+        Some(v) => v.as_f64().map(|n| n.to_string()).unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
+/// Grids and airfields of a map.
+pub fn terrain_view(terrain: &Terrain) -> TerrainView {
+    let grids = terrain
+        .specs()
+        .iter()
+        .map(|s| GridView {
+            step: s.step,
+            west: s.z0,
+            south: s.x0,
+            east: s.z1(),
+            north: s.x1(),
+        })
+        .collect();
+    let airbases = terrain
+        .airbases
+        .iter()
+        .filter_map(Value::as_table)
+        .map(|a| AirbaseView {
+            id: a.get("id").and_then(Value::as_i64).unwrap_or(-1),
+            parking: a
+                .get("parking")
+                .and_then(Value::as_table)
+                .map(|p| {
+                    p.sequence()
+                        .filter_map(Value::as_table)
+                        .filter(|s| s.get("name").is_some())
+                        .map(|s| StandView {
+                            index: s.get("index").and_then(Value::as_i64).unwrap_or(-1),
+                            name: text(s, "name"),
+                            east: num(s, "z"),
+                            north: num(s, "x"),
+                            height: num(s, "y"),
+                            width: num(s, "width"),
+                            length: num(s, "length"),
+                            shelter: flag(s, "shelter"),
+                            helicopters: flag(s, "helicopters"),
+                            airplanes: flag(s, "airplanes"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            name: text(a, "name"),
+            category: a.get("category").and_then(Value::as_i64).unwrap_or(0),
+            east: num(a, "z"),
+            north: num(a, "x"),
+            height: num(a, "y"),
+            runways: a
+                .get("runways")
+                .and_then(Value::as_table)
+                .map(|r| {
+                    r.sequence()
+                        .filter_map(Value::as_table)
+                        .map(|r| RunwayView {
+                            name: text(r, "name"),
+                            east: num(r, "z"),
+                            north: num(r, "x"),
+                            // DCS gives the course counter-clockwise.
+                            heading: (-num(r, "course")).to_degrees().rem_euclid(360.0),
+                            length: num(r, "length"),
+                            width: num(r, "width"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+        .collect();
+    TerrainView {
+        theatre: terrain.theatre.clone(),
+        grids,
+        airbases,
+        aircraft: HashMap::new(),
+    }
+}
+
+/// Maps with cached terrain.
+pub fn theatres(state: &AppState) -> Result<Vec<String>, String> {
+    match &state.cache_root {
+        Some(root) => dcs_terrain::cache::Cache::new(root)
+            .theatres()
+            .map_err(|e| e.to_string()),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Opens a mission, replacing the open one (the UI asks about unsaved changes).
+pub fn open_mission(state: &AppState, path: String) -> Result<MissionView, String> {
+    let mut doc = Document::open(Path::new(&path))?;
+    if let Ok(c) = state.catalog() {
+        doc.set_catalog(c);
+    }
+    let view = mission_view(&doc);
+    *state.doc.lock().unwrap_or_else(|e| e.into_inner()) = Some(doc);
+    Ok(view)
+}
+
+/// Runs `f` on the open mission.
+pub fn with_doc<T>(
+    state: &AppState,
+    f: impl FnOnce(&mut Document) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut doc = state.doc.lock().unwrap_or_else(|e| e.into_inner());
+    f(doc.as_mut().ok_or("no mission is open")?)
+}
+
+pub fn move_group(
+    state: &AppState,
+    file: String,
+    east: f64,
+    north: f64,
+    whole_route: bool,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let file = doc.move_group(&file, east, north, whole_route)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+pub fn move_waypoint(
+    state: &AppState,
+    file: String,
+    index: usize,
+    east: f64,
+    north: f64,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let file = doc.move_waypoint(&file, index, east, north)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+pub fn insert_waypoint(
+    state: &AppState,
+    file: String,
+    index: usize,
+    east: f64,
+    north: f64,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let file = doc.insert_waypoint(&file, index, east, north)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+pub fn delete_waypoint(state: &AppState, file: String, index: usize) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let file = doc.delete_waypoint(&file, index)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+pub fn set_group_props(
+    state: &AppState,
+    file: String,
+    props: doc::GroupProps,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.set_group_props(&file, &props)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+pub fn set_unit_props(
+    state: &AppState,
+    file: String,
+    index: usize,
+    props: doc::UnitProps,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.set_unit_props(&file, index, &props)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+pub fn set_waypoint_props(
+    state: &AppState,
+    file: String,
+    index: usize,
+    props: doc::WaypointProps,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.set_waypoint_props(&file, index, &props)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+pub fn set_start(state: &AppState, file: String, start: doc::Start) -> Result<EditResult, String> {
+    // Terrain height at the start, for ground starts and minimum altitudes.
+    let (theatre, at) = with_doc(state, |doc| {
+        let g = doc.group(&file).ok_or("no such group")?;
+        let p = g.group.route.as_ref().and_then(|r| r.points.first());
+        Ok((doc.theatre.clone(), p.map(|p| (p.x, p.y))))
+    })?;
+    let ground = match at {
+        Some((x, y)) => state
+            .terrain(&theatre)
+            .ok()
+            .and_then(|t| t.height(x, y).ok().flatten()),
+        None => None,
+    };
+    with_doc(state, |doc| {
+        let files = doc.set_start(&file, start, ground)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// A country of the open mission.
+#[derive(Serialize, Debug)]
+pub struct CountryView {
+    pub side: String,
+    pub name: String,
+    /// Listed in the mission already (it has or had groups).
+    pub used: bool,
+}
+
+/// Countries new groups can use, by side: those the mission lists, then the
+/// side's other countries (from its coalition ids and the unit catalog).
+pub fn mission_countries(state: &AppState) -> Result<Vec<CountryView>, String> {
+    let c = state.catalog()?;
+    with_doc(state, |doc| {
+        let mut out: Vec<CountryView> = doc
+            .countries()
+            .into_iter()
+            .map(|(side, name)| CountryView {
+                side,
+                name,
+                used: true,
+            })
+            .collect();
+        let mut others: Vec<CountryView> = doc
+            .coalition_ids()
+            .into_iter()
+            .filter_map(|(side, id)| {
+                let country = c.countries.iter().find(|k| k.id == id)?;
+                let listed = out.iter().any(|o| o.side == side && o.name == country.name);
+                (!listed).then(|| CountryView {
+                    side,
+                    name: country.name.clone(),
+                    used: false,
+                })
+            })
+            .collect();
+        others.sort_by(|a, b| a.name.cmp(&b.name));
+        out.extend(others);
+        Ok(out)
+    })
+}
+
+/// Unit types of a category (`plane`, `helicopter`, `vehicle`, `ship`) that
+/// `country` has (all of the category if the country is not known), by
+/// display name.
+pub fn unit_types(
+    state: &AppState,
+    country: String,
+    category: String,
+) -> Result<Vec<catalog::TypeInfo>, String> {
+    let c = state.catalog()?;
+    let mut list: Vec<catalog::TypeInfo> = c
+        .types
+        .values()
+        .filter(|t| t.category == category)
+        .filter(|t| c.has(&country, &t.type_name) != Some(false))
+        .cloned()
+        .collect();
+    list.sort_by_key(|t| t.name.to_lowercase());
+    Ok(list)
+}
+
+pub fn type_info(state: &AppState, type_name: &str) -> Result<catalog::TypeInfo, String> {
+    let c = state.catalog()?;
+    if c.is_empty() {
+        return Err("no unit types known: run an overview mission with the dcsm hook, then dcsm terrain import".to_owned());
+    }
+    c.types
+        .get(type_name)
+        .cloned()
+        .ok_or_else(|| format!("unknown unit type {type_name}"))
+}
+
+pub fn set_unit_type(
+    state: &AppState,
+    file: String,
+    index: usize,
+    type_name: String,
+) -> Result<EditResult, String> {
+    let info = type_info(state, &type_name)?;
+    let c = state.catalog()?;
+    with_doc(state, |doc| {
+        let country = doc
+            .group(&file)
+            .map(|g| g.country.clone())
+            .unwrap_or_default();
+        let files = doc.set_unit_type(&file, index, &info, c.has(&country, &type_name))?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// A parking stand for a new group: airfield and stand.
+#[derive(serde::Deserialize)]
+pub struct StandArg {
+    pub airbase: i64,
+    pub stand: doc::Stand,
+}
+
+pub fn new_group(
+    state: &AppState,
+    side: String,
+    country: String,
+    type_name: String,
+    east: f64,
+    north: f64,
+    parking: Option<StandArg>,
+) -> Result<EditResult, String> {
+    let info = type_info(state, &type_name)?;
+    let c = state.catalog()?;
+    if c.has(&country, &type_name) == Some(false) {
+        return Err(format!(
+            "{country} does not have {} (DCS would leave it out)",
+            info.name
+        ));
+    }
+    let theatre = with_doc(state, |doc| Ok(doc.theatre.clone()))?;
+    let ground = state
+        .terrain(&theatre)
+        .ok()
+        .and_then(|t| t.height(north, east).ok().flatten());
+    with_doc(state, |doc| {
+        let parking = parking.map(|p| (p.airbase, p.stand));
+        let id = c.countries.iter().find(|k| k.name == country).map(|k| k.id);
+        let files = doc.new_group(&side, &country, &info, north, east, ground, parking, id)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+pub fn set_parking(
+    state: &AppState,
+    file: String,
+    airbase: i64,
+    stands: Vec<doc::Stand>,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.set_parking(&file, airbase, &stands)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// Parking for a new or added unit: airfield and one stand per unit.
+#[derive(serde::Deserialize)]
+pub struct ParkingArg {
+    pub airbase: i64,
+    pub stands: Vec<doc::Stand>,
+}
+
+pub fn duplicate_group(
+    state: &AppState,
+    file: String,
+    east: f64,
+    north: f64,
+    parking: Option<ParkingArg>,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let parking = parking.map(|p| (p.airbase, p.stands));
+        let files = doc.duplicate_group(&file, east, north, parking)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+pub fn delete_group(state: &AppState, file: String) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.delete_group(&file)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+pub fn add_unit(
+    state: &AppState,
+    file: String,
+    parking: Option<ParkingArg>,
+    type_name: Option<String>,
+) -> Result<EditResult, String> {
+    let typed = match &type_name {
+        Some(t) => Some((type_info(state, t)?, state.catalog()?)),
+        None => None,
+    };
+    with_doc(state, |doc| {
+        let country = doc
+            .group(&file)
+            .map(|g| g.country.clone())
+            .unwrap_or_default();
+        let of_type = typed
+            .as_ref()
+            .map(|(info, c)| (info, c.has(&country, &info.type_name)));
+        let files = doc.add_unit(&file, parking.map(|p| (p.airbase, p.stands)), of_type)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// Moves one unit of a group on its own.
+pub fn move_unit(
+    state: &AppState,
+    file: String,
+    index: usize,
+    east: f64,
+    north: f64,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.move_unit(&file, index, east, north)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// The module (mod) each unit type of one comes from, for finding a mod's
+/// units; empty without module data.
+pub fn unit_modules(state: &AppState) -> Result<HashMap<String, String>, String> {
+    let c = state.catalog()?;
+    Ok(c.types
+        .values()
+        .filter_map(|t| Some((t.type_name.clone(), t.required.clone()?)))
+        .collect())
+}
+
+pub fn remove_unit(state: &AppState, file: String, index: usize) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.remove_unit(&file, index)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+pub fn undo(state: &AppState) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.undo();
+        Ok(edit_result(doc, &files))
+    })
+}
+
+pub fn redo(state: &AppState) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.redo();
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// The mission repository folder (none for a mission from a `.miz`).
+pub fn repo_root(state: &AppState) -> Result<PathBuf, String> {
+    with_doc(state, |doc| match &doc.source {
+        Source::Repo(root) => Ok(root.clone()),
+        Source::Miz(_) => Err("save the mission as a repository first".to_owned()),
+    })
+}
+
+pub fn git_status(state: &AppState) -> Result<git::GitStatus, String> {
+    Ok(git::status(&repo_root(state)?))
+}
+
+pub fn git_init(state: &AppState) -> Result<git::GitStatus, String> {
+    let root = repo_root(state)?;
+    git::init(&root)?;
+    Ok(git::status(&root))
+}
+
+/// Saves unsaved changes, then commits the repository folder.
+pub fn git_commit(
+    state: &AppState,
+    message: String,
+) -> Result<(EditResult, git::GitStatus), String> {
+    let root = repo_root(state)?;
+    let result = with_doc(state, |doc| {
+        if doc.dirty() {
+            doc.save(None)?;
+        }
+        Ok(edit_result(doc, &[]))
+    })?;
+    git::commit(&root, &message)?;
+    Ok((result, git::status(&root)))
+}
+
+/// Saves the mission; `to` is the folder for a mission from a `.miz`.
+pub fn save(state: &AppState, to: Option<String>) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        doc.save(to.as_deref().map(Path::new))?;
+        Ok(edit_result(doc, &[]))
+    })
+}
+
+/// Result of building a `.miz`.
+#[derive(Serialize, Debug)]
+pub struct BuildView {
+    pub path: String,
+    /// Warnings of the build, and a note if a later import of this `.miz`
+    /// is not protected against reverting newer changes.
+    pub warnings: Vec<String>,
+}
+
+/// Builds a `.miz` from the saved repository, as `dcsm build` does, and
+/// records the commit it came from (see dcs-git). With `external_scripts`
+/// the `.miz` runs the scripts from the repository's `scripts/` folder.
+pub fn build_miz(
+    state: &AppState,
+    to: String,
+    external_scripts: Option<bool>,
+) -> Result<BuildView, String> {
+    let dirty = with_doc(state, |doc| Ok(doc.dirty()))?;
+    if dirty {
+        return Err("save the mission first".to_owned());
+    }
+    let root = repo_root(state)?;
+    let repo = dcs_repo::RepoFiles::load(&root).map_err(|e| e.to_string())?;
+    let local = dcs_repo::LocalState::load(&root).map_err(|e| e.to_string())?;
+    let options = dcs_repo::BuildOptions {
+        external_scripts: external_scripts
+            .unwrap_or(false)
+            .then(|| std::path::absolute(&root).map(|r| r.join("scripts")))
+            .transpose()
+            .map_err(|e| e.to_string())?,
+    };
+    let built = dcs_repo::build_with(&repo, &local, &options).map_err(|e| e.to_string())?;
+    let path = PathBuf::from(&to);
+    built
+        .miz
+        .save(&path)
+        .map_err(|e| format!("writing {to}: {e}"))?;
+    let mut warnings = built.warnings.clone();
+    match dcs_git::record_build(&root, &path) {
+        Ok(Some(note)) => warnings.push(note),
+        Ok(None) => {}
+        Err(e) => warnings.push(format!("could not record the build in git: {e}")),
+    }
+    Ok(BuildView { path: to, warnings })
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptView {
+    pub name: String,
+    pub size: usize,
+    /// Indexes of the trigger rules that load it.
+    pub loaded_by: Vec<usize>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleView {
+    pub index: usize,
+    pub comment: String,
+    /// Plain words: "mission start", "once", "on event dead", ...
+    pub when: String,
+    pub conditions: bool,
+    pub scripts: Vec<String>,
+    pub other_actions: usize,
+    /// Framework key for rules dcsm manages.
+    pub framework: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameworkView {
+    pub key: String,
+    pub title: String,
+    pub summary: String,
+    pub homepage: String,
+    /// Rule label (`MOOSE 2.9.19`) when installed.
+    pub installed: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptsView {
+    /// The repository's scripts folder; None for a mission from a `.miz`
+    /// that has not been saved as a repository yet.
+    pub folder: Option<String>,
+    pub scripts: Vec<ScriptView>,
+    pub rules: Vec<RuleView>,
+    pub rule_count: usize,
+    pub frameworks: Vec<FrameworkView>,
+    pub state: DocState,
+}
+
+fn rule_when(kind: &str, event: &str) -> String {
+    match (kind, event) {
+        (_, e) if !e.is_empty() => format!("on event {e}"),
+        ("triggerStart", _) => "mission start".to_owned(),
+        ("triggerOnce", _) => "once".to_owned(),
+        ("triggerContinious", _) => "repeatedly".to_owned(),
+        ("triggerFront", _) => "when switched on".to_owned(),
+        (k, _) => k.to_owned(),
+    }
+}
+
+fn scripts_view(doc: &mut Document) -> Result<ScriptsView, String> {
+    doc.refresh_scripts();
+    let repo = doc.repo();
+    let s = dcs_repo::scripts::list(repo).map_err(|e| e.to_string())?;
+    let frameworks = dcs_frameworks::installed(repo).map_err(|e| e.to_string())?;
+    Ok(ScriptsView {
+        folder: match &doc.source {
+            Source::Repo(root) => Some(root.join("scripts").to_string_lossy().into_owned()),
+            Source::Miz(_) => None,
+        },
+        scripts: s
+            .scripts
+            .iter()
+            .map(|sc| ScriptView {
+                size: repo
+                    .get(&format!("scripts/{}", sc.name))
+                    .or_else(|| repo.get(&format!("files/l10n/DEFAULT/{}", sc.name)))
+                    .map_or(0, <[u8]>::len),
+                name: sc.name.clone(),
+                loaded_by: sc.loaded_by.clone(),
+            })
+            .collect(),
+        rules: s
+            .rules
+            .iter()
+            .map(|r| RuleView {
+                index: r.index,
+                comment: r.comment.clone(),
+                when: rule_when(&r.kind, &r.event),
+                conditions: r.conditions,
+                scripts: r.scripts.clone(),
+                other_actions: r.other_actions,
+                framework: r.managed().map(str::to_owned),
+            })
+            .collect(),
+        rule_count: s.rule_count,
+        frameworks: dcs_frameworks::ALL
+            .iter()
+            .map(|f| FrameworkView {
+                key: f.key.to_owned(),
+                title: f.title.to_owned(),
+                summary: f.summary.to_owned(),
+                homepage: f.homepage.to_owned(),
+                installed: frameworks
+                    .iter()
+                    .find(|(k, _)| k == f.key)
+                    .map(|(_, l)| l.clone()),
+            })
+            .collect(),
+        state: doc_state(doc),
+    })
+}
+
+/// The mission's scripts, the trigger rules that load them and the frameworks.
+pub fn mission_scripts(state: &AppState) -> Result<ScriptsView, String> {
+    with_doc(state, scripts_view)
+}
+
+/// Downloads a framework's current release and adds it (or updates it).
+pub fn add_framework(state: &AppState, key: String) -> Result<ScriptsView, String> {
+    let framework = dcs_frameworks::find(&key).ok_or_else(|| format!("unknown framework {key}"))?;
+    // Off the lock: the download takes seconds.
+    let download = dcs_frameworks::download(framework)?;
+    with_doc(state, |doc| {
+        let verb = if dcs_frameworks::installed(doc.repo())
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|(k, _)| k == framework.key)
+        {
+            "Update"
+        } else {
+            "Add"
+        };
+        doc.edit_files(format!("{verb} {}", download.label), |repo| {
+            dcs_frameworks::install(repo, &download).map_err(|e| e.to_string())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// Removes a framework: its trigger rule and its files.
+pub fn remove_framework(state: &AppState, key: String) -> Result<ScriptsView, String> {
+    let framework = dcs_frameworks::find(&key).ok_or_else(|| format!("unknown framework {key}"))?;
+    with_doc(state, |doc| {
+        doc.edit_files(format!("Remove {}", framework.title), |repo| {
+            dcs_frameworks::remove(repo, framework).map_err(|e| e.to_string())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// Creates `scripts/<name>.lua`, loaded at mission start after all other rules.
+/// The text of a script file (`scripts/<name>`).
+pub fn script_text(state: &AppState, name: String) -> Result<String, String> {
+    with_doc(state, |doc| {
+        doc.refresh_scripts();
+        let path = script_path(&name)?;
+        doc.repo()
+            .text(&path)
+            .map(str::to_owned)
+            .map_err(|_| format!("no script {name}"))
+    })
+}
+
+/// Writes a script file (`scripts/<name>`), as an undoable edit. A new file
+/// is not loaded by the mission until a trigger rule loads it (see
+/// [`new_script`]).
+pub fn set_script_text(
+    state: &AppState,
+    name: String,
+    text: String,
+) -> Result<ScriptsView, String> {
+    let path = script_path(&name)?;
+    with_doc(state, |doc| {
+        doc.edit_files(format!("Edit {name}"), |repo| {
+            repo.insert(path, text.into_bytes());
+            Ok(())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// `scripts/<name>` for a relative path without `..`.
+fn script_path(name: &str) -> Result<String, String> {
+    let name = name
+        .trim()
+        .trim_start_matches("scripts/")
+        .replace('\\', "/");
+    if name.is_empty()
+        || name.starts_with('/')
+        || name.contains(':')
+        || name
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return Err(format!("'{name}' is not a script path in scripts/"));
+    }
+    Ok(format!("scripts/{name}"))
+}
+
+pub fn new_script(state: &AppState, name: String) -> Result<ScriptsView, String> {
+    let name = name.trim();
+    let name = if name.to_ascii_lowercase().ends_with(".lua") {
+        name.to_owned()
+    } else {
+        format!("{name}.lua")
+    };
+    if name.len() <= 4 || name.contains(['/', '\\', ':', '"', '*', '?', '<', '>', '|']) {
+        return Err(format!("'{name}' is not a valid file name"));
+    }
+    with_doc(state, |doc| {
+        let text = format!(
+            "-- {name}: runs at mission start (DCS trigger \"{}\").\n\
+             -- Build with external scripts to run it from the repository while you edit\n\
+             -- it: restart the mission in DCS to load your changes.\n\n\
+             env.info(\"{name} loaded\")\n",
+            &name[..name.len() - 4]
+        );
+        doc.edit_files(format!("New script {name}"), |repo| {
+            dcs_repo::scripts::new_script(repo, &name, &text).map_err(|e| e.to_string())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// Removes trigger rule `index` (1-based); the script files stay.
+pub fn remove_script_rule(state: &AppState, index: usize) -> Result<ScriptsView, String> {
+    with_doc(state, |doc| {
+        let label = dcs_repo::scripts::list(doc.repo())
+            .ok()
+            .and_then(|s| s.rules.into_iter().find(|r| r.index == index))
+            .map_or_else(|| format!("rule {index}"), |r| r.comment);
+        doc.edit_files(format!("Remove trigger {label}"), |repo| {
+            dcs_repo::scripts::remove_rule(repo, index).map_err(|e| e.to_string())
+        })?;
+        scripts_view(doc)
+    })
+}
+
+/// Opens the mission repository in VS Code (`code`), or with `file` that
+/// script in it. Falls back to the file manager without VS Code.
+pub fn open_in_vscode(state: &AppState, file: Option<String>) -> Result<(), String> {
+    let root = repo_root(state)?;
+    let mut args = vec![root.to_string_lossy().into_owned()];
+    if let Some(f) = file {
+        if f.contains(['/', '\\']) || f.contains("..") {
+            return Err(format!("not a script name: {f}"));
+        }
+        args.push(root.join("scripts").join(f).to_string_lossy().into_owned());
+    }
+    // `code` is a .cmd script on Windows: run it through cmd, if it exists.
+    let found = if cfg!(windows) {
+        std::process::Command::new("where").arg("code").output()
+    } else {
+        std::process::Command::new("which").arg("code").output()
+    }
+    .is_ok_and(|o| o.status.success());
+    let spawned = if !found {
+        Err(std::io::Error::other("VS Code not found"))
+    } else if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "code"])
+            .args(&args)
+            .spawn()
+    } else {
+        std::process::Command::new("code").args(&args).spawn()
+    };
+    match spawned {
+        Ok(_) => Ok(()),
+        Err(_) => {
+            let opener = if cfg!(windows) {
+                "explorer"
+            } else {
+                "xdg-open"
+            };
+            std::process::Command::new(opener)
+                .arg(root.join("scripts"))
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("VS Code (code) not found, and no file manager: {e}"))
+        }
+    }
+}
+
+/// A Lua value as JSON: sequences as arrays, other tables as objects.
+fn lua_to_json(v: &Value) -> serde_json::Value {
+    match v {
+        Value::Nil => serde_json::Value::Null,
+        Value::Bool(b) => (*b).into(),
+        Value::Int(i) => (*i).into(),
+        Value::Float(f) => {
+            serde_json::Number::from_f64(*f).map_or(serde_json::Value::Null, Into::into)
+        }
+        Value::Str(s) => s.clone().into(),
+        Value::Table(t) if t.is_sequence() && !t.is_empty() => {
+            serde_json::Value::Array(t.sequence().map(lua_to_json).collect())
+        }
+        Value::Table(t) => serde_json::Value::Object(
+            t.iter()
+                .map(|(k, v)| {
+                    let key = match k {
+                        dcs_lua::Key::Str(s) => s.clone(),
+                        dcs_lua::Key::Int(i) => i.to_string(),
+                    };
+                    (key, lua_to_json(v))
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// JSON as a Lua value; numbers that are whole stay integers.
+fn json_to_lua(v: &serde_json::Value) -> Value {
+    match v {
+        serde_json::Value::Null => Value::Nil,
+        serde_json::Value::Bool(b) => Value::Bool(*b),
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .map(Value::Int)
+            .unwrap_or_else(|| Value::number(n.as_f64().unwrap_or(0.0))),
+        serde_json::Value::String(s) => Value::Str(s.clone()),
+        serde_json::Value::Array(a) => {
+            Value::Table(Table::from_sequence(a.iter().map(json_to_lua)))
+        }
+        serde_json::Value::Object(o) => {
+            let mut t = Table::new();
+            for (k, v) in o {
+                match k.parse::<i64>() {
+                    Ok(i) => t.insert(i, json_to_lua(v)),
+                    Err(_) => t.insert(k.as_str(), json_to_lua(v)),
+                };
+            }
+            Value::Table(t)
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    /// The mission table's settings, as stored (DCS units: metres, m/s,
+    /// mmHg, seconds since midnight).
+    pub date: serde_json::Value,
+    pub start_time: serde_json::Value,
+    pub weather: serde_json::Value,
+    pub forced_options: serde_json::Value,
+    /// Per side: `{ x, y }` (x north, y east).
+    pub bullseye: serde_json::Value,
+    /// Texts from the dictionary, by field.
+    pub texts: HashMap<String, String>,
+    /// Country names per side.
+    pub coalitions: HashMap<String, Vec<String>>,
+    pub version: serde_json::Value,
+    pub state: DocState,
+}
+
+fn settings_view(doc: &Document, catalog: &catalog::Catalog) -> Result<SettingsView, String> {
+    let repo = doc.repo();
+    let m = dcs_repo::settings::mission(repo).map_err(|e| e.to_string())?;
+    let json = |k: &str| m.get(k).map_or(serde_json::Value::Null, lua_to_json);
+    let mut texts = HashMap::new();
+    for f in dcs_repo::settings::TEXT_FIELDS {
+        texts.insert(
+            f.to_owned(),
+            dcs_repo::settings::text(repo, f).map_err(|e| e.to_string())?,
+        );
+    }
+    let mut bullseye = serde_json::Map::new();
+    let mut coalitions = HashMap::new();
+    for side in ["blue", "red", "neutrals"] {
+        if let Some(b) = m
+            .get("coalition")
+            .and_then(Value::as_table)
+            .and_then(|c| c.get(side)?.as_table()?.get("bullseye"))
+        {
+            bullseye.insert(side.to_owned(), lua_to_json(b));
+        }
+        let ids: Vec<i64> = m
+            .get("coalitions")
+            .and_then(Value::as_table)
+            .and_then(|c| c.get(side)?.as_table().cloned())
+            .map(|t| t.sequence().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        let mut names: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                catalog
+                    .countries
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .map_or_else(|| format!("country {id}"), |c| c.name.clone())
+            })
+            .collect();
+        names.sort();
+        coalitions.insert(side.to_owned(), names);
+    }
+    Ok(SettingsView {
+        date: json("date"),
+        start_time: json("start_time"),
+        weather: json("weather"),
+        forced_options: json("forcedOptions"),
+        bullseye: serde_json::Value::Object(bullseye),
+        texts,
+        coalitions,
+        version: json("version"),
+        state: doc_state(doc),
+    })
+}
+
+/// The mission's settings: date and time, weather, texts, enforced
+/// options, bullseyes, coalitions.
+pub fn mission_settings(state: &AppState) -> Result<SettingsView, String> {
+    let catalog = state.catalog()?;
+    with_doc(state, |doc| settings_view(doc, &catalog))
+}
+
+#[derive(Deserialize, Debug)]
+pub struct SettingChange {
+    /// Keys from the mission table down, e.g. `["weather", "qnh"]`.
+    pub path: Vec<String>,
+    /// None (null) removes the value.
+    pub value: Option<serde_json::Value>,
+}
+
+/// Changes mission settings, as one undoable edit.
+pub fn set_mission_settings(
+    state: &AppState,
+    label: String,
+    changes: Vec<SettingChange>,
+    texts: Option<HashMap<String, String>>,
+) -> Result<SettingsView, String> {
+    const ALLOWED: [&str; 6] = [
+        "date",
+        "start_time",
+        "weather",
+        "forcedOptions",
+        "coalition",
+        "maxDictId",
+    ];
+    let catalog = state.catalog()?;
+    with_doc(state, |doc| {
+        doc.edit_files(label, |repo| {
+            for c in &changes {
+                let path: Vec<&str> = c.path.iter().map(String::as_str).collect();
+                if !path.first().is_some_and(|k| ALLOWED.contains(k))
+                    || (path[0] == "coalition" && path.get(2) != Some(&"bullseye"))
+                {
+                    return Err(format!("{} is not a mission setting", c.path.join(".")));
+                }
+                let value = c
+                    .value
+                    .as_ref()
+                    .map(json_to_lua)
+                    .filter(|v| *v != Value::Nil);
+                dcs_repo::settings::set(repo, &path, value).map_err(|e| e.to_string())?;
+            }
+            for (field, text) in texts.iter().flatten() {
+                dcs_repo::settings::set_text(repo, field, text).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
+        settings_view(doc, &catalog)
+    })
+}
+
+#[derive(Serialize, Debug)]
+pub struct TriggersView {
+    /// `trigrules`, with dictionary texts in place of their keys.
+    pub rules: Vec<serde_json::Value>,
+    /// What conditions and actions can choose from: groups, units, zones,
+    /// drawings, countries, AI tasks, resource files.
+    pub lists: serde_json::Value,
+    pub state: DocState,
+}
+
+/// Choices for trigger fields from the mission.
+fn trigger_lists(
+    m: &Table,
+    repo: &dcs_repo::RepoFiles,
+    catalog: &catalog::Catalog,
+) -> serde_json::Value {
+    use serde_json::json;
+    let mut groups = Vec::new();
+    let mut units = Vec::new();
+    let mut tasks = Vec::new();
+    let seq = |v: Option<&Value>| -> Vec<Table> {
+        v.and_then(Value::as_table)
+            .map(|t| t.sequence().filter_map(|v| v.as_table().cloned()).collect())
+            .unwrap_or_default()
+    };
+    for side in ["blue", "red", "neutrals"] {
+        let countries = m
+            .get("coalition")
+            .and_then(Value::as_table)
+            .and_then(|c| c.get(side)?.as_table()?.get("country").cloned());
+        for country in seq(countries.as_ref()) {
+            for category in ["plane", "helicopter", "vehicle", "ship", "static"] {
+                let groups_of = country
+                    .get(category)
+                    .and_then(Value::as_table)
+                    .and_then(|c| c.get("group").cloned());
+                for g in seq(groups_of.as_ref()) {
+                    let gid = g.get("groupId").and_then(Value::as_i64).unwrap_or(-1);
+                    let gname = text(&g, "name");
+                    groups.push(
+                        json!({ "id": gid, "name": gname, "category": category, "side": side }),
+                    );
+                    for (i, t) in seq(g.get("tasks")).iter().enumerate() {
+                        let what = t.get("id").and_then(Value::as_str).unwrap_or("task");
+                        let detail = t.get("params").and_then(Value::as_table).and_then(|p| {
+                            p.get("action")?
+                                .as_table()?
+                                .get("id")?
+                                .as_str()
+                                .map(str::to_owned)
+                        });
+                        let label = match detail {
+                            Some(d) => format!("{gname} / {} {what} {d}", i + 1),
+                            None => format!("{gname} / {} {what}", i + 1),
+                        };
+                        tasks.push(json!({ "id": [gid, i + 1], "name": label }));
+                    }
+                    for u in seq(g.get("units")) {
+                        units.push(json!({
+                            "id": u.get("unitId").and_then(Value::as_i64).unwrap_or(-1),
+                            "name": text(&u, "name"),
+                            "type": text(&u, "type"),
+                            "category": category,
+                            "side": side,
+                            "canCargo": u.get("canCargo").and_then(Value::as_bool).unwrap_or(false),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    let zones: Vec<serde_json::Value> = m
+        .get("triggers")
+        .and_then(Value::as_table)
+        .map(|t| seq(t.get("zones")))
+        .unwrap_or_default()
+        .iter()
+        .map(|z| json!({ "id": z.get("zoneId").and_then(Value::as_i64).unwrap_or(-1), "name": text(z, "name") }))
+        .collect();
+    let mut drawings = Vec::new();
+    if let Some(d) = m.get("drawings").and_then(Value::as_table) {
+        for layer in seq(d.get("layers")) {
+            for o in seq(layer.get("objects")) {
+                let name = text(&o, "name");
+                drawings.push(json!({ "id": name, "name": name }));
+            }
+        }
+    }
+    let countries: Vec<serde_json::Value> = catalog
+        .countries
+        .iter()
+        .map(|c| json!({ "id": c.id, "name": c.name }))
+        .collect();
+    let resources: Vec<serde_json::Value> = dcs_repo::triggers::resources(repo)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, f)| json!({ "id": k, "name": f }))
+        .collect();
+    json!({
+        "groups": groups, "units": units, "zones": zones, "drawings": drawings,
+        "countries": countries, "ai_tasks": tasks, "resources": resources,
+    })
+}
+
+fn triggers_view(doc: &Document, catalog: &catalog::Catalog) -> Result<TriggersView, String> {
+    let repo = doc.repo();
+    let rules = dcs_repo::triggers::list(repo).map_err(|e| e.to_string())?;
+    let m = dcs_repo::settings::mission(repo).map_err(|e| e.to_string())?;
+    Ok(TriggersView {
+        rules: rules
+            .into_iter()
+            .map(|t| lua_to_json(&Value::Table(t)))
+            .collect(),
+        lists: trigger_lists(&m, repo, catalog),
+        state: doc_state(doc),
+    })
+}
+
+/// The rule types, events, conditions and actions the DCS editor offers.
+pub fn trigger_catalog() -> &'static dcs_repo::triggers::Catalog {
+    dcs_repo::triggers::catalog()
+}
+
+/// The mission's trigger rules.
+pub fn mission_triggers(state: &AppState) -> Result<TriggersView, String> {
+    let catalog = state.catalog()?;
+    with_doc(state, |doc| triggers_view(doc, &catalog))
+}
+
+#[derive(Deserialize, Debug)]
+pub struct RuleEditArg {
+    /// 1-based index the rule has now; null for a new rule.
+    pub from: Option<usize>,
+    /// The changed rule; null keeps rule `from` unchanged.
+    pub rule: Option<serde_json::Value>,
+}
+
+/// Replaces the trigger rules with `rules` (the new list, in order), as one
+/// undoable edit.
+pub fn set_triggers(
+    state: &AppState,
+    label: String,
+    rules: Vec<RuleEditArg>,
+) -> Result<TriggersView, String> {
+    let catalog = state.catalog()?;
+    let edits = rules
+        .iter()
+        .map(|r| {
+            let rule = match r.rule.as_ref().map(json_to_lua) {
+                None => None,
+                Some(Value::Table(t)) => Some(t),
+                Some(_) => return Err("a trigger rule must be an object".to_owned()),
+            };
+            Ok(dcs_repo::triggers::RuleEdit { from: r.from, rule })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    with_doc(state, |doc| {
+        doc.edit_files(label, |repo| {
+            dcs_repo::triggers::update(repo, &edits).map_err(|e| e.to_string())
+        })?;
+        triggers_view(doc, &catalog)
+    })
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateView {
+    /// `repo` or `library`.
+    pub source: String,
+    /// Repository path, or the file's path in the library.
+    pub path: String,
+    pub name: String,
+    pub description: String,
+    pub side: String,
+    pub country: String,
+    pub groups: Vec<TemplateGroupView>,
+    /// Why the file cannot be used.
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct TemplateGroupView {
+    pub name: String,
+    pub category: String,
+    /// Unit types and their positions relative to the origin: east, north.
+    pub units: Vec<(String, f64, f64)>,
+    /// The route relative to the origin: east, north.
+    pub route: Vec<(f64, f64)>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplatesView {
+    pub templates: Vec<TemplateView>,
+    /// Where the personal library is.
+    pub library: Option<String>,
+    pub state: Option<DocState>,
+}
+
+fn template_view(
+    source: &str,
+    path: String,
+    t: std::result::Result<dcs_repo::templates::Template, String>,
+) -> TemplateView {
+    match t {
+        Ok(t) => TemplateView {
+            source: source.to_owned(),
+            path,
+            name: t.name.clone(),
+            description: t.description.clone(),
+            side: t.side.clone(),
+            country: t.country.clone(),
+            groups: t
+                .groups
+                .iter()
+                .map(|(c, g)| TemplateGroupView {
+                    name: g.name.clone(),
+                    category: c.key().to_owned(),
+                    units: g
+                        .units
+                        .iter()
+                        .map(|u| (u.type_name.clone(), u.y, u.x))
+                        .collect(),
+                    route: g
+                        .route
+                        .as_ref()
+                        .map(|r| r.points.iter().map(|p| (p.y, p.x)).collect())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => TemplateView {
+            source: source.to_owned(),
+            name: path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned(),
+            path,
+            description: String::new(),
+            side: String::new(),
+            country: String::new(),
+            groups: Vec::new(),
+            error: Some(e),
+        },
+    }
+}
+
+pub fn templates_view(state: &AppState) -> TemplatesView {
+    let mut templates = Vec::new();
+    let doc_state = with_doc(state, |doc| {
+        for (path, t) in dcs_repo::templates::in_repo(doc.repo()) {
+            templates.push(template_view("repo", path, t));
+        }
+        Ok(doc_state(doc))
+    })
+    .ok();
+    let dir = dcs_repo::templates::library_dir();
+    if let Some(dir) = &dir {
+        for (path, t) in dcs_repo::templates::in_dir(dir) {
+            templates.push(template_view(
+                "library",
+                path.to_string_lossy().into_owned(),
+                t,
+            ));
+        }
+    }
+    TemplatesView {
+        templates,
+        library: dir.map(|d| d.to_string_lossy().into_owned()),
+        state: doc_state,
+    }
+}
+
+/// Reads a template from the repository or the library.
+pub fn load_template(
+    state: &AppState,
+    source: &str,
+    path: &str,
+) -> Result<dcs_repo::templates::Template, String> {
+    let text = match source {
+        "repo" => with_doc(state, |doc| {
+            Ok(doc.repo().text(path).map_err(|e| e.to_string())?.to_owned())
+        })?,
+        "library" => {
+            let dir =
+                dcs_repo::templates::library_dir().ok_or("no folder for the template library")?;
+            let p = PathBuf::from(path);
+            if !p.starts_with(&dir) {
+                return Err(format!("{path} is not in the template library"));
+            }
+            std::fs::read_to_string(&p).map_err(|e| format!("{path}: {e}"))?
+        }
+        other => return Err(format!("unknown template place {other}")),
+    };
+    dcs_repo::templates::Template::parse(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Writes a template to the repository (an undoable edit) or the library.
+pub fn store_template(
+    state: &AppState,
+    t: &dcs_repo::templates::Template,
+    to: &str,
+    replace: bool,
+) -> Result<(), String> {
+    let file = dcs_repo::templates::file_name(&t.name);
+    let exists = |taken: bool| {
+        if taken && !replace {
+            Err(format!(
+                "EXISTS: a template named {} exists already",
+                t.name
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match to {
+        "repo" => with_doc(state, |doc| {
+            let path = format!("{}/{file}", dcs_repo::templates::DIR);
+            exists(doc.repo().get(&path).is_some())?;
+            doc.edit_files(format!("Save template {}", t.name), |repo| {
+                repo.insert(path, t.to_text().into_bytes());
+                Ok(())
+            })
+        }),
+        "library" => {
+            let dir =
+                dcs_repo::templates::library_dir().ok_or("no folder for the template library")?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = dir.join(file);
+            exists(path.exists())?;
+            std::fs::write(&path, t.to_text()).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        other => Err(format!("unknown template place {other}")),
+    }
+}
+
+/// The templates of the mission's repository and of the personal library.
+pub fn templates(state: &AppState) -> TemplatesView {
+    templates_view(state)
+}
+
+/// Saves group `file` (with the groups of its side within `radius` metres)
+/// as template `name`, in the repository or the library.
+#[allow(clippy::too_many_arguments)]
+pub fn save_template(
+    state: &AppState,
+    file: String,
+    radius: f64,
+    name: String,
+    description: String,
+    to: String,
+    replace: bool,
+) -> Result<TemplatesView, String> {
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err("a template needs a name".to_owned());
+    }
+    let (side, dir, origin, groups) = with_doc(state, |doc| doc.template_groups(&file, radius))?;
+    // The country's own name, not its folder.
+    let country = with_doc(state, |doc| {
+        Ok(doc
+            .countries()
+            .into_iter()
+            .find(|(s, c)| {
+                *s == side
+                    && dcs_repo::collision_key(&dcs_repo::sanitize(c))
+                        == dcs_repo::collision_key(&dir)
+            })
+            .map(|(_, c)| c)
+            .unwrap_or(dir.clone()))
+    })?;
+    let t =
+        dcs_repo::templates::Template::new(&name, &description, &side, &country, &groups, origin);
+    store_template(state, &t, &to, replace)?;
+    Ok(templates_view(state))
+}
+
+/// Deletes a template: from the repository as an undoable edit, from the
+/// library for good.
+pub fn delete_template(
+    state: &AppState,
+    source: String,
+    path: String,
+) -> Result<TemplatesView, String> {
+    let t = load_template(state, &source, &path).ok();
+    let label = format!(
+        "Delete template {}",
+        t.as_ref().map_or(path.as_str(), |t| t.name.as_str())
+    );
+    match source.as_str() {
+        "repo" => with_doc(state, |doc| {
+            doc.edit_files(label, |repo| {
+                repo.remove(&path)
+                    .ok_or_else(|| format!("no template {path}"))?;
+                Ok(())
+            })
+        })?,
+        "library" => {
+            load_template(state, &source, &path)?;
+            std::fs::remove_file(&path).map_err(|e| format!("{path}: {e}"))?;
+        }
+        other => return Err(format!("unknown template place {other}")),
+    }
+    Ok(templates_view(state))
+}
+
+/// Copies a template from the repository to the library or back.
+pub fn copy_template(
+    state: &AppState,
+    source: String,
+    path: String,
+    to: String,
+    replace: bool,
+) -> Result<TemplatesView, String> {
+    let t = load_template(state, &source, &path)?;
+    store_template(state, &t, &to, replace)?;
+    Ok(templates_view(state))
+}
+
+/// Places a template with its origin at (`east`, `north`) for `country` of
+/// `side`.
+#[allow(clippy::too_many_arguments)]
+pub fn place_template(
+    state: &AppState,
+    source: String,
+    path: String,
+    side: String,
+    country: String,
+    east: f64,
+    north: f64,
+    turn: f64,
+) -> Result<EditResult, String> {
+    let t = load_template(state, &source, &path)?;
+    let c = state.catalog()?;
+    let missing: Vec<String> = t
+        .groups
+        .iter()
+        .flat_map(|(_, g)| g.units.iter())
+        .filter(|u| c.has(&country, &u.type_name) == Some(false))
+        .map(|u| u.type_name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{country} does not have {} (DCS would leave them out)",
+            missing.join(", ")
+        ));
+    }
+    let theatre = with_doc(state, |doc| Ok(doc.theatre.clone()))?;
+    let ground = state
+        .terrain(&theatre)
+        .ok()
+        .and_then(|t| t.height(north, east).ok().flatten());
+    with_doc(state, |doc| {
+        let id = c.countries.iter().find(|k| k.name == country).map(|k| k.id);
+        let files = doc.place_template(&t, &side, &country, id, north, east, turn, ground)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// Most cells along one side of a viewshed.
+const MAX_VIEWSHED_CELLS: f64 = 1201.0;
+
+/// Line of sight from a point (`east`, `north`): which terrain within
+/// `radius` can be seen from `eye` metres above the ground, for targets
+/// `target` metres above the ground. `curvature`: refraction factor (1, or
+/// 4/3 for radar), or none for a flat earth.
+///
+/// Binary, little-endian: u32 n, f64 step, f64 north and f64 east of cell
+/// (0, 0) (the north-west corner), f64 eye height above sea level, f64
+/// ground height at the observer; then n x n f32 ground heights (NaN: no
+/// data), n x n u8 visibility (0 hidden, 1 visible, 2 outside) and n x n u8
+/// surface codes, rows from north to south.
+#[allow(clippy::too_many_arguments)]
+pub fn line_of_sight(
+    state: &AppState,
+    theatre: String,
+    east: f64,
+    north: f64,
+    eye: f64,
+    target: f64,
+    radius: f64,
+    curvature: Option<f64>,
+) -> Result<Vec<u8>, String> {
+    let terrain = state.terrain(&theatre)?;
+    {
+        let radius = radius.clamp(500.0, 150_000.0);
+        let finest = terrain
+            .index_at(north, east, 0.0)
+            .map(|i| terrain.specs()[i].step)
+            .ok_or("no terrain data here")?;
+        let step = finest.max(2.0 * radius / MAX_VIEWSHED_CELLS).ceil();
+        let v = dcs_terrain::los::viewshed(
+            &terrain,
+            &dcs_terrain::los::Params {
+                x: north,
+                z: east,
+                eye,
+                target,
+                radius,
+                step,
+                curvature,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let ground = v.eye - eye;
+        let cells = v.n * v.n;
+        let mut out = Vec::with_capacity(44 + cells * 6);
+        out.extend((v.n as u32).to_le_bytes());
+        for f in [v.step, v.x0, v.z0, v.eye, ground] {
+            out.extend(f.to_le_bytes());
+        }
+        for h in &v.heights {
+            out.extend(h.to_le_bytes());
+        }
+        out.extend(&v.visible);
+        out.extend(&v.surface);
+        Ok(out)
+    }
+}
+
+/// A road or railway: points `[east, north]`.
+#[derive(Serialize, Debug)]
+pub struct LineView {
+    pub rail: bool,
+    pub path: Vec<[f64; 2]>,
+}
+
+/// A map object: footprint corners `[east, north]` (a small square if DCS
+/// gives no size).
+#[derive(Serialize, Debug)]
+pub struct MapObjectView {
+    pub id: u64,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub east: f64,
+    pub north: f64,
+    pub life: f32,
+    pub outline: Vec<[f64; 2]>,
+}
+
+#[derive(Serialize, Debug, Default)]
+pub struct FeaturesView {
+    pub lines: Vec<LineView>,
+    pub objects: Vec<MapObjectView>,
+    /// More objects in the area than were sent.
+    pub truncated: bool,
+    /// The map has feature data at all.
+    pub available: bool,
+}
+
+/// Most map objects per query.
+const MAX_OBJECTS: usize = 30_000;
+
+/// Roads and railways in an area (simplified to `tolerance` metres), and
+/// with `objects` its map objects.
+#[allow(clippy::too_many_arguments)]
+// Async: off the UI thread (the first query of a map loads its features).
+pub fn map_features(
+    state: &AppState,
+    theatre: String,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    tolerance: f64,
+    objects: bool,
+) -> Result<FeaturesView, String> {
+    let f = state.features(&theatre)?;
+    let mut view = FeaturesView {
+        available: !f.features.lines.is_empty() || !f.features.objects.is_empty(),
+        ..Default::default()
+    };
+    for (l, b) in f.features.lines.iter().zip(&f.bounds) {
+        if b[2] < south || b[0] > north || b[3] < west || b[1] > east {
+            continue;
+        }
+        let pts = dcs_terrain::features::simplify(&l.points, tolerance.max(0.0));
+        view.lines.push(LineView {
+            rail: l.kind == dcs_terrain::features::LineKind::Railway,
+            path: pts.iter().map(|&(x, z)| [z, x]).collect(),
+        });
+    }
+    if objects {
+        for o in &f.features.objects {
+            if o.x < south || o.x > north || o.z < west || o.z > east {
+                continue;
+            }
+            if view.objects.len() >= MAX_OBJECTS {
+                view.truncated = true;
+                break;
+            }
+            let t = &f.features.types[o.kind];
+            let [x0, z0, x1, z1] = t.footprint().unwrap_or([-2.0, -2.0, 2.0, 2.0]);
+            let (s, c) = (o.heading as f64).sin_cos();
+            // Corners in the object's axes (x forward, z right) onto the map.
+            let corner = |fx: f32, rz: f32| {
+                let (fx, rz) = (fx as f64, rz as f64);
+                [o.z + fx * s + rz * c, o.x + fx * c - rz * s]
+            };
+            view.objects.push(MapObjectView {
+                id: o.id,
+                type_name: t.name.clone(),
+                east: o.z,
+                north: o.x,
+                life: t.life,
+                outline: vec![
+                    corner(x0, z0),
+                    corner(x1, z0),
+                    corner(x1, z1),
+                    corner(x0, z1),
+                ],
+            });
+        }
+    }
+    Ok(view)
+}
+
+pub fn terrain_info(state: &AppState, theatre: String) -> Result<TerrainView, String> {
+    let mut view = terrain_view(&*state.terrain(&theatre)?);
+    if let Some(root) = &state.cache_root {
+        let sizes = dcs_terrain::cache::Cache::new(root)
+            .aircraft()
+            .map_err(|e| e.to_string())?;
+        view.aircraft = aircraft_sizes(&sizes);
+    }
+    Ok(view)
+}
+
+pub fn terrain_height(
+    state: &AppState,
+    theatre: String,
+    east: f64,
+    north: f64,
+) -> Result<Option<HeightView>, String> {
+    let t = state.terrain(&theatre)?;
+    let grid = t.grid_at(north, east).map_err(|e| e.to_string())?;
+    Ok(grid.and_then(|g| {
+        Some(HeightView {
+            height: g.height(north, east)?,
+            surface: format!("{:?}", g.surface(north, east)?),
+            step: g.spec.step,
+        })
+    }))
+}
+
+/// Parses `/<theatre>/<west>/<south>/<east>/<north>/<width>/<height>`.
+pub fn parse_tile_path(path: &str) -> Option<(String, [f64; 4], usize, usize)> {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let [theatre, w, s, e, n, width, height] = parts[..] else {
+        return None;
+    };
+    let f = |v: &str| v.parse::<f64>().ok().filter(|v| v.is_finite());
+    let bbox = [f(w)?, f(s)?, f(e)?, f(n)?];
+    let size = |v: &str| {
+        v.parse::<usize>()
+            .ok()
+            .filter(|&v| (1..=render::MAX_SIZE).contains(&v))
+    };
+    if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
+        return None;
+    }
+    Some((theatre.to_owned(), bbox, size(width)?, size(height)?))
+}
+
+/// A map image for a tile path: HTTP status, content type, body.
+pub fn tile_response(state: &AppState, path: &str) -> (u16, &'static str, Vec<u8>) {
+    let respond = |status: u16, mime: &'static str, body: Vec<u8>| (status, mime, body);
+    // `/forest/<tile>`, `/towns/<tile>`: overlays; else the terrain.
+    let (layer, path) = if let Some(rest) = path.strip_prefix("/forest") {
+        ("forest", rest)
+    } else if let Some(rest) = path.strip_prefix("/towns") {
+        ("towns", rest)
+    } else {
+        ("terrain", path)
+    };
+    let Some((theatre, bbox, w, h)) = parse_tile_path(path) else {
+        return respond(400, "text/plain", b"bad tile path".to_vec());
+    };
+    let result = if layer == "forest" {
+        state
+            .forest(&theatre)
+            .map(|f| render::render_forest(&f.trees, f.cover.as_ref(), bbox, w, h))
+    } else if layer == "towns" {
+        state
+            .towns(&theatre)
+            .map(|t| render::render_towns(&t, bbox, w, h))
+    } else {
+        state
+            .terrain(&theatre)
+            .and_then(|t| render::render(&t, bbox, w, h).map_err(|e| e.to_string()))
+    };
+    match result {
+        Ok(rgba) => respond(200, "image/png", render::png(&rgba, w, h)),
+        Err(e) => respond(500, "text/plain", e.into_bytes()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_json_round_trip() {
+        let lua = dcs_lua::parse_value(
+            r#"{ qnh = 760.5, season = { temperature = 20 }, fog2 = { mode = 4, manual = { { time = 0, visibility = 1000, thickness = 100 } } }, enable_dust = false, halo = { preset = "off" } }"#,
+        )
+        .unwrap();
+        let json = lua_to_json(&lua);
+        assert_eq!(json["fog2"]["manual"][0]["visibility"], 1000);
+        assert!(json_to_lua(&json).semantic_eq(&lua));
+    }
+
+    #[test]
+    fn tile_paths() {
+        assert_eq!(
+            parse_tile_path("/Caucasus/-10/20.5/30/40/256/128"),
+            Some(("Caucasus".to_owned(), [-10.0, 20.5, 30.0, 40.0], 256, 128))
+        );
+        assert_eq!(parse_tile_path("/Caucasus/0/0/10/10/5000/10"), None);
+        assert_eq!(parse_tile_path("/Caucasus/10/0/0/10/256/256"), None);
+        assert_eq!(parse_tile_path("/Caucasus/0/0/10"), None);
+    }
+}
