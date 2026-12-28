@@ -37,6 +37,8 @@ pub struct AppState {
     features: Mutex<HashMap<String, Arc<MapFeatures>>>,
     /// Forest per map (land cover and DCS's single trees), loaded on first use.
     forests: Mutex<HashMap<String, Arc<Forest>>>,
+    /// Road and railway surfaces per map, opened on first use.
+    roads: Mutex<HashMap<String, Option<Arc<dcs_terrain::roads::RoadMap>>>>,
     /// Built-up density per map (from the map objects), made on first use.
     towns: Mutex<HashMap<String, Arc<dcs_terrain::objects::Density>>>,
     /// Latitude/longitude conversion per map, loaded on first use.
@@ -50,7 +52,8 @@ pub struct AppState {
 pub struct Forest {
     /// DCS's single trees per 100 m cell (map objects).
     pub trees: dcs_terrain::objects::Density,
-    /// Tree cover from ESA WorldCover.
+    /// Tree cover: the map's own forests if read (`dcsm terrain read`), else
+    /// from ESA WorldCover.
     pub cover: Option<dcs_terrain::landcover::LandCover>,
 }
 
@@ -77,6 +80,7 @@ impl AppState {
             catalog: Mutex::new(None),
             features: Mutex::new(HashMap::new()),
             forests: Mutex::new(HashMap::new()),
+            roads: Mutex::new(HashMap::new()),
             towns: Mutex::new(HashMap::new()),
             geos: Mutex::new(HashMap::new()),
             last_import: Mutex::new(None),
@@ -143,6 +147,23 @@ impl AppState {
         Ok(towns)
     }
 
+    /// Road and railway surfaces, if read from the map's files.
+    pub fn roads(&self, theatre: &str) -> Result<Option<Arc<dcs_terrain::roads::RoadMap>>, String> {
+        let mut all = self.roads.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = all.get(theatre) {
+            return Ok(r.clone());
+        }
+        let r = match &self.cache_root {
+            Some(root) => dcs_terrain::cache::Cache::new(root)
+                .roads(theatre)
+                .map_err(|e| e.to_string())?
+                .map(Arc::new),
+            None => None,
+        };
+        all.insert(theatre.to_owned(), r.clone());
+        Ok(r)
+    }
+
     pub fn forest(&self, theatre: &str) -> Result<Arc<Forest>, String> {
         let mut all = self.forests.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(f) = all.get(theatre) {
@@ -156,7 +177,10 @@ impl AppState {
                     trees: counts
                         .map(|c| dcs_terrain::objects::Density::trees(&c))
                         .unwrap_or_default(),
-                    cover: cache.landcover(theatre).map_err(|e| e.to_string())?,
+                    cover: match cache.dcs_forest(theatre).map_err(|e| e.to_string())? {
+                        Some(own) => Some(own),
+                        None => cache.landcover(theatre).map_err(|e| e.to_string())?,
+                    },
                 }
             }
             None => Forest::default(),
@@ -326,6 +350,9 @@ pub struct TerrainView {
     pub airbases: Vec<AirbaseView>,
     /// Aircraft sizes by type (from the dcsm hook; the same for all maps).
     pub aircraft: HashMap<String, SizeView>,
+    /// The forests are the map's own, not from ESA WorldCover (whose credit
+    /// must be shown).
+    pub own_forest: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -377,7 +404,9 @@ pub struct AirbaseView {
     pub north: f64,
     pub height: f64,
     pub runways: Vec<RunwayView>,
-    /// Parking stands with names (from the dcsm hook).
+    /// Centre lines of the taxiways, east and north.
+    pub taxiways: Vec<Vec<[f64; 2]>>,
+    /// Parking stands with names (from the map's files or the dcsm hook).
     pub parking: Vec<StandView>,
 }
 
@@ -587,6 +616,19 @@ pub fn terrain_view(terrain: &Terrain) -> TerrainView {
             east: num(a, "z"),
             north: num(a, "x"),
             height: num(a, "y"),
+            taxiways: a
+                .get("taxiways")
+                .and_then(Value::as_table)
+                .map(|t| {
+                    t.sequence()
+                        .filter_map(Value::as_table)
+                        .map(|line| {
+                            let v: Vec<f64> = line.sequence().filter_map(Value::as_f64).collect();
+                            v.chunks_exact(2).map(|p| [p[1], p[0]]).collect()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             runways: a
                 .get("runways")
                 .and_then(Value::as_table)
@@ -612,6 +654,7 @@ pub fn terrain_view(terrain: &Terrain) -> TerrainView {
         grids,
         airbases,
         aircraft: HashMap::new(),
+        own_forest: false,
     }
 }
 
@@ -2239,6 +2282,9 @@ pub struct FeaturesView {
     pub available: bool,
 }
 
+/// Smaller roads are left out with a tolerance (metres) above this.
+const MINOR_ROADS: f64 = 60.0;
+
 /// Most map objects per query.
 const MAX_OBJECTS: usize = 60_000;
 
@@ -2263,6 +2309,10 @@ pub fn map_features(
     };
     for (l, b) in f.features.lines.iter().zip(&f.bounds) {
         if b[2] < south || b[0] > north || b[3] < west || b[1] > east {
+            continue;
+        }
+        // Farm tracks and ramps only from about 60 m per pixel.
+        if l.minor && tolerance > MINOR_ROADS {
             continue;
         }
         // Pieces shorter than about two pixels cannot be seen.
@@ -2432,6 +2482,7 @@ pub fn terrain_info(state: &AppState, theatre: String) -> Result<TerrainView, St
             .aircraft()
             .map_err(|e| e.to_string())?;
         view.aircraft = aircraft_sizes(&sizes);
+        view.own_forest = dcs_terrain::cache::Cache::new(root).has_dcs_forest(&theatre);
     }
     Ok(view)
 }
@@ -2475,9 +2526,11 @@ pub fn parse_tile_path(path: &str) -> Option<(String, [f64; 4], usize, usize)> {
 /// A map image for a tile path: HTTP status, content type, body.
 pub fn tile_response(state: &AppState, path: &str) -> (u16, &'static str, Vec<u8>) {
     let respond = |status: u16, mime: &'static str, body: Vec<u8>| (status, mime, body);
-    // `/forest/<tile>`, `/towns/<tile>`: overlays; else the terrain.
+    // `/forest/<tile>`, `/roads/<tile>`, `/towns/<tile>`: overlays; else the terrain.
     let (layer, path) = if let Some(rest) = path.strip_prefix("/forest") {
         ("forest", rest)
+    } else if let Some(rest) = path.strip_prefix("/roads") {
+        ("roads", rest)
     } else if let Some(rest) = path.strip_prefix("/towns") {
         ("towns", rest)
     } else {
@@ -2490,6 +2543,10 @@ pub fn tile_response(state: &AppState, path: &str) -> (u16, &'static str, Vec<u8
         state
             .forest(&theatre)
             .map(|f| render::render_forest(&f.trees, f.cover.as_ref(), bbox, w, h))
+    } else if layer == "roads" {
+        state
+            .roads(&theatre)
+            .and_then(|r| render::render_roads(r.as_deref(), bbox, w, h).map_err(|e| e.to_string()))
     } else if layer == "towns" {
         state
             .towns(&theatre)

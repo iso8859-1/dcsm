@@ -298,6 +298,7 @@ export function MapView(props: {
       ),
     [terrain],
   );
+  const taxiways = useMemo(() => (terrain?.airbases ?? []).flatMap((a) => a.taxiways), [terrain]);
   const airfields = useMemo(() => (terrain?.airbases ?? []).filter((a) => a.category === 0), [terrain]);
   const pads = useMemo(() => (terrain?.airbases ?? []).filter((a) => a.category !== 0), [terrain]);
   const stands = useMemo<StandPoint[]>(() => {
@@ -392,7 +393,7 @@ export function MapView(props: {
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
 
   // Map images in tiles: the terrain, and the overlays over it.
-  const imageTiles = (layer: "terrain" | "forest" | "towns") =>
+  const imageTiles = (layer: "terrain" | "forest" | "towns" | "roads") =>
     new TileLayer<ImageBitmap | null>({
       id: `${layer}-${theatre}`,
       tileSize: 256,
@@ -434,6 +435,9 @@ export function MapView(props: {
     terrain && extent && imageTiles("terrain"),
     props.showForest && extent && imageTiles("forest"),
     props.showTowns && extent && imageTiles("towns"),
+    // Road surfaces from the map's files, under the lines: also the small
+    // roads the lines miss.
+    props.showRoads && extent && imageTiles("roads"),
     props.showRoads &&
       new PathLayer<api.FeatureLine>({
         id: "roads",
@@ -461,6 +465,19 @@ export function MapView(props: {
         stroked: true,
         pickable: true,
       }),
+    new PathLayer<[number, number][]>({
+      id: "taxiways",
+      // Below a pixel wide when zoomed out further.
+      data: zoom > -5 ? taxiways : [],
+      getPath: (d) => d,
+      // In metres; the files have the largest span allowed, not the width.
+      getWidth: 15,
+      widthUnits: "common",
+      widthMinPixels: 1,
+      getColor: [95, 95, 102],
+      jointRounded: true,
+      capRounded: true,
+    }),
     new PathLayer<RunwayLine>({
       id: "runways",
       data: runways,

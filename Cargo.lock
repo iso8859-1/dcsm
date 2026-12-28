@@ -729,6 +729,7 @@ dependencies = [
  "dcs-lua",
  "dcs-miz",
  "flate2",
+ "memchr",
  "tiff",
 ]
 

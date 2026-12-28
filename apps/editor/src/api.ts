@@ -123,7 +123,9 @@ export interface Airbase {
   north: number;
   height: number;
   runways: Runway[];
-  /// Parking stands with names (from the dcsm hook).
+  /// Centre lines of the taxiways.
+  taxiways: [number, number][][];
+  /// Parking stands with names (from the map's files or the dcsm hook).
   parking: Stand[];
 }
 
@@ -255,6 +257,8 @@ export interface TerrainInfo {
   airbases: Airbase[];
   /// Aircraft sizes by type (from the dcsm hook; the same for all maps).
   aircraft: Record<string, AircraftSize>;
+  /// The forests are the map's own, not from ESA WorldCover.
+  own_forest: boolean;
 }
 
 export interface Height {
@@ -449,7 +453,7 @@ export function terrainImageUrl(
   [west, south, east, north]: number[],
   width: number,
   height: number,
-  layer: "terrain" | "forest" | "towns" = "terrain",
+  layer: "terrain" | "forest" | "towns" | "roads" = "terrain",
 ): string {
   const base = navigator.userAgent.includes("Windows")
     ? "http://terrain.localhost"

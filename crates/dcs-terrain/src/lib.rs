@@ -1,11 +1,12 @@
 //! DCS terrain data, sampled by the user's own DCS.
 //!
-//! The terrain files of DCS are proprietary (and partly encrypted), so dcsm
-//! does not read them. Instead it generates *export missions*: ordinary
-//! missions whose script samples heights and surface types with the DCS
-//! scripting API (`land.getHeight`, `land.getSurfaceType`) and writes them to a
-//! file. `dcsm terrain import` collects those files into a local cache, and
-//! [`Terrain`] answers queries from it.
+//! Two sources fill a local cache, and [`Terrain`] answers queries from it:
+//!
+//! - *export missions*: ordinary missions whose script samples heights,
+//!   surface types, airfields and map objects with the DCS scripting API and
+//!   writes them to a file, collected by `dcsm terrain import`;
+//! - the map's own files in the user's DCS install (`dcsm terrain read`):
+//!   heights, road surfaces, forests and object sizes, without running DCS.
 //!
 //! - [`export`]: export missions (one overview per map, then area tiles at a
 //!   chosen resolution);
@@ -16,10 +17,15 @@
 //! - [`objects`]: all map objects by id (trees too), counted per cell;
 //! - [`geo`]: DCS's conversion between map coordinates and latitude/longitude;
 //! - [`landcover`]: forests from ESA WorldCover, per 50 m cell;
+//! - [`landscape`]: the container of DCS's terrain files, and where they are;
+//! - [`mesh`]: heights, road surfaces and forests from the ground mesh;
+//! - [`roads`]: road and railway surfaces at 10 m;
+//! - [`scene`]: sizes of map objects;
 //! - [`Terrain`]: height and surface at a point, from the finest grid there.
 //!
 //! Coordinates are DCS map coordinates in metres: `x` north, `z` east.
 
+pub mod airfields;
 pub mod cache;
 pub mod export;
 pub mod features;
@@ -27,8 +33,14 @@ pub mod file;
 pub mod geo;
 mod grid;
 pub mod landcover;
+pub mod landscape;
 pub mod los;
+pub mod mesh;
+pub mod models;
 pub mod objects;
+pub mod roadnet;
+pub mod roads;
+pub mod scene;
 mod terrain;
 pub mod water;
 

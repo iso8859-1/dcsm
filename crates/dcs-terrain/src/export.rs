@@ -90,6 +90,9 @@ pub struct ExportSpec {
     /// second tracks). DCS's route search is slow on large maps (Cold War
     /// Germany: 30 to 1000 ms a route), where this doubles the time.
     pub fine_roads: bool,
+    /// With features: roads and railways at all (not if they were read from
+    /// the map's files, see [`crate::roadnet`]).
+    pub roads: bool,
 }
 
 /// Map objects by id: the end of the id range looked up, the cell size of
@@ -165,6 +168,7 @@ impl ExportSpec {
             airbases: true,
             features: false,
             fine_roads: false,
+            roads: false,
         }
     }
 
@@ -193,6 +197,7 @@ impl ExportSpec {
             airbases: false,
             features: false,
             fine_roads: false,
+            roads: false,
         }
     }
 
@@ -218,6 +223,7 @@ impl ExportSpec {
             airbases: false,
             features: false,
             fine_roads: false,
+            roads: false,
         }
     }
 
@@ -240,6 +246,7 @@ impl ExportSpec {
             airbases: false,
             features: false,
             fine_roads: false,
+            roads: false,
         }
     }
 
@@ -258,6 +265,7 @@ impl ExportSpec {
             airbases: false,
             features: true,
             fine_roads: true,
+            roads: true,
         }
     }
 
@@ -276,12 +284,18 @@ impl ExportSpec {
             airbases: false,
             features: false,
             fine_roads: false,
+            roads: false,
         }
     }
 
     /// Expected run time in seconds, if known (not for a discovering overview).
     pub fn estimated_seconds(&self) -> Option<f64> {
         match &self.area {
+            // Without roads mostly water: every 100 m, then at 10 m along it.
+            Area::Grid(g) if self.features && !self.roads => {
+                let cells = |n: usize| (n - 1) as f64 * g.step / 100.0;
+                Some(2.0 * cells(g.nx) * cells(g.nz) / SAMPLES_PER_SECOND)
+            }
             Area::Grid(g) if self.features => {
                 Some((g.nx - 1) as f64 * (g.nz - 1) as f64 * SECONDS_PER_FEATURE_CELL)
             }
@@ -380,6 +394,7 @@ impl ExportSpec {
         if self.features {
             t.insert("features", Value::Bool(true));
             t.insert("fine_roads", Value::Bool(self.fine_roads));
+            t.insert("roads", Value::Bool(self.roads));
         }
         t
     }

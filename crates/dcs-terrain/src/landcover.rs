@@ -5,8 +5,8 @@
 //!
 //! DCS's forests are not map objects (only single trees in towns, along
 //! roads and fields are, see [`crate::objects`]), and mission scripts cannot
-//! read them; DCS's maps follow the real landscape, so its forests largely
-//! match the real ones.
+//! read them. The map's own come from its files ([`crate::mesh`]); without
+//! those, the real ones are a stand-in.
 //!
 //! WorldCover comes in GeoTIFF tiles of 3 x 3 degrees (36000 x 36000 pixels
 //! of 1/12000 degree, class 10 = tree cover), in 1024-pixel chunks.
@@ -25,7 +25,7 @@ pub const ATTRIBUTION: &str = "Forests: © ESA WorldCover project 2021 / Contain
 /// Cell size in metres.
 pub const CELL: f64 = 50.0;
 /// Cells per block side (blocks without trees are not stored).
-const BLOCK: i32 = 64;
+pub(crate) const BLOCK: i32 = 64;
 /// Coarser levels: each 4 x 4 cells of the one before, averaged.
 const LEVELS: usize = 4;
 
@@ -258,7 +258,7 @@ pub struct LandCover {
 }
 
 impl LandCover {
-    fn new(blocks: HashMap<(i32, i32), Box<[u8]>>) -> LandCover {
+    pub(crate) fn new(blocks: HashMap<(i32, i32), Box<[u8]>>) -> LandCover {
         let mut coarse = HashMap::new();
         for (&key, cells) in &blocks {
             let mut prev: Vec<f32> = cells.iter().map(|&v| v as f32 / 255.0).collect();
@@ -326,10 +326,21 @@ impl LandCover {
 }
 
 const FILE: &str = "landcover.bin.z";
+/// The forests of the map itself, from its ground mesh ([`crate::mesh`]).
+const DCS_FILE: &str = "forest.bin.z";
 
 /// Stores a map's tree cover (replacing an earlier one): per block its
 /// indices (i32, i32) and 64 x 64 bytes, zlib.
 pub fn store(dir: &Path, cover: &LandCover) -> Result<()> {
+    store_as(dir, FILE, cover)
+}
+
+/// Stores the map's own forests.
+pub fn store_dcs(dir: &Path, cover: &LandCover) -> Result<()> {
+    store_as(dir, DCS_FILE, cover)
+}
+
+fn store_as(dir: &Path, file: &str, cover: &LandCover) -> Result<()> {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     let mut keys: Vec<_> = cover.blocks.keys().copied().collect();
     keys.sort();
@@ -339,13 +350,27 @@ pub fn store(dir: &Path, cover: &LandCover) -> Result<()> {
         z.write_all(&cover.blocks[&key])?;
     }
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(FILE), z.finish()?)?;
+    std::fs::write(dir.join(file), z.finish()?)?;
     Ok(())
 }
 
 /// A map's stored tree cover, if any.
 pub fn load(dir: &Path) -> Result<Option<LandCover>> {
-    let file = match std::fs::File::open(dir.join(FILE)) {
+    load_from(dir, FILE)
+}
+
+/// Whether the map's own forests are stored.
+pub fn has_dcs(dir: &Path) -> bool {
+    dir.join(DCS_FILE).is_file()
+}
+
+/// The map's own forests, if read.
+pub fn load_dcs(dir: &Path) -> Result<Option<LandCover>> {
+    load_from(dir, DCS_FILE)
+}
+
+fn load_from(dir: &Path, name: &str) -> Result<Option<LandCover>> {
+    let file = match std::fs::File::open(dir.join(name)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
@@ -354,7 +379,7 @@ pub fn load(dir: &Path) -> Result<Option<LandCover>> {
     flate2::read::ZlibDecoder::new(file).read_to_end(&mut data)?;
     let size = 8 + (BLOCK * BLOCK) as usize;
     if data.len() % size != 0 {
-        return Err(invalid(format!("{FILE}: damaged")));
+        return Err(invalid(format!("{name}: damaged")));
     }
     let blocks = data
         .chunks_exact(size)

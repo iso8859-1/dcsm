@@ -275,8 +275,27 @@ import` then prints how well each curvature model agrees with it.
 
 ## Terrain data
 
-DCS terrain files are proprietary (partly encrypted) and the licence forbids
-reverse engineering them, so dcsm lets DCS itself sample its terrain:
+`dcsm terrain read Caucasus` reads heights, roads and railways, forests
+and the map objects with their ids from the map's files in the DCS install, in
+about a minute (the ground mesh `.surface5`, the scene `.scn5` and the road network `.rn4`;
+nothing there is
+changed, and no map data comes with dcsm). Compared with DCS's own
+`land.getHeight` at some 190 million land points inside four maps, 106 differ by
+more than 1 m. It needs the overview (1. below) and does not replace exported
+heights. Of 10.75 million exported map objects on Caucasus and Cold War Germany,
+it finds all but 1,931 (vehicles and shelters that DCS adds on airfields; these
+stay as exported). In 37 sampled tiles of Cold War Germany, 99.9 % of the exported
+road points are within 10 m of its roads. The export missions leave roads out
+once they are read.
+
+It also reads runways, parking stands and taxiways (`AirfieldsTaxiways/*.rn4`)
+and adds them to the exported airfields, which alone have DCS's airfield ids.
+All 14,607 exported spots of four maps are there with the same number, within
+5 cm, and so are the stand names where the hook exported them (Caucasus).
+Runways are taken from the files: at airfields with several, DCS's
+`getRunways` mixes up their names, lengths and directions.
+
+Everything else DCS exports itself, by missions that sample its terrain:
 
 1. `dcsm terrain missions Caucasus` writes an *overview* mission to
    `Saved Games\DCS\Missions\dcsm-terrain\Caucasus`. Run it in DCS: it finds
@@ -315,8 +334,8 @@ reverse engineering them, so dcsm lets DCS itself sample its terrain:
    little below the lowest map object of the features export: lower ids are
    airfields and units, and reading some of those by id crashes DCS.
 6. DCS's forests are not map objects, and mission scripts cannot read them.
-   They follow the real landscape, so `dcsm terrain forest Caucasus` takes them
-   from ESA WorldCover (open land-cover data, 10 m): it downloads the tiles the
+   `dcsm terrain read` has them from the map's files. Without it,
+   `dcsm terrain forest Caucasus` takes tree cover from ESA WorldCover (open land-cover data, 10 m): it downloads the tiles the
    map needs (Caucasus: 17 tiles, 840 MB, kept in `%LOCALAPPDATA%\dcsm\worldcover`
    and only needed to run it again) and stores the tree cover of every 50 m
    cell (4 to 5 minutes). It places them with DCS's own conversion between
@@ -343,7 +362,9 @@ airfield data. It also writes the sizes of all aircraft types (span,
 length, height) from DCS's unit database, which import keeps for all maps,
 so that the editor only offers stands an aircraft fits on. The hook does
 nothing in other missions. Without it the overview mission says so at the
-end.
+end. `dcsm terrain read` adds missing stand names too, with the size in the
+stand type's name (on Caucasus DCS's own sizes are larger for some types); the
+sizes of the aircraft come only from the hook.
 
 Measured on Caucasus: DCS heights differ from real-world elevation data
 (Copernicus GLO-30) by a median of 3 m on flat ground but 20–30 m in mountains

@@ -4,6 +4,7 @@
 //! <root>/<theatre>/grids/overview.grid       (the latest overview)
 //! <root>/<theatre>/grids/<step>m_x<x0>_z<z0>_<nx>x<nz>.grid
 //! <root>/<theatre>/airbases.lua
+//! <root>/<theatre>/airfields.lua
 //! ```
 //!
 //! A `.grid` file: the magic `DCSMGRID`, format version (u32), `x0`, `z0`,
@@ -26,6 +27,8 @@ const MAGIC: &[u8; 8] = b"DCSMGRID";
 const VERSION: u32 = 1;
 const HEADER: usize = 8 + 4 + 3 * 8 + 2 * 4;
 const AIRBASES: &str = "airbases.lua";
+/// Airfields from the map's files, see [`crate::airfields`].
+const AIRFIELDS: &str = "airfields.lua";
 /// Aircraft sizes, the same for all maps: `<root>/aircraft.lua`.
 const AIRCRAFT: &str = "aircraft.lua";
 /// Unit types and countries from DCS, the same for all maps: `<root>/units.lua`.
@@ -197,6 +200,58 @@ impl Cache {
         crate::landcover::load(&theatre_dir(&self.root, theatre)?)
     }
 
+    /// Stores what a map's ground mesh covers: forests, road surfaces.
+    pub fn store_cover(&self, theatre: &str, cover: &crate::mesh::Cover) -> Result<()> {
+        let dir = theatre_dir(&self.root, theatre)?;
+        crate::landcover::store_dcs(&dir, &cover.forest)?;
+        crate::roads::store(&dir, &cover.roads)
+    }
+
+    /// The map's own forests, if read from its files.
+    pub fn dcs_forest(&self, theatre: &str) -> Result<Option<crate::landcover::LandCover>> {
+        crate::landcover::load_dcs(&theatre_dir(&self.root, theatre)?)
+    }
+
+    /// Whether the map's own forests are stored.
+    pub fn has_dcs_forest(&self, theatre: &str) -> bool {
+        theatre_dir(&self.root, theatre).is_ok_and(|d| crate::landcover::has_dcs(&d))
+    }
+
+    /// Road and railway surfaces of a map, if read from its files.
+    pub fn roads(&self, theatre: &str) -> Result<Option<crate::roads::RoadMap>> {
+        Ok(crate::roads::RoadMap::open(&theatre_dir(
+            &self.root, theatre,
+        )?))
+    }
+
+    /// Stores a height grid (replacing one of the same area and step).
+    pub fn store_grid(&self, theatre: &str, grid: &Grid) -> Result<()> {
+        let dir = theatre_dir(&self.root, theatre)?.join("grids");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(grid_file_name(&grid.spec)), encode_grid(grid)?)?;
+        Ok(())
+    }
+
+    /// Stores the sizes of a map's object types.
+    pub fn store_sizes(&self, theatre: &str, sizes: &crate::scene::Sizes) -> Result<()> {
+        crate::scene::store(&theatre_dir(&self.root, theatre)?, sizes)
+    }
+
+    /// Stores a map's roads and railways, read from its files.
+    pub fn store_lines(&self, theatre: &str, lines: &[crate::features::Line]) -> Result<()> {
+        crate::features::store_lines(&theatre_dir(&self.root, theatre)?, lines)
+    }
+
+    /// Whether a map's roads and railways were read from its files.
+    pub fn has_lines(&self, theatre: &str) -> bool {
+        theatre_dir(&self.root, theatre).is_ok_and(|d| crate::features::has_lines(&d))
+    }
+
+    /// Stores a map's objects, read from its files.
+    pub fn store_placed(&self, theatre: &str, f: &crate::features::Features) -> Result<()> {
+        crate::scene::store_objects(&theatre_dir(&self.root, theatre)?, f)
+    }
+
     /// Stores a map's object counts (replacing earlier ones).
     pub fn store_objects(&self, counts: &crate::objects::ObjectCounts) -> Result<()> {
         crate::objects::store(&theatre_dir(&self.root, &counts.theatre)?, counts)
@@ -212,7 +267,6 @@ impl Cache {
         crate::water::load(&theatre_dir(&self.root, theatre)?)
     }
 
-    /// The map features of a map, all tiles merged (empty without any).
     /// Whether a features tile of a map is stored.
     pub fn has_features_tile(&self, theatre: &str, area: &GridSpec) -> Result<bool> {
         Ok(crate::features::has_tile(
@@ -221,8 +275,22 @@ impl Cache {
         ))
     }
 
+    /// The map features of a map: all exported tiles merged, with the
+    /// objects of the map's files if read (empty without either).
     pub fn features(&self, theatre: &str) -> Result<crate::features::Features> {
-        crate::features::load(&theatre_dir(&self.root, theatre)?)
+        let dir = theatre_dir(&self.root, theatre)?;
+        let mut f = crate::features::load(&dir)?;
+        if let Some(placed) = crate::scene::load_objects(&dir)? {
+            f.use_placed(placed);
+        }
+        let sizes = crate::scene::load(&dir)?;
+        for t in &mut f.types {
+            if let Some(b) = sizes.get(&t.name.to_lowercase()) {
+                t.bounds = Some(*b);
+                t.exact = true;
+            }
+        }
+        Ok(f)
     }
 
     pub fn theatres(&self) -> Result<Vec<String>> {
@@ -282,9 +350,32 @@ impl Cache {
             .collect()
     }
 
-    /// The airfields of a theatre (empty if none were exported yet).
+    /// Stores the airfields read from a map's files.
+    pub fn store_airfields(
+        &self,
+        theatre: &str,
+        airfields: &[crate::airfields::Airfield],
+    ) -> Result<()> {
+        let dir = theatre_dir(&self.root, theatre)?;
+        std::fs::create_dir_all(&dir)?;
+        let list = Value::Table(Table::from_sequence(crate::airfields::to_values(airfields)));
+        let text = dcs_lua::write_chunk_repo([("airfields", &list)]);
+        Ok(std::fs::write(dir.join(AIRFIELDS), text)?)
+    }
+
+    /// The airfields of a theatre (empty if none were exported yet), with
+    /// what the map's files add to them.
     pub fn airbases(&self, theatre: &str) -> Result<Vec<Value>> {
-        let path = theatre_dir(&self.root, theatre)?.join(AIRBASES);
+        let mut list = self.list(theatre, AIRBASES, "airbases")?;
+        if !list.is_empty() {
+            crate::airfields::merge(&mut list, self.list(theatre, AIRFIELDS, "airfields")?);
+        }
+        Ok(list)
+    }
+
+    /// The list `name` in a Lua file of a theatre (empty without the file).
+    fn list(&self, theatre: &str, file: &str, name: &str) -> Result<Vec<Value>> {
+        let path = theatre_dir(&self.root, theatre)?.join(file);
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -294,7 +385,7 @@ impl Cache {
             dcs_lua::parse_chunk(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
         Ok(chunk
             .into_iter()
-            .find(|(n, _)| n == "airbases")
+            .find(|(n, _)| n == name)
             .and_then(|(_, v)| match v {
                 Value::Table(t) => Some(t.sequence().cloned().collect()),
                 _ => None,

@@ -1,11 +1,17 @@
 # Map data
 
 The editor draws the DCS map itself: terrain and water, roads and railways,
-buildings and towns, forests, airfields with their parking spots. DCS's map
-files cannot be read by other programs (and its licence forbids trying), so
-dcsm lets DCS export its own maps: you run a few special missions in DCS
-once per map, then import what they wrote. Maps rarely change, so this is
-work you do once (again after a DCS update that changes a map).
+buildings and towns, forests, airfields with their parking spots. The data
+comes from your own DCS in two ways:
+
+- **read from the map's files** (`dcsm terrain read`, about a minute): heights,
+  roads and railways, forests, trees, buildings, bridges and other map objects,
+  runways, taxiways and parking spots;
+- **exported by DCS** in a few special missions that you run once per map and
+  import: the list of airfields, water along rivers and shores.
+
+Maps rarely change, so this is work you do once (again after a DCS update that
+changes a map).
 
 All exports are kept in a local cache (`%LOCALAPPDATA%\dcsm\terrain`) and
 serve every mission on that map.
@@ -65,7 +71,34 @@ dcsm terrain import
 The import moves finished exports into the cache and deletes the export
 files. The editor now shows a coarse map with all airfields.
 
-### 2. Everything else, in one mission (hours, unattended)
+### 2. Heights, buildings, roads, forests (about a minute, without DCS)
+
+```
+dcsm terrain read Caucasus
+```
+
+This reads the map's files in your DCS install (found through the registry;
+else `--dcs <folder>`) and changes nothing there. It fills in the heights not
+exported yet, so the next step takes less time, and never replaces an export.
+`--step 50` gives finer heights (about four times the space).
+
+- Heights and surface types agree with what DCS reports. Only lakes are about
+  a metre too low, where there is no export: the files have the lake bed.
+- Roads and railways are DCS's own network, complete, and take the place of
+  exported ones. Farm tracks and ramps show when zoomed in.
+- Airfields get their taxiways, the right runways (DCS's export mixes them up
+  where there are several) and names and sizes of parking spots exported
+  without the hook.
+- The forests are the map's own and replace those of step 4.
+- Buildings, bridges and other map objects are the ones mission scripts can
+  find, with their DCS ids (for triggers), hit points and exact sizes. They
+  take the place of exported ones. Only a few vehicles and shelters that DCS
+  puts on airfields are not in the files; they come from step 3.
+
+The files' format is not documented. A DCS update may change it; the command
+then stops with an error, and the exports still work.
+
+### 3. Everything else, in one mission (hours without step 2, unattended)
 
 ```
 dcsm terrain missions Caucasus --everything
@@ -75,9 +108,10 @@ This writes one more mission, `dcsm-terrain Caucasus_everything.miz`, which
 exports the rest:
 
 - terrain at 100 m in tiles,
-- map objects (buildings, bridges, ...), roads and railways, rivers and
-  shores,
-- every map object by its id (single trees, for the Forest layer),
+- map objects (buildings, bridges, ...), roads and railways (the slowest part;
+  not after step 2), rivers and shores,
+- every map object by its id (single trees, for the Forest layer; not after
+  step 2, which has them),
 - DCS's conversion between map positions and latitude/longitude.
 
 Run it when you can leave the computer alone: Caucasus takes a few hours,
@@ -101,10 +135,11 @@ Tips:
 - `dcsm terrain info` shows what the cache holds per map;
   `dcsm terrain info Caucasus` the details.
 
-### 3. Forests (a few minutes, needs internet)
+### 4. Forests from satellite data (only without step 2; needs internet)
 
-DCS's forests cannot be read by mission scripts. They follow the real
-landscape, so dcsm takes them from open land-cover data (ESA WorldCover):
+Without `dcsm terrain read`, dcsm can take forests from open land-cover data
+(ESA WorldCover). It shows real tree cover, which also has orchards and
+gardens where DCS has no forest:
 
 ```
 dcsm terrain forest Caucasus
@@ -112,7 +147,7 @@ dcsm terrain forest Caucasus
 
 It downloads the data tiles the map needs (several hundred MB, kept in
 `%LOCALAPPDATA%\dcsm\worldcover`; you can delete them afterwards) and stores
-the tree cover. It needs the latitude/longitude conversion from step 2.
+the tree cover. It needs the latitude/longitude conversion from step 3.
 
 ## Exporting parts only
 

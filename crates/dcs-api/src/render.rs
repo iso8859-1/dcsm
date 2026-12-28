@@ -150,7 +150,56 @@ fn overlay(
     rgba
 }
 
-/// Forest overlay: green where there is tree cover (ESA WorldCover) or
+/// Pixels larger than this (metres) show no road surfaces: they would only
+/// make the land lighter.
+const MAX_ROAD_PIXEL: f64 = 40.0;
+
+/// Road overlay: the 10 m squares with roads and railways, in the colours of
+/// the map's lines, which are drawn over them.
+pub fn render_roads(
+    roads: Option<&dcs_terrain::roads::RoadMap>,
+    [west, south, east, north]: [f64; 4],
+    w: usize,
+    h: usize,
+) -> dcs_terrain::Result<Vec<u8>> {
+    let px = (east - west) / w as f64;
+    let py = (north - south) / h as f64;
+    let mut rgba = vec![0u8; w * h * 4];
+    let Some(roads) = roads.filter(|_| px.max(py) <= MAX_ROAD_PIXEL) else {
+        return Ok(rgba);
+    };
+    let area = roads.area(south, west, north, east)?;
+    // A pixel larger than a square shows any road in it, so roads stay whole.
+    let step = dcs_terrain::roads::STEP;
+    let (nx, nz) = (
+        (py / step).ceil().max(1.0) as usize,
+        (px / step).ceil().max(1.0) as usize,
+    );
+    for r in 0..h {
+        for c in 0..w {
+            let (mut road, mut rail) = (false, false);
+            for a in 0..nx {
+                let x = north - (r as f64 + (a as f64 + 0.5) / nx as f64) * py;
+                for b in 0..nz {
+                    let z = west + (c as f64 + (b as f64 + 0.5) / nz as f64) * px;
+                    let s = area.at(x, z);
+                    road |= s.0;
+                    rail |= s.1;
+                }
+            }
+            let color = match (road, rail) {
+                (true, _) => [250, 245, 230, 170],
+                (_, true) => [90, 70, 60, 150],
+                _ => continue,
+            };
+            let o = (r * w + c) * 4;
+            rgba[o..o + 4].copy_from_slice(&color);
+        }
+    }
+    Ok(rgba)
+}
+
+/// Forest overlay: green where there is tree cover (the map's own or ESA WorldCover) or
 /// where DCS has single trees (map objects), whichever is more.
 pub fn render_forest(
     trees: &dcs_terrain::objects::Density,

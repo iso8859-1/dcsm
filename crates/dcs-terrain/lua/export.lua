@@ -619,6 +619,8 @@ local function feature_steps(g, out, run)
         return false
     end)
 
+    -- Not if dcsm read them from the map's files.
+    if g.roads == false then return end
     for _, kind in ipairs({ 'roads', 'railroads' }) do
         road_steps(g, out, run, kind)
     end
@@ -879,7 +881,7 @@ local function job_steps(job, out)
         return steps
     end
     if job.features then
-        local g = { x0 = job.x0, z0 = job.z0, step = job.step, nx = job.nx, nz = job.nz, fine_roads = job.fine_roads }
+        local g = { x0 = job.x0, z0 = job.z0, step = job.step, nx = job.nx, nz = job.nz, fine_roads = job.fine_roads, roads = job.roads }
         out:write(string.format('grid %s %s %s %d %d\n', ser(g.step), ser(g.x0), ser(g.z0), g.nx, g.nz))
         feature_steps(g, out, run)
         water_steps(g, out, run)

@@ -35,6 +35,8 @@ pub struct ObjectType {
     /// Bounding box relative to the object's position, in its own axes
     /// (x forward, y up, z right): min x, y, z, max x, y, z. Not every type has one.
     pub bounds: Option<[f32; 6]>,
+    /// The box is DCS's own ([`crate::scene`]), not measured by the export.
+    pub exact: bool,
 }
 
 impl ObjectType {
@@ -46,14 +48,14 @@ impl ObjectType {
     /// Footprint for drawing, as [`ObjectType::bounds`] (min x, z, max x,
     /// z in the object's axes), if known.
     ///
-    /// Bridges run along their z axis. DCS gives them no box, and the
+    /// Bridges run along their z axis. Scripts get no box for them, and the
     /// measured one is far too wide (the search finds them metres off the
     /// deck). So: decks of usual widths (DCS has no figure), and spans from
     /// how far apart DCS places the pieces of long bridges (Caucasus: every
     /// 70 m, 55 m and 100 m), else the measured length less the search's
     /// overshoot (about 4 m there).
     pub fn footprint(&self) -> Option<[f32; 4]> {
-        if !self.is_bridge() {
+        if self.exact || !self.is_bridge() {
             return self.bounds.map(|[x0, _, z0, x1, _, z1]| [x0, z0, x1, z1]);
         }
         let width: f32 = if self.name.starts_with("MOST-FERMA") {
@@ -114,6 +116,8 @@ impl LineKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub kind: LineKind,
+    /// A farm track or ramp (known only from the map's files).
+    pub minor: bool,
     pub points: Vec<(f64, f64)>,
 }
 
@@ -195,6 +199,7 @@ pub fn parse(text: &str) -> Result<FeatureExport> {
                             name: t,
                             life,
                             bounds,
+                            exact: false,
                         });
                     }
                 }
@@ -210,6 +215,7 @@ pub fn parse(text: &str) -> Result<FeatureExport> {
                             name: t,
                             life: 0.0,
                             bounds: None,
+                            exact: false,
                         });
                         f.types.len() - 1
                     }
@@ -233,7 +239,11 @@ pub fn parse(text: &str) -> Result<FeatureExport> {
                     .map_err(|_| invalid(format!("line {n}: bad route point")))?;
                 let points: Vec<(f64, f64)> = v.chunks_exact(2).map(|c| (c[0], c[1])).collect();
                 if points.len() >= 2 {
-                    f.lines.push(Line { kind, points });
+                    f.lines.push(Line {
+                        kind,
+                        minor: false,
+                        points,
+                    });
                 }
             }
             "w" => {
@@ -328,13 +338,20 @@ pub fn store(dir: &Path, export: &FeatureExport) -> Result<()> {
     Ok(())
 }
 
-/// All stored tiles of a map, merged (empty without any).
+/// All stored tiles of a map, merged (empty without any). Roads and
+/// railways read from the map's files take the place of the exported ones.
 pub fn load(dir: &Path) -> Result<Features> {
+    let lines = load_network(&dir.join(LINES_FILE), LINES_VERSION);
     let dir = dir.join("features");
     let mut parts = Vec::new();
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Features::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Features {
+                lines: lines.unwrap_or_default(),
+                ..Features::default()
+            });
+        }
         Err(e) => return Err(e.into()),
     };
     let mut paths: Vec<_> = entries
@@ -363,6 +380,11 @@ pub fn load(dir: &Path) -> Result<Features> {
         let e = parse(&text).map_err(|e| invalid(format!("{}: {e}", p.display())))?;
         parts.push(e.features);
     }
+    if let Some(lines) = lines {
+        let mut f = Features::merge_objects(parts).0;
+        f.lines = lines;
+        return Ok(f);
+    }
     let network_file = dir.join(NETWORK_FILE);
     if let Some(lines) = load_network(&network_file, &stamp) {
         let mut f = Features::merge_objects(parts).0;
@@ -381,12 +403,27 @@ const NETWORK_FILE: &str = "network.bin.z";
 /// Changes when merging changes (so that stored networks are remade).
 const NETWORK_VERSION: u32 = 2;
 
+/// Roads and railways read from the map's files, in the map's folder.
+const LINES_FILE: &str = "lines.bin.z";
+const LINES_VERSION: &str = "rn4 1";
+
+/// Stores a map's roads and railways, read from its files.
+pub(crate) fn store_lines(dir: &Path, lines: &[Line]) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    store_network(&dir.join(LINES_FILE), LINES_VERSION, lines)
+}
+
+/// Whether they are stored.
+pub(crate) fn has_lines(dir: &Path) -> bool {
+    dir.join(LINES_FILE).exists()
+}
+
 fn store_network(path: &Path, stamp: &str, lines: &[Line]) -> Result<()> {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
     z.write_all(&(stamp.len() as u32).to_le_bytes())?;
     z.write_all(stamp.as_bytes())?;
     for l in lines {
-        z.write_all(&[matches!(l.kind, LineKind::Railway) as u8])?;
+        z.write_all(&[matches!(l.kind, LineKind::Railway) as u8 | (l.minor as u8) << 1])?;
         z.write_all(&(l.points.len() as u32).to_le_bytes())?;
         for &(x, zz) in &l.points {
             z.write_all(&x.to_le_bytes())?;
@@ -415,7 +452,8 @@ fn load_network(path: &Path, stamp: &str) -> Option<Vec<Line>> {
     }
     let mut lines = Vec::new();
     while let Some(k) = take(1) {
-        let kind = if k[0] == 1 {
+        let minor = k[0] & 2 != 0;
+        let kind = if k[0] & 1 == 1 {
             LineKind::Railway
         } else {
             LineKind::Road
@@ -427,7 +465,11 @@ fn load_network(path: &Path, stamp: &str) -> Option<Vec<Line>> {
             let z = f64::from_le_bytes(take(8)?.try_into().ok()?);
             points.push((x, z));
         }
-        lines.push(Line { kind, points });
+        lines.push(Line {
+            kind,
+            minor,
+            points,
+        });
     }
     Some(lines)
 }
@@ -445,6 +487,36 @@ impl Features {
     }
 
     /// Object types and objects joined; the routes of all parts.
+    /// Takes the objects of the map's files, which are complete, in place
+    /// of the exported ones. Only types the files do not have (DCS puts some
+    /// vehicles and shelters on airfields itself) stay as exported.
+    pub(crate) fn use_placed(&mut self, placed: Features) {
+        let known: HashSet<String> = placed.types.iter().map(|t| t.name.to_lowercase()).collect();
+        let mut out = placed;
+        let mut kinds: HashMap<usize, usize> = HashMap::new();
+        for o in &self.objects {
+            let t = &self.types[o.kind];
+            let kind = match kinds.get(&o.kind) {
+                Some(&k) => k,
+                None => {
+                    let k = if known.contains(&t.name.to_lowercase()) {
+                        usize::MAX
+                    } else {
+                        out.types.push(t.clone());
+                        out.types.len() - 1
+                    };
+                    kinds.insert(o.kind, k);
+                    k
+                }
+            };
+            if kind != usize::MAX {
+                out.objects.push(MapObject { kind, ..o.clone() });
+            }
+        }
+        self.types = out.types;
+        self.objects = out.objects;
+    }
+
     fn merge_objects(parts: Vec<Features>) -> (Features, Vec<Line>) {
         let mut out = Features::default();
         let mut type_index: HashMap<String, usize> = HashMap::new();
@@ -695,6 +767,7 @@ impl Graph {
             }
             Line {
                 kind,
+                minor: false,
                 points: simplify(&pts, TOLERANCE),
             }
         };
@@ -778,6 +851,7 @@ mod tests {
             name: name.into(),
             life: 1.0,
             bounds,
+            exact: false,
         };
         // Long bridges: the pieces' spacing; across, a deck.
         assert_eq!(
@@ -799,6 +873,10 @@ mod tests {
             Some([-4.0, -6.0, 4.0, 6.0])
         );
         assert_eq!(t("POLE", None).footprint(), None);
+        // DCS's own box needs no estimate.
+        let mut exact = t("MSTIK", Some([-6.0, -32.6, -27.8, 6.0, 1.5, 27.7]));
+        exact.exact = true;
+        assert_eq!(exact.footprint(), Some([-6.0, -27.8, 6.0, 27.7]));
     }
 
     const TILE: &str = "dcsm-terrain 1\ntheatre Caucasus\nname test\nkind features\n\
@@ -864,7 +942,11 @@ mod tests {
 
     #[test]
     fn close_routes_are_one_line() {
-        let line = |kind, points: Vec<(f64, f64)>| Line { kind, points };
+        let line = |kind, points: Vec<(f64, f64)>| Line {
+            kind,
+            minor: false,
+            points,
+        };
         // The same track from two routes, 0.4 m apart, with other points; a
         // second track 4.5 m beside it. And a road with a route in each lane
         // (3.5 m apart): one road.

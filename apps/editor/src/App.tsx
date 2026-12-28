@@ -972,7 +972,7 @@ export function App() {
         >
           Line of sight
         </button>
-        <label title="Roads and railways (from dcsm terrain missions --features)">
+        <label title="Roads and railways (from dcsm terrain read)">
           <input
             type="checkbox"
             checked={showRoads}
@@ -980,7 +980,7 @@ export function App() {
           />{" "}
           Roads
         </label>
-        <label title="Buildings, bridges and other map objects, when zoomed in (from dcsm terrain missions --features)">
+        <label title="Buildings, bridges and other map objects, when zoomed in (from dcsm terrain read)">
           <input
             type="checkbox"
             checked={showObjects}
@@ -988,7 +988,7 @@ export function App() {
           />{" "}
           Buildings
         </label>
-        <label title="Built-up areas, from the buildings (dcsm terrain missions --features)">
+        <label title="Built-up areas, from the buildings (dcsm terrain read)">
           <input
             type="checkbox"
             checked={showTowns}
@@ -998,9 +998,11 @@ export function App() {
         </label>
         <label
           title={
-            "Forests (dcsm terrain forest) and DCS's single trees (dcsm terrain missions --objects).\n" +
-            "Forests: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) " +
-            "processed by ESA WorldCover consortium (CC BY 4.0)"
+            "Forests (dcsm terrain read, or dcsm terrain forest) and DCS's single trees (dcsm terrain missions --objects)." +
+            (terrain?.own_forest
+              ? "\nForests: from the map's own files"
+              : "\nForests: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) " +
+                "processed by ESA WorldCover consortium (CC BY 4.0)")
           }
         >
           <input
@@ -1279,7 +1281,7 @@ export function App() {
           />
         )}
         {los3d && losView && <Los3D viewshed={losView.viewshed} onClose={() => setLos3d(false)} />}
-        {showForest && (
+        {showForest && terrain && !terrain.own_forest && (
           <div className="map-credit">
             Forests: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed
             by ESA WorldCover consortium (CC BY 4.0)
