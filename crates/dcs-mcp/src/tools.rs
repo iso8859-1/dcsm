@@ -175,7 +175,7 @@ pub fn all() -> Vec<Tool> {
         read(
             "get_group",
             "A group in full: units (type, position, heading, skill, parking), route (waypoints \
-             with type, altitude, speed), radio, start, flags.",
+             with type, altitude, speed, options such as ROE), radio, start, flags.",
             vec![group_param()],
             get_group,
         ),
@@ -405,6 +405,34 @@ pub fn all() -> Vec<Tool> {
             "Deletes a waypoint (not waypoint 0).",
             vec![group_param(), i("index", "Waypoint index, from 1")],
             delete_waypoint,
+        ),
+        read(
+            "waypoint_options",
+            "The options a group of a category can have at a waypoint (ROE, reaction to threat, \
+             alarm state, formation, ...): key, values, default.",
+            vec![one_of("category", CATEGORIES, "Group category")],
+            waypoint_options,
+        ),
+        tool(
+            "set_waypoint_option",
+            "Sets an option (ROE, ALARM_STATE, ...) from a waypoint on, or removes it there. Keys \
+             and values: waypoint_options; the options set now: get_group.",
+            vec![
+                group_param(),
+                i("index", "Waypoint index, from 0"),
+                s("option", "Option key, e.g. ROE"),
+                opt(raw(
+                    "value",
+                    json!({ "type": ["number", "boolean", "string"],
+                        "description": "The value, as waypoint_options lists it" }),
+                )),
+                opt(b("remove", "Remove the option instead of setting it")),
+                opt(i(
+                    "entry",
+                    "Which entry (from get_group), if the option is there more than once",
+                )),
+            ],
+            set_waypoint_option,
         ),
         tool(
             "set_start",
@@ -1650,6 +1678,36 @@ fn delete_waypoint(st: &AppState, a: &Args) -> R {
         st,
         group_file(st, a)?,
         a.usize("index")?,
+    )?)
+}
+
+fn waypoint_options(_: &AppState, a: &Args) -> R {
+    to_value(api::waypoint_options(&a.str("category")?)?)
+}
+
+fn set_waypoint_option(st: &AppState, a: &Args) -> R {
+    use api::options::OptionValue;
+    let remove = a.opt_bool("remove")?.unwrap_or(false);
+    let value = match a.get("value") {
+        _ if remove => None,
+        None => return Err("give `value`, or `remove`".to_owned()),
+        // Some clients send every value as text.
+        Some(Value::String(t)) => Some(match (t.as_str(), t.parse()) {
+            ("true", _) => OptionValue::Bool(true),
+            ("false", _) => OptionValue::Bool(false),
+            (_, Ok(n)) => OptionValue::Number(n),
+            _ => OptionValue::Text(t.clone()),
+        }),
+        Some(_) => Some(a.parse("value")?),
+    };
+    let entry = a.has("entry").then(|| a.usize("entry")).transpose()?;
+    edited(api::set_waypoint_option(
+        st,
+        group_file(st, a)?,
+        a.usize("index")?,
+        a.str("option")?,
+        value,
+        entry,
     )?)
 }
 

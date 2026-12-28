@@ -266,3 +266,9 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
   padding: 7px 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); color: #333a42;
 }
 .import-banner button.primary { background: #3b67a0; color: #fff; border-color: #2f5588; }
+.wp-options .label { flex: 0 0 130px; }
+.wp-options .row select { flex: 1; min-width: 0; }
+.wp-options .row .remove { margin-left: auto; border: none; background: none; color: #8a929c; cursor: pointer; font-size: 14px; }
+.wp-options .row .remove:hover { color: #b3261e; }
+.wp-options .row.disabled { opacity: 0.6; }
+.wp-options .tag { margin-left: 4px; padding: 0 3px; border-radius: 3px; background: #e6eaef; color: #6b737d; font-size: 10px; }

@@ -1327,6 +1327,7 @@ export function App() {
             park={(airbase, stands) => run(api.setParking(selectedGroup.file, airbase, stands.map(toParam)))}
             setUnit={(i, p) => run(api.setUnitProps(selectedGroup.file, i, p))}
             setWaypoint={(i, p) => run(api.setWaypointProps(selectedGroup.file, i, p))}
+            setOption={(i, key, value, entry) => run(api.setWaypointOption(selectedGroup.file, i, key, value, entry))}
             onError={setError}
           />
         </section>

@@ -190,7 +190,7 @@ Then ask, for example: "open D:\DCS\missions\training, put two F-16s cold
 on parking at Kobuleti as clients, a Russian SA-11 site 40 km north-east with
 a message trigger when they enter its zone, and save".
 
-The tools (44): open a mission and read it (summary, groups, countries, unit
+The tools (46): open a mission and read it (summary, groups, countries, unit
 types, airbases with free parking stands, terrain height, latitude/longitude
 conversion); create, move, copy and delete groups, units and waypoints, and
 change their properties and starts (parking is picked as in the editor: free

@@ -48,6 +48,13 @@ commands! {
     fn set_group_props(file: String, props: doc::GroupProps) -> R<EditResult>;
     fn set_unit_props(file: String, index: usize, props: doc::UnitProps) -> R<EditResult>;
     fn set_waypoint_props(file: String, index: usize, props: doc::WaypointProps) -> R<EditResult>;
+    fn set_waypoint_option(
+        file: String,
+        index: usize,
+        key: String,
+        value: Option<api::options::OptionValue>,
+        entry: Option<usize>,
+    ) -> R<EditResult>;
     fn set_start(file: String, start: doc::Start) -> R<EditResult>;
     fn mission_countries() -> R<Vec<CountryView>>;
     fn unit_types(country: String, category: String) -> R<Vec<catalog::TypeInfo>>;
@@ -185,6 +192,11 @@ fn start_mcp(app: &tauri::AppHandle, state: Arc<AppState>) -> Result<String, Str
 }
 
 #[tauri::command(async)]
+fn waypoint_options(category: String) -> R<Vec<api::options::OptionInfo>> {
+    api::waypoint_options(&category)
+}
+
+#[tauri::command(async)]
 fn trigger_catalog() -> &'static api::triggers::Catalog {
     api::trigger_catalog()
 }
@@ -252,6 +264,8 @@ pub fn run() {
             set_group_props,
             set_unit_props,
             set_waypoint_props,
+            waypoint_options,
+            set_waypoint_option,
             set_start,
             set_parking,
             build_miz,

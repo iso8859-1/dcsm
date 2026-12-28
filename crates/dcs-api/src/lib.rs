@@ -12,6 +12,7 @@
 pub mod catalog;
 pub mod doc;
 pub mod git;
+pub mod options;
 pub mod render;
 
 pub use dcs_repo::triggers;
@@ -325,6 +326,10 @@ pub struct WaypointView {
     /// Metres per second.
     pub speed: Option<f64>,
     pub action: Option<String>,
+    /// ROE, alarm state, formation, ... set here.
+    pub options: Vec<options::WaypointOption>,
+    /// Names of its other tasks, e.g. `Orbit` (changed in the DCS editor).
+    pub other_tasks: Vec<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -482,16 +487,21 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
             .route
             .iter()
             .flat_map(|r| &r.points)
-            .map(|p| WaypointView {
-                east: p.y,
-                north: p.x,
-                name: p.name.clone(),
-                kind: p.kind.clone(),
-                alt: p.alt,
-                linked: doc::waypoint_linked(p),
-                alt_type: p.alt_type.clone(),
-                speed: p.speed,
-                action: p.action.clone(),
+            .map(|p| {
+                let (options, other_tasks) = options::at_waypoint(g.category, p);
+                WaypointView {
+                    east: p.y,
+                    north: p.x,
+                    name: p.name.clone(),
+                    kind: p.kind.clone(),
+                    alt: p.alt,
+                    linked: doc::waypoint_linked(p),
+                    alt_type: p.alt_type.clone(),
+                    speed: p.speed,
+                    action: p.action.clone(),
+                    options,
+                    other_tasks,
+                }
             })
             .collect(),
         locked: doc::locked(&g.group),
@@ -766,6 +776,28 @@ pub fn set_waypoint_props(
     with_doc(state, |doc| {
         let files = doc.set_waypoint_props(&file, index, &props)?;
         Ok(edit_result(doc, &files))
+    })
+}
+
+/// The waypoint options groups of a category (`plane`, `vehicle`, ...) have.
+pub fn waypoint_options(category: &str) -> Result<Vec<options::OptionInfo>, String> {
+    dcs_model::Category::from_key(category)
+        .map(options::available)
+        .ok_or_else(|| format!("unknown category {category}"))
+}
+
+/// Sets a waypoint option, or removes it (no value).
+pub fn set_waypoint_option(
+    state: &AppState,
+    file: String,
+    index: usize,
+    key: String,
+    value: Option<options::OptionValue>,
+    entry: Option<usize>,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let file = doc.set_waypoint_option(&file, index, &key, value.as_ref(), entry)?;
+        Ok(edit_result(doc, &[file]))
     })
 }
 

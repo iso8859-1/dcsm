@@ -2,10 +2,11 @@
 // waypoint. Values apply on Enter or when a field is left (one undo step
 // each); Esc reverts the input.
 import { useEffect, useState, type ReactNode } from "react";
-import type { Airbase, Group, GroupProps, Stand, Start, UnitProps, WaypointProps } from "./api";
+import type { Airbase, Group, GroupProps, OptionValue, Stand, Start, UnitProps, WaypointProps } from "./api";
 import { fits, moveUnit, taken, type Sizes } from "./parking";
 import { TypePicker } from "./TypePicker";
 import { HeadingDial } from "./HeadingDial";
+import { WaypointOptions } from "./WaypointOptions";
 
 export type Units = "metric" | "imperial";
 
@@ -82,7 +83,7 @@ export function Row(props: { label: string; children: ReactNode; title?: string 
 }
 
 /// Parses a number field; reports an error for anything else.
-function num(text: string, onError: (m: string) => void): number | null {
+export function num(text: string, onError: (m: string) => void): number | null {
   const v = Number(text.trim().replace(",", "."));
   if (text.trim() === "" || !Number.isFinite(v)) {
     onError(`"${text}" is not a number`);
@@ -167,6 +168,8 @@ export function PropertiesPanel(props: {
   onRemoveUnit: (index: number) => void;
   setUnit: (index: number, p: UnitProps) => void;
   setWaypoint: (index: number, p: WaypointProps) => void;
+  /// Sets a waypoint option (null removes it); `entry` is its place in the task list.
+  setOption: (index: number, key: string, value: OptionValue | null, entry: number | null) => void;
   onError: (m: string) => void;
 }) {
   const { group: g, units } = props;
@@ -472,6 +475,13 @@ export function PropertiesPanel(props: {
                   }}
                 />
               </Row>
+              <WaypointOptions
+                category={g.category}
+                waypoint={wp}
+                metric={metric}
+                onSet={(key, value, entry) => props.setOption(props.waypoint!, key, value, entry)}
+                onError={props.onError}
+              />
             </>
           )}
         </>

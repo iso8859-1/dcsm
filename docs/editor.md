@@ -130,6 +130,16 @@ On the right, for the selected group:
   flown by people) and heading (drag the dial or type degrees).
 - **Waypoint**: name, type, altitude and speed. The units selector at the
   top switches between metres and km/h and feet and knots.
+- **Options** of the waypoint: how the group behaves from there on, as in
+  the DCS mission editor: ROE, reaction to threat, radar, ECM and flare use,
+  formation, RTB rules and restrictions for aircraft; ROE, alarm state,
+  dispersal and engagement limits for ground units and ships; also
+  invisible, immortal and unlimited fuel. "Add option" adds one, × removes
+  it; the group then keeps what an earlier waypoint set. "auto" marks
+  options DCS added for the group's main task; changing one makes it yours.
+  "if" marks options with start or stop conditions, which only the DCS
+  mission editor can change. The waypoint's other tasks (orbit, attack, ...)
+  are listed, but not editable yet.
 
 Renaming a group does not change triggers or scripts that use its old name.
 

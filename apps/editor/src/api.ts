@@ -29,7 +29,41 @@ export interface Waypoint {
   /// Metres per second.
   speed: number | null;
   action: string | null;
+  /// ROE, alarm state, formation, ... set here.
+  options: WaypointOption[];
+  /// Names of its other tasks, e.g. Orbit (changed in the DCS editor).
+  other_tasks: string[];
 }
+
+export type OptionValue = boolean | number | string;
+
+/// An option set at a waypoint.
+export interface WaypointOption {
+  /// Position in the waypoint's task list.
+  entry: number;
+  key: string;
+  label: string;
+  value: OptionValue | null;
+  /// The value in words.
+  text: string;
+  /// Added by DCS for the group's main task.
+  auto: boolean;
+  enabled: boolean;
+  /// Has start or stop conditions.
+  conditional: boolean;
+}
+
+/// An option a group can have.
+export type OptionInfo = {
+  key: string;
+  label: string;
+  description: string;
+  default: OptionValue;
+} & (
+  | { kind: "flag" }
+  | { kind: "choice"; choices: { value: OptionValue; label: string }[] }
+  | { kind: "number"; min: number; max: number; unit: string; can_be_off: boolean }
+);
 
 export interface Group {
   name: string;
@@ -287,6 +321,15 @@ export const setUnitProps = (file: string, index: number, props: UnitProps) =>
   invoke<EditResult>("set_unit_props", { file, index, props });
 export const setWaypointProps = (file: string, index: number, props: WaypointProps) =>
   invoke<EditResult>("set_waypoint_props", { file, index, props });
+export const waypointOptions = (category: string) => invoke<OptionInfo[]>("waypoint_options", { category });
+/// Sets a waypoint option; null removes it.
+export const setWaypointOption = (
+  file: string,
+  index: number,
+  key: string,
+  value: OptionValue | null,
+  entry: number | null,
+) => invoke<EditResult>("set_waypoint_option", { file, index, key, value, entry });
 export const setStart = (file: string, start: Start) => invoke<EditResult>("set_start", { file, start });
 export const setParking = (file: string, airbase: number, stands: StandParam[]) =>
   invoke<EditResult>("set_parking", { file, airbase, stands });

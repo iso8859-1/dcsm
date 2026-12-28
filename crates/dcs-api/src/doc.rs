@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::catalog::Catalog;
+use crate::options::{self, OptionValue};
 
 use dcs_lua::{Table, Value};
 use dcs_model::{Category, Group, Unit, Waypoint};
@@ -116,12 +117,7 @@ fn new_waypoint(category: Category, like: &Waypoint, x: f64, y: f64) -> Waypoint
     extra.insert("ETA_locked", Value::Bool(false));
     extra.insert("speed_locked", Value::Bool(true));
     extra.insert("formation_template", Value::Str(String::new()));
-    let mut combo = Table::default();
-    combo.insert("id", Value::Str("ComboTask".to_owned()));
-    let mut params = Table::default();
-    params.insert("tasks", Value::Table(Table::default()));
-    combo.insert("params", Value::Table(params));
-    extra.insert("task", Value::Table(combo));
+    extra.insert("task", crate::options::empty_combo_task());
     Waypoint {
         x,
         y,
@@ -1145,6 +1141,32 @@ impl Document {
                 after,
             ))
         })
+    }
+
+    /// Sets an option (ROE, alarm state, ...; see [`crate::options`]) at
+    /// waypoint `index`, or removes it (no value). `entry` picks one of
+    /// several entries of the same option.
+    pub fn set_waypoint_option(
+        &mut self,
+        file: &str,
+        index: usize,
+        key: &str,
+        value: Option<&OptionValue>,
+        entry: Option<usize>,
+    ) -> Result<String, String> {
+        self.edit_route(
+            file,
+            |g| format!("Change options at waypoint {index} of {}", g.name),
+            |category, points| {
+                let p = points
+                    .get_mut(index)
+                    .ok_or(format!("no waypoint {index}"))?;
+                match value {
+                    Some(v) => options::set(category, p, key, v, entry),
+                    None => options::remove(p, key, entry),
+                }
+            },
+        )
     }
 
     /// Changes how an aircraft group starts. Switching between cold and hot
@@ -2493,6 +2515,40 @@ mod tests {
         let files = doc.set_group_props(AIR, &similar).unwrap();
         assert_eq!(files[1], "groups/blue/usa/plane/PARKED~1.lua");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn waypoint_options_undo_exactly() {
+        let dir = repo_dir("options");
+        let original = std::fs::read(dir.join(AIR)).unwrap();
+        let mut doc = Document::open(&dir).unwrap();
+        let hold = OptionValue::Number(4.0);
+        doc.set_waypoint_option(AIR, 1, "ROE", Some(&hold), None)
+            .unwrap();
+        assert!(doc.dirty());
+        let label = doc.undo_label().map(str::to_owned);
+        // The same value again is no edit; a missing waypoint an error.
+        doc.set_waypoint_option(AIR, 1, "ROE", Some(&hold), None)
+            .unwrap();
+        doc.undo();
+        assert_eq!(
+            label.as_deref(),
+            Some("Change options at waypoint 1 of Air")
+        );
+        assert!(!doc.dirty());
+        assert!(
+            doc.set_waypoint_option(AIR, 9, "ROE", Some(&hold), None)
+                .is_err()
+        );
+        // Saved and read again, it is still there.
+        doc.redo();
+        doc.save(None).unwrap();
+        assert_ne!(std::fs::read(dir.join(AIR)).unwrap(), original);
+        let doc = Document::open(&dir).unwrap();
+        let g = doc.group(AIR).unwrap();
+        let p = &g.group.route.as_ref().unwrap().points[1];
+        assert_eq!(options::at_waypoint(g.category, p).0[0].text, "Weapon hold");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

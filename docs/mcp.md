@@ -112,12 +112,12 @@ already. Some hints:
 | Map | airbases, an airbase's runways and parking spots (free or taken, fits or not), terrain height and surface, coordinate conversion |
 | Groups | new group (any number of units, in the air, on the ground or parked), move, copy, delete, change properties (name, hidden, late activation, uncontrolled, radio) |
 | Units | add, move, remove, change name, skill, heading, type |
-| Routes | add, change and delete waypoints; start type and parking |
+| Routes | add, change and delete waypoints; waypoint options (ROE, alarm state, formation, ...); start type and parking |
 | Templates | list, save, place (turned) |
 | Settings | read and change date, time, weather, enforced options, bullseyes, briefing texts |
 | Triggers | the catalog of conditions and actions, list, add, change, delete rules |
 | Scripts | list, read, write, new script, add and remove frameworks |
 | Files and git | undo, redo, save, build .miz, git status, commit |
 
-It cannot change loadouts and AI tasks yet (the editor cannot either):
+It cannot change loadouts and AI tasks (orbit, attack, ...) yet (the editor cannot either):
 set those in the DCS mission editor.

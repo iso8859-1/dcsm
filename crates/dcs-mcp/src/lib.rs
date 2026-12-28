@@ -348,11 +348,41 @@ mod tests {
         let mission = r#"mission = { coalition = { blue = { name = "blue", country = { [1] = {
             id = 2, name = "USA", vehicle = { group = { [1] = { groupId = 1, name = "Alpha",
             x = 100, y = 100, units = { [1] = { unitId = 1, name = "Alpha-1",
-            type = "M-1 Abrams", x = 100, y = 100, heading = 0, skill = "Average" } } } } } } } } } }"#;
+            type = "M-1 Abrams", x = 100, y = 100, heading = 0, skill = "Average" } },
+            route = { points = { [1] = { x = 100, y = 100, type = "Turning Point",
+            action = "Off Road" } } } } } } } } } } }"#;
         m.set_lua("mission", &dcs_lua::parse_chunk(mission).unwrap());
         let path = dir.join("m.miz");
         m.save(&path).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn waypoint_options() {
+        let s = server();
+        assert!(call(&s, "open_mission", json!({ "path": miz("options") })).0);
+        let (ok, list) = call(&s, "waypoint_options", json!({ "category": "vehicle" }));
+        assert!(ok && list.contains("ALARM_STATE") && !list.contains("FLARE_USING"));
+        let set = |args: Value| {
+            let mut a = json!({ "group": "Alpha", "index": 0, "option": "ROE" });
+            a.as_object_mut()
+                .unwrap()
+                .extend(args.as_object().unwrap().clone());
+            call(&s, "set_waypoint_option", a)
+        };
+        // Numbers may come as text.
+        for v in [json!(4), json!("4")] {
+            let (ok, text) = set(json!({ "value": v }));
+            assert!(ok, "{text}");
+            let (_, group) = call(&s, "get_group", json!({ "group": "Alpha" }));
+            assert!(group.contains("Weapon hold"), "{group}");
+        }
+        let (ok, text) = set(json!({ "value": 1 }));
+        assert!(!ok && text.contains("4 (Weapon hold)"), "{text}");
+        assert!(!set(json!({})).0, "neither value nor remove");
+        assert!(set(json!({ "remove": true })).0);
+        let (_, group) = call(&s, "get_group", json!({ "group": "Alpha" }));
+        assert!(!group.contains("Weapon hold"), "{group}");
     }
 
     #[test]
