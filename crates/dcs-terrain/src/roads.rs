@@ -96,7 +96,7 @@ pub fn store(dir: &Path, surfaces: &Surfaces) -> Result<()> {
                 z.write_all(&bits.to_le_bytes())?;
             }
         }
-        std::fs::write(dir.join(file_name(key)), z.finish()?)?;
+        crate::write_file(&dir.join(file_name(key)), &z.finish()?)?;
     }
     // Files of an earlier version of the map that has no roads there now.
     for e in std::fs::read_dir(&dir)? {

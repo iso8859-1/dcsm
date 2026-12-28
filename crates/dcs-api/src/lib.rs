@@ -46,6 +46,8 @@ pub struct AppState {
     geos: Mutex<HashMap<String, Option<Arc<dcs_terrain::geo::Geo>>>>,
     /// The last import's repository and what it changed, to take it back.
     last_import: Mutex<Option<(PathBuf, dcs_git::ImportUndo)>>,
+    /// Held while a map is read from the DCS install.
+    reading: Mutex<()>,
 }
 
 /// What the forest overlay draws.
@@ -85,7 +87,21 @@ impl AppState {
             towns: Mutex::new(HashMap::new()),
             geos: Mutex::new(HashMap::new()),
             last_import: Mutex::new(None),
+            reading: Mutex::new(()),
         }
+    }
+
+    /// Forgets what is loaded of a map: its cache changed.
+    fn forget_map(&self, theatre: &str) {
+        fn drop_from<T>(m: &Mutex<HashMap<String, T>>, theatre: &str) {
+            m.lock().unwrap_or_else(|e| e.into_inner()).remove(theatre);
+        }
+        drop_from(&self.terrains, theatre);
+        drop_from(&self.features, theatre);
+        drop_from(&self.forests, theatre);
+        drop_from(&self.roads, theatre);
+        // After the features, which it is made from.
+        drop_from(&self.towns, theatre);
     }
 
     /// A map's conversion to latitude/longitude, if it was exported.
@@ -108,12 +124,10 @@ impl AppState {
     /// Built-up density: the share of the ground covered by buildings
     /// around each 100 m cell.
     pub fn towns(&self, theatre: &str) -> Result<Arc<dcs_terrain::objects::Density>, String> {
-        if let Some(t) = self
-            .towns
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(theatre)
-        {
+        // Locked until it is there: made once, and not from data that
+        // `forget_map` dropped meanwhile.
+        let mut all = self.towns.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = all.get(theatre) {
             return Ok(t.clone());
         }
         let f = self.features(theatre)?;
@@ -141,10 +155,7 @@ impl AppState {
             }
         }
         let towns = Arc::new(dcs_terrain::objects::Density::new(TOWN_CELL, cells));
-        self.towns
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(theatre.to_owned(), towns.clone());
+        all.insert(theatre.to_owned(), towns.clone());
         Ok(towns)
     }
 
@@ -2517,6 +2528,77 @@ pub fn terrain_info(state: &AppState, theatre: String) -> Result<TerrainView, St
         view.own_forest = dcs_terrain::cache::Cache::new(root).has_dcs_forest(&theatre);
     }
     Ok(view)
+}
+
+/// Whether a map's files in the DCS install are in the cache.
+#[derive(Serialize, Debug)]
+pub struct MapStatusView {
+    /// `current`, `unread`, `changed` (by a DCS update), `old_reader` (this
+    /// dcsm reads more), `partial`, `no_overview`, `not_installed` (the map)
+    /// or `no_dcs` (the install was not found).
+    pub state: &'static str,
+}
+
+/// Compares a map in the DCS install (`dcs`, or the registry's) with the cache.
+pub fn map_status(
+    state: &AppState,
+    theatre: String,
+    dcs: Option<String>,
+) -> Result<MapStatusView, String> {
+    use dcs_terrain::read::{self, State};
+    let view = |state| Ok(MapStatusView { state });
+    let Some(root) = &state.cache_root else {
+        return Err("no cache folder".to_owned());
+    };
+    let Ok(install) = read::dcs_install(dcs.as_deref().map(Path::new)) else {
+        return view("no_dcs");
+    };
+    let Ok(dir) = read::terrain_dir(Some(&install), &theatre) else {
+        return view("not_installed");
+    };
+    let cache = dcs_terrain::cache::Cache::new(root);
+    view(
+        match read::state(&cache, &theatre, &dir).map_err(|e| e.to_string())? {
+            State::NoOverview => "no_overview",
+            State::Unread => "unread",
+            State::Changed => "changed",
+            State::OldReader => "old_reader",
+            State::Partial => "partial",
+            State::Current => "current",
+        },
+    )
+}
+
+/// Reads a map from the DCS install into the cache (about a minute), telling
+/// `progress` what is read and what share (0 to 1) is done. Returns the parts that could not be read.
+pub fn read_map(
+    state: &AppState,
+    theatre: String,
+    dcs: Option<String>,
+    progress: &dyn Fn(&str, f64),
+) -> Result<Vec<String>, String> {
+    use dcs_terrain::read::{self, Event};
+    let Some(root) = &state.cache_root else {
+        return Err("no cache folder".to_owned());
+    };
+    let _reading = match state.reading.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err("a map is being read already".to_owned());
+        }
+    };
+    let dir =
+        read::terrain_dir(dcs.as_deref().map(Path::new), &theatre).map_err(|e| e.to_string())?;
+    let cache = dcs_terrain::cache::Cache::new(root);
+    let result = read::read(&cache, &theatre, &dir, read::DEFAULT_STEP, &mut |e| {
+        if let Event::Step { name, share } = e {
+            progress(name, share);
+        }
+    });
+    // Also after an error: some of it may be new.
+    state.forget_map(&theatre);
+    result.map_err(|e| e.to_string())
 }
 
 pub fn terrain_height(

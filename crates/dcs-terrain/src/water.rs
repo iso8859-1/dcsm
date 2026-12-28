@@ -146,7 +146,7 @@ pub fn store(dir: &Path, area: &GridSpec, cells: &[(i32, i32, u128)]) -> Result<
         z.write_all(&cj.to_le_bytes())?;
         z.write_all(&bits.to_le_bytes())?;
     }
-    std::fs::write(dir.join(file_name(area)), z.finish()?)?;
+    crate::write_file(&dir.join(file_name(area)), &z.finish()?)?;
     Ok(())
 }
 

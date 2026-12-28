@@ -487,23 +487,41 @@ export const gitStatus = () => invoke<GitStatus>("git_status");
 export const gitInit = () => invoke<GitStatus>("git_init");
 export const gitCommit = (message: string) => invoke<[EditResult, GitStatus]>("git_commit", { message });
 export const terrainInfo = (theatre: string) => invoke<TerrainInfo>("terrain_info", { theatre });
+/// Whether a map's files in the DCS install are in the cache as they are now.
+export type MapState =
+  | "current"
+  | "unread"
+  | "changed"
+  | "old_reader"
+  | "partial"
+  | "no_overview"
+  | "not_installed"
+  | "no_dcs";
+/// `dcs`: the DCS folder, if not the one in the registry.
+export const mapStatus = (theatre: string, dcs: string | null) =>
+  invoke<{ state: MapState }>("map_status", { theatre, dcs });
+/// Reads a map from the DCS install (about a minute; `read-map` events tell
+/// how far it is). Returns the parts that could not be read.
+export const readMap = (theatre: string, dcs: string | null) => invoke<string[]>("read_map", { theatre, dcs });
 export const terrainHeight = (theatre: string, east: number, north: number) =>
   invoke<Height | null>("terrain_height", { theatre, east, north });
 
 /// URL of a terrain image (the `terrain` URI scheme of the backend).
+/// `version` changes when the map was read again: no image from before.
 export function terrainImageUrl(
   theatre: string,
   [west, south, east, north]: number[],
   width: number,
   height: number,
   layer: "terrain" | "forest" | "towns" | "roads" = "terrain",
+  version = 0,
 ): string {
   const base = navigator.userAgent.includes("Windows")
     ? "http://terrain.localhost"
     : "terrain://localhost";
   const r = (v: number) => Math.round(v * 100) / 100;
   const prefix = layer === "terrain" ? "" : `/${layer}`;
-  return `${base}${prefix}/${encodeURIComponent(theatre)}/${r(west)}/${r(south)}/${r(east)}/${r(north)}/${width}/${height}`;
+  return `${base}${prefix}/${encodeURIComponent(theatre)}/${r(west)}/${r(south)}/${r(east)}/${r(north)}/${width}/${height}?v=${version}`;
 }
 
 export interface SettingsView {

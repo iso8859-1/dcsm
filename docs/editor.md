@@ -64,6 +64,9 @@ The command line does the same: `dcsm import <file.miz> <folder>`.
   They need the [map data](maps.md).
 - **Map** (toolbar, right): another DCS map. Opening a mission switches to
   its map.
+- **Read map** (toolbar, right): reads the map from your DCS install, in about
+  a minute ([map data](maps.md)). The editor offers it when a map is not read
+  yet or has changed in DCS.
 - **Status bar**: the position under the pointer (DCS x and y), the ground
   height and surface there. On the right, the address of the editor's MCP
   server.

@@ -73,6 +73,11 @@ files. The editor now shows a coarse map with all airfields.
 
 ### 2. Heights, buildings, roads, forests (about a minute, without DCS)
 
+In the editor: **Read map** (toolbar, beside the map's name). The editor offers
+it by itself for a map that is not read yet, and again when a DCS update has
+changed the map. You can go on working meanwhile; the map shows the new data
+when it is done. On the command line:
+
 ```
 dcsm terrain read Caucasus
 ```
@@ -80,6 +85,7 @@ dcsm terrain read Caucasus
 This reads the map's files in your DCS install (found through the registry;
 else `--dcs <folder>`) and changes nothing there. It fills in the heights not
 exported yet, so the next step takes less time, and never replaces an export.
+Heights it read itself before are read again when the map's files changed.
 `--step 50` gives finer heights (about four times the space).
 
 - Heights and surface types agree with what DCS reports. Only lakes are about

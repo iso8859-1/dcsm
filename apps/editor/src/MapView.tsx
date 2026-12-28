@@ -178,6 +178,8 @@ const parkedUnit = (g: Group, u: Unit) => isAircraft(g) && g.airbase != null && 
 export function MapView(props: {
   theatre: string;
   terrain: TerrainInfo | null;
+  /// Counts up when the map's data changed: everything is fetched again.
+  mapVersion: number;
   mission: Mission | null;
   selectedFile: string | null;
   selectedWaypoint: WaypointRef | null;
@@ -216,7 +218,7 @@ export function MapView(props: {
   ghost: { groups: api.TemplateGroupView[]; side: string; turn: number } | null;
   onTurn: (degrees: number) => void;
 }) {
-  const { theatre, terrain, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
+  const { theatre, terrain, mapVersion, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -360,7 +362,7 @@ export function MapView(props: {
       return setFeatures(null);
     }
     const withObjects = props.showObjects && objectsClose;
-    const key = `${theatre}|${withObjects}`;
+    const key = `${theatre}|${mapVersion}|${withObjects}`;
     const vw = (window.innerWidth / 2) * metresPerPixel;
     const vh = (window.innerHeight / 2) * metresPerPixel;
     const f = fetched.current;
@@ -386,7 +388,7 @@ export function MapView(props: {
       );
     }, 200);
     return () => clearTimeout(t);
-  }, [theatre, cx, cy, metresPerPixel, objectsClose, props.showRoads, props.showObjects]);
+  }, [theatre, mapVersion, cx, cy, metresPerPixel, objectsClose, props.showRoads, props.showObjects]);
 
   const placingAir = props.placing === "plane" || props.placing === "helicopter";
   const showStands = zoom > -4 || props.parkingPick || placingAir;
@@ -395,7 +397,7 @@ export function MapView(props: {
   // Map images in tiles: the terrain, and the overlays over it.
   const imageTiles = (layer: "terrain" | "forest" | "towns" | "roads") =>
     new TileLayer<ImageBitmap | null>({
-      id: `${layer}-${theatre}`,
+      id: `${layer}-${theatre}-${mapVersion}`,
       tileSize: 256,
       minZoom: -16,
       maxZoom: 4,
@@ -410,7 +412,7 @@ export function MapView(props: {
           Math.max(b.top, b.bottom),
         ];
         const size = Math.round(256 * dpr);
-        const res = await fetch(terrainImageUrl(theatre, box, size, size, layer), { signal });
+        const res = await fetch(terrainImageUrl(theatre, box, size, size, layer, mapVersion), { signal });
         if (!res.ok) return null;
         return createImageBitmap(await res.blob());
       },

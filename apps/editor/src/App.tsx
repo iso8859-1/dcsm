@@ -20,6 +20,8 @@ import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef }
 
 const LAST_PATH = "dcsm.lastPath";
 const LAST_THEATRE = "dcsm.lastTheatre";
+/// The DCS folder, where the registry does not have it.
+const DCS_FOLDER = "dcsm.dcsFolder";
 const SIDEBAR_WIDTH = "dcsm.sidebarWidth";
 const SIDEBAR_DEFAULT = 300;
 const SIDEBAR_MIN = 160;
@@ -192,6 +194,60 @@ export function App() {
       cancelled = true;
     };
   }, [theatre, opened]);
+
+  // The map's files in the DCS install: whether they are read, or changed.
+  const [mapState, setMapState] = useState<api.MapState | null>(null);
+  const [mapVersion, setMapVersion] = useState(0);
+  const [reading, setReading] = useState<{ theatre: string; text: string; share: number } | null>(null);
+  // Maps not to offer again until the next start.
+  const [notNow, setNotNow] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    setMapState(null);
+    api.mapStatus(theatre, localStorage.getItem(DCS_FOLDER)).then(
+      (s) => !cancelled && setMapState(s.state),
+      () => {}, // then it is not offered
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [theatre, mapVersion]);
+  useEffect(() => {
+    const unlisten = listen<[string, number]>("read-map", ({ payload: [text, share] }) =>
+      setReading((r) => r && { ...r, text, share }),
+    );
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, []);
+  const theatreRef = useRef(theatre);
+  theatreRef.current = theatre;
+  const readMap = useCallback(async () => {
+    let dcs = localStorage.getItem(DCS_FOLDER);
+    if (mapState === "no_dcs") {
+      const picked = await open({ directory: true, title: "The DCS World folder (with Mods\\terrains in it)" });
+      if (typeof picked !== "string") return;
+      dcs = picked;
+    }
+    setReading({ theatre, text: "", share: 0 });
+    try {
+      const problems = await api.readMap(theatre, dcs);
+      if (dcs) localStorage.setItem(DCS_FOLDER, dcs);
+      if (problems.length) setError(`${theatre}: not everything could be read. ${problems.join("; ")}`);
+      else setNotice(`${theatre} was read from DCS`);
+    } catch (e) {
+      setError(`Reading ${theatre}: ${e}`);
+    }
+    // Also after an error: some of it may be new.
+    if (theatreRef.current === theatre) {
+      await api.terrainInfo(theatre).then(
+        (t) => theatreRef.current === theatre && setTerrain(t),
+        (e) => setError(String(e)),
+      );
+    }
+    setMapVersion((v) => v + 1);
+    setReading(null);
+  }, [theatre, mapState]);
 
   const missionRef = useRef<Mission | null>(null);
   missionRef.current = mission;
@@ -1026,6 +1082,22 @@ export function App() {
             ))}
           </select>
         </label>
+        <button
+          onClick={readMap}
+          disabled={reading != null || mapState == null || mapState === "no_overview" || mapState === "not_installed"}
+          title={
+            mapState === "no_overview"
+              ? `First run DCS's overview export of ${theatre}: dcsm terrain missions ${theatre}`
+              : mapState === "not_installed"
+                ? `${theatre} is not installed in DCS`
+                : mapState === "no_dcs"
+                  ? "DCS was not found: choose its folder, then its map files are read"
+                  : `Read ${theatre} from your DCS install (about a minute): heights, roads, forests, buildings, airfields.\n` +
+                    (mapState === "current" ? "It is up to date." : mapState === "partial" ? "Parts of it could not be read." : "")
+          }
+        >
+          Read map
+        </button>
       </header>
       <aside style={{ width: sidebar }}>
         <nav className="tabs">
@@ -1230,6 +1302,35 @@ export function App() {
             )}
           </div>
         )}
+        {reading ? (
+          <div className="read-map">
+            <span className="spinner" />
+            <span>
+              Reading {reading.theatre} from DCS{reading.text && `: ${reading.text}`}…
+            </span>
+            <progress value={reading.share} />
+          </div>
+        ) : (
+          (mapState === "unread" || mapState === "changed" || mapState === "old_reader") &&
+          !notNow.includes(theatre) &&
+          !(savedInDcs || importUndo || pendingImport) && (
+            <div className="import-banner">
+              <span>
+                {mapState === "unread"
+                  ? `${theatre} is not read from your DCS install yet.`
+                  : mapState === "changed"
+                    ? `The ${theatre} map in DCS has changed since it was read.`
+                    : `dcsm can now read more of the ${theatre} map.`}
+              </span>
+              <button className="primary" onClick={readMap} title="About a minute; you can go on working">
+                {mapState === "unread" ? "Read map" : "Read again"}
+              </button>
+              <button onClick={() => setNotNow((l) => [...l, theatre])} title="Don't ask again until the next start">
+                Not now
+              </button>
+            </div>
+          )
+        )}
         {(loadingMission || loadingTerrain) && (
           <div className="loading">
             <span className="spinner" />
@@ -1239,6 +1340,7 @@ export function App() {
         <MapView
           theatre={theatre}
           terrain={terrain}
+          mapVersion={mapVersion}
           mission={mission?.theatre === theatre ? mission : null}
           selectedFile={selectedFile}
           selectedWaypoint={selectedWaypoint}

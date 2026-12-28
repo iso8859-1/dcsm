@@ -21,6 +21,7 @@
 //! - [`mesh`]: heights, road surfaces and forests from the ground mesh;
 //! - [`roads`]: road and railway surfaces at 10 m;
 //! - [`scene`]: sizes of map objects;
+//! - [`read`]: all of that from the map's files into the cache, when needed;
 //! - [`Terrain`]: height and surface at a point, from the finest grid there.
 //!
 //! Coordinates are DCS map coordinates in metres: `x` north, `z` east.
@@ -38,6 +39,7 @@ pub mod los;
 pub mod mesh;
 pub mod models;
 pub mod objects;
+pub mod read;
 pub mod roadnet;
 pub mod roads;
 pub mod scene;
@@ -84,4 +86,18 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) fn invalid(msg: impl Into<String>) -> Error {
     Error::Invalid(msg.into())
+}
+
+/// Writes a cache file whole or not at all: through a temporary file, so
+/// that nobody (the editor while a map is read) sees half of one.
+pub(crate) fn write_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}.part", std::process::id()));
+    let part = std::path::PathBuf::from(part);
+    let done = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&part);
+        return Err(invalid(format!("writing {}: {e}", path.display())));
+    }
+    Ok(())
 }

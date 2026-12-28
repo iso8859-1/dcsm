@@ -288,168 +288,24 @@ fn missions(
     Ok(())
 }
 
-/// The DCS install: as given, else from the registry (standalone, then Steam's
-/// uninstall entry).
-fn dcs_install(given: Option<PathBuf>) -> Result<PathBuf> {
-    let valid = |p: &Path| p.join("Mods").join("terrains").is_dir();
-    if let Some(p) = given {
-        if !valid(&p) {
-            bail!("{} is not a DCS install (no Mods\\terrains)", p.display());
-        }
-        return Ok(p);
-    }
-    let keys = [
-        (r"HKCU\Software\Eagle Dynamics\DCS World", "Path"),
-        (r"HKCU\Software\Eagle Dynamics\DCS World OpenBeta", "Path"),
-        (
-            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 223750",
-            "InstallLocation",
-        ),
-    ];
-    for (key, value) in keys {
-        let Ok(out) = std::process::Command::new("reg")
-            .args(["query", key, "/v", value])
-            .output()
-        else {
-            break; // not Windows
-        };
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let path = text
-            .lines()
-            .find_map(|l| l.split_once("REG_SZ").map(|(_, p)| PathBuf::from(p.trim())));
-        if let Some(p) = path.filter(|p| valid(p)) {
-            return Ok(p);
-        }
-    }
-    bail!("cannot find the DCS install: use --dcs <folder>")
-}
-
-/// Heights, road surfaces, forests and map objects from the map's files.
+/// Heights, road surfaces, forests, map objects and airfields from the map's
+/// files.
 fn read(cache: &Cache, theatre: &str, step: f64, dcs: Option<PathBuf>) -> Result<()> {
-    if step.is_nan() || step < 10.0 {
-        bail!("--step must be at least 10 m");
+    use dcs_terrain::read::{self, Event};
+    if dcs.is_none() {
+        read::dcs_install(None).context("use --dcs <folder>")?;
     }
-    let dir = dcs_terrain::landscape::terrain_dir(&dcs_install(dcs)?, theatre)?;
-    let terrain = Terrain::load(&cache.root, theatre)?;
-    let Some(ov) = terrain.overview()? else {
-        bail!(
-            "no overview of {theatre} yet: run the mission of `dcsm terrain missions {theatre}` \
-             in DCS (a few minutes), then `dcsm terrain import`"
-        );
-    };
+    let dir = read::terrain_dir(dcs.as_deref(), theatre)?;
     println!("reading {}", dir.display());
-    let t0 = std::time::Instant::now();
-    // Separate files: if one no longer fits what dcsm knows (a DCS update),
-    // the other still helps.
-    let objects = read_objects(cache, theatre, &dir);
-    match &objects {
-        Ok(text) => println!("{text} ({:.0} s)", t0.elapsed().as_secs_f64()),
-        Err(e) => println!("map objects: not read: {e}"),
-    }
-    let airfields = dcs_terrain::airfields::read(&dir).and_then(|a| {
-        cache.store_airfields(theatre, &a)?;
-        Ok(a)
-    });
-    match &airfields {
-        Ok(a) => println!(
-            "airfields and helipads: {} with {} runways and {} parking stands",
-            a.len(),
-            a.iter().map(|a| a.runways.len()).sum::<usize>(),
-            a.iter()
-                .flat_map(|a| &a.stands)
-                .filter(|s| !s.is_runway_end())
-                .count()
-        ),
-        Err(e) => println!("airfields: not read: {e}"),
-    }
-    let airfields = airfields.map(|_| ());
-    let t0 = std::time::Instant::now();
-    let lines = dcs_terrain::roadnet::read(&dir).and_then(|l| {
-        cache.store_lines(theatre, &l)?;
-        Ok(l)
-    });
-    match &lines {
-        Ok(l) => {
-            let count = |k| l.iter().filter(|l| l.kind == k).count();
-            println!(
-                "road lines: {}, railway lines: {} ({:.0} s)",
-                count(dcs_terrain::features::LineKind::Road),
-                count(dcs_terrain::features::LineKind::Railway),
-                t0.elapsed().as_secs_f64()
-            );
-        }
-        Err(e) => println!("road lines: not read: {e}"),
-    }
-    let lines = lines.map(|_| ());
-    let t0 = std::time::Instant::now();
-    let mesh = dcs_terrain::mesh::Mesh::open(&dir)?;
-    let cover = mesh.cover()?;
-    cache.store_cover(theatre, &cover)?;
-    let cell = dcs_terrain::landcover::CELL;
-    let (roads, rails) = cover.roads.count();
-    println!(
-        "forests: {:.0} km2 with trees; roads: {:.1} million, railways: {:.1} million squares of 10 m ({:.0} s)",
-        cover.forest.cells() as f64 * cell * cell / 1e6,
-        roads as f64 / 1e6,
-        rails as f64 / 1e6,
-        t0.elapsed().as_secs_f64()
-    );
-    drop(cover);
-    let tiles = export::plan_tiles(&ov, step, export::tile_size(step));
-    let have = cache.grid_files(theatre)?;
-    let missing: Vec<&GridSpec> = tiles
-        .iter()
-        .filter(|t| !have.iter().any(|(g, _)| covers(g, t)))
-        .collect();
-    println!(
-        "heights at {step} m: {} of {} tiles to read, the others are there already",
-        missing.len(),
-        tiles.len()
-    );
-    for (n, spec) in missing.iter().enumerate() {
-        let t0 = std::time::Instant::now();
-        cache.store_grid(theatre, &mesh.grid(**spec)?)?;
-        println!(
-            "[{}/{}] x {:.0} km, z {:.0} km ({:.0} s)",
-            n + 1,
-            missing.len(),
-            spec.x0 / 1000.0,
-            spec.z0 / 1000.0,
-            t0.elapsed().as_secs_f64()
-        );
+    let problems = read::read(cache, theatre, &dir, step, &mut |e| match e {
+        Event::Report(text) => println!("{text}"),
+        Event::Step { name, .. } => println!("{name} ..."),
+    })?;
+    if !problems.is_empty() {
+        bail!("not everything could be read:\n{}", problems.join("\n"));
     }
     println!("done. Restart the editor if it is open.");
-    airfields.context("reading the airfields")?;
-    lines.context("reading the road lines")?;
-    objects.map(|_| ()).context("reading the map objects")
-}
-
-/// Map objects, their sizes and the trees from the map's scene file.
-fn read_objects(cache: &Cache, theatre: &str, dir: &Path) -> Result<String> {
-    let scene = dcs_terrain::scene::Scene::open(dir)?;
-    let sizes = scene.sizes();
-    cache.store_sizes(theatre, &sizes)?;
-    let models = dcs_terrain::models::read(dir)?;
-    let (features, mut trees) = scene.objects(&models, export::OBJECT_CELL)?;
-    cache.store_placed(theatre, &features)?;
-    let total = trees.total();
-    // An export of the trees stays.
-    if cache.objects(theatre)?.is_none() {
-        trees.theatre = theatre.to_owned();
-        cache.store_objects(&trees)?;
-    }
-    Ok(format!(
-        "map objects: {} of {} types; trees: {:.1} million; sizes: {} types",
-        features.objects.len(),
-        features.types.len(),
-        total as f64 / 1e6,
-        sizes.len()
-    ))
-}
-
-/// Whether grid `g` has all of tile `t`, as fine or finer.
-fn covers(g: &GridSpec, t: &GridSpec) -> bool {
-    g.step <= t.step && g.x0 <= t.x0 && g.z0 <= t.z0 && g.x1() >= t.x1() && g.z1() >= t.z1()
+    Ok(())
 }
 
 /// Forests from ESA WorldCover.
@@ -565,7 +421,7 @@ fn everything_mission(
     let grids = cache.grid_files(theatre)?;
     let heights: Vec<GridSpec> = all_heights
         .iter()
-        .filter(|t| !grids.iter().any(|(g, _)| covers(g, t)))
+        .filter(|t| !grids.iter().any(|(g, _)| dcs_terrain::read::covers(g, t)))
         .copied()
         .collect();
     let mut features = Vec::new();

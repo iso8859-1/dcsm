@@ -5,6 +5,7 @@
 //! <root>/<theatre>/grids/<step>m_x<x0>_z<z0>_<nx>x<nz>.grid
 //! <root>/<theatre>/airbases.lua
 //! <root>/<theatre>/airfields.lua
+//! <root>/<theatre>/read.txt                  (what was read from DCS's files)
 //! ```
 //!
 //! A `.grid` file: the magic `DCSMGRID`, format version (u32), `x0`, `z0`,
@@ -28,7 +29,7 @@ const VERSION: u32 = 1;
 const HEADER: usize = 8 + 4 + 3 * 8 + 2 * 4;
 const AIRBASES: &str = "airbases.lua";
 /// Airfields from the map's files, see [`crate::airfields`].
-const AIRFIELDS: &str = "airfields.lua";
+pub(crate) const AIRFIELDS: &str = "airfields.lua";
 /// Aircraft sizes, the same for all maps: `<root>/aircraft.lua`.
 const AIRCRAFT: &str = "aircraft.lua";
 /// Unit types and countries from DCS, the same for all maps: `<root>/units.lua`.
@@ -57,7 +58,7 @@ fn theatre_dir(root: &Path, theatre: &str) -> Result<PathBuf> {
     Ok(root.join(theatre))
 }
 
-fn grid_file_name(spec: &GridSpec) -> String {
+pub(crate) fn grid_file_name(spec: &GridSpec) -> String {
     format!(
         "{}m_x{}_z{}_{}x{}.grid",
         spec.step, spec.x0, spec.z0, spec.nx, spec.nz
@@ -146,6 +147,11 @@ impl Cache {
         Cache { root: root.into() }
     }
 
+    /// The folder of a map.
+    pub(crate) fn dir(&self, theatre: &str) -> Result<PathBuf> {
+        theatre_dir(&self.root, theatre)
+    }
+
     /// Stores an export: its grid, and its airfields (replacing earlier ones).
     pub fn store(&self, export: &Export) -> Result<()> {
         let dir = theatre_dir(&self.root, &export.theatre)?;
@@ -157,13 +163,14 @@ impl Cache {
             } else {
                 grid_file_name(&grid.spec)
             };
-            std::fs::write(grids.join(name), encode_grid(grid)?)?;
+            crate::write_file(&grids.join(&name), &encode_grid(grid)?)?;
+            crate::read::exported_grid(&dir, &name)?;
         }
         if !export.airbases.is_empty() {
             std::fs::create_dir_all(&dir)?;
             let list = Value::Table(Table::from_sequence(export.airbases.clone()));
             let text = dcs_lua::write_chunk_repo([("airbases", &list)]);
-            std::fs::write(dir.join(AIRBASES), text)?;
+            crate::write_file(&dir.join(AIRBASES), text.as_bytes())?;
         }
         Ok(())
     }
@@ -224,12 +231,11 @@ impl Cache {
         )?))
     }
 
-    /// Stores a height grid (replacing one of the same area and step).
+    /// Stores a height grid from the ground mesh (replacing one of the same area and step).
     pub fn store_grid(&self, theatre: &str, grid: &Grid) -> Result<()> {
         let dir = theatre_dir(&self.root, theatre)?.join("grids");
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(grid_file_name(&grid.spec)), encode_grid(grid)?)?;
-        Ok(())
+        crate::write_file(&dir.join(grid_file_name(&grid.spec)), &encode_grid(grid)?)
     }
 
     /// Stores the sizes of a map's object types.
@@ -252,9 +258,11 @@ impl Cache {
         crate::scene::store_objects(&theatre_dir(&self.root, theatre)?, f)
     }
 
-    /// Stores a map's object counts (replacing earlier ones).
+    /// Stores exported object counts of a map (replacing earlier ones).
     pub fn store_objects(&self, counts: &crate::objects::ObjectCounts) -> Result<()> {
-        crate::objects::store(&theatre_dir(&self.root, &counts.theatre)?, counts)
+        let dir = theatre_dir(&self.root, &counts.theatre)?;
+        crate::objects::store(&dir, counts)?;
+        crate::read::exported_trees(&dir)
     }
 
     /// A map's object counts, if exported.
@@ -360,7 +368,7 @@ impl Cache {
         std::fs::create_dir_all(&dir)?;
         let list = Value::Table(Table::from_sequence(crate::airfields::to_values(airfields)));
         let text = dcs_lua::write_chunk_repo([("airfields", &list)]);
-        Ok(std::fs::write(dir.join(AIRFIELDS), text)?)
+        crate::write_file(&dir.join(AIRFIELDS), text.as_bytes())
     }
 
     /// The airfields of a theatre (empty if none were exported yet), with
@@ -397,7 +405,7 @@ impl Cache {
     pub fn store_aircraft(&self, aircraft: &Table) -> Result<()> {
         std::fs::create_dir_all(&self.root)?;
         let text = dcs_lua::write_chunk_repo([("aircraft", &Value::Table(aircraft.clone()))]);
-        std::fs::write(self.root.join(AIRCRAFT), text)?;
+        crate::write_file(&self.root.join(AIRCRAFT), text.as_bytes())?;
         Ok(())
     }
 
@@ -419,7 +427,7 @@ impl Cache {
     pub fn store_units(&self, units: &Table) -> Result<()> {
         std::fs::create_dir_all(&self.root)?;
         let text = dcs_lua::write_chunk_repo([("units", &Value::Table(units.clone()))]);
-        std::fs::write(self.root.join(UNITS), text)?;
+        crate::write_file(&self.root.join(UNITS), text.as_bytes())?;
         Ok(())
     }
 

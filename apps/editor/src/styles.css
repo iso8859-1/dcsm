@@ -265,6 +265,13 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
   background: #fff8d6; border: 1px solid #d9c36a; border-radius: 4px;
   padding: 7px 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); color: #333a42;
 }
+.read-map {
+  position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 20;
+  display: flex; align-items: center; gap: 10px;
+  background: #fff; border: 1px solid #cdd3da; border-radius: 4px;
+  padding: 7px 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); color: #333a42;
+}
+.read-map progress { width: 140px; }
 .import-banner button.primary { background: #3b67a0; color: #fff; border-color: #2f5588; }
 .wp-options .label { flex: 0 0 130px; }
 .wp-options .row select { flex: 1; min-width: 0; }

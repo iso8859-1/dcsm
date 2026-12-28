@@ -145,7 +145,7 @@ pub fn parse(text: &str) -> Result<ObjectCounts> {
     Ok(out)
 }
 
-const FILE: &str = "objects.bin.z";
+pub(crate) const FILE: &str = "objects.bin.z";
 
 /// Stores a map's counts (replacing earlier ones). Binary, zlib: the cell
 /// size (f64), then per type its name (u16 length, bytes), the number of
@@ -166,7 +166,7 @@ pub fn store(dir: &Path, counts: &ObjectCounts) -> Result<()> {
         }
     }
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(FILE), z.finish()?)?;
+    crate::write_file(&dir.join(FILE), &z.finish()?)?;
     Ok(())
 }
 

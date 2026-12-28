@@ -24,7 +24,7 @@ use crate::models::Models;
 use crate::objects::ObjectCounts;
 use crate::{Result, invalid};
 
-const FILE: &str = "sizes.txt";
+pub(crate) const SIZES: &str = "sizes.txt";
 /// Object types a map can have, at most (Cold War Germany: 12,761).
 const MAX_TYPES: usize = 1_000_000;
 
@@ -348,13 +348,13 @@ pub(crate) fn store(dir: &Path, sizes: &Sizes) -> Result<()> {
         .collect();
     lines.sort_unstable();
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(FILE), lines.concat())?;
+    crate::write_file(&dir.join(SIZES), lines.concat().as_bytes())?;
     Ok(())
 }
 
 /// A map's stored sizes (empty without any).
 pub(crate) fn load(dir: &Path) -> Result<Sizes> {
-    let path = dir.join(FILE);
+    let path = dir.join(SIZES);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Sizes::new()),
@@ -409,7 +409,7 @@ pub(crate) fn store_objects(dir: &Path, f: &Features) -> Result<()> {
         z.write_all(&raw)?;
     }
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(OBJECTS), z.finish()?)?;
+    crate::write_file(&dir.join(OBJECTS), &z.finish()?)?;
     Ok(())
 }
 

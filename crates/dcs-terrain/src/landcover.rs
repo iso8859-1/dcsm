@@ -350,7 +350,7 @@ fn store_as(dir: &Path, file: &str, cover: &LandCover) -> Result<()> {
         z.write_all(&cover.blocks[&key])?;
     }
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(file), z.finish()?)?;
+    crate::write_file(&dir.join(file), &z.finish()?)?;
     Ok(())
 }
 

@@ -288,6 +288,10 @@ stay as exported). In 37 sampled tiles of Cold War Germany, 99.9 % of the export
 road points are within 10 m of its roads. The export missions leave roads out
 once they are read.
 
+The editor's *Read map* button does the same, and is offered when the map's files
+changed since (`read.txt` in the cache has their sizes and dates, and which height
+tiles came from them: these are read again, exports stay).
+
 It also reads runways, parking stands and taxiways (`AirfieldsTaxiways/*.rn4`)
 and adds them to the exported airfields, which alone have DCS's airfield ids.
 All 14,607 exported spots of four maps are there with the same number, within

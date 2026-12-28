@@ -206,7 +206,7 @@ pub fn store(dir: &Path, geo: &Geo) -> Result<()> {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     z.write_all(geo.to_text().as_bytes())?;
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(FILE), z.finish()?)?;
+    crate::write_file(&dir.join(FILE), &z.finish()?)?;
     Ok(())
 }
 

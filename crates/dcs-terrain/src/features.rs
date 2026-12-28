@@ -334,7 +334,7 @@ pub fn store(dir: &Path, export: &FeatureExport) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     z.write_all(export.to_text().as_bytes())?;
-    std::fs::write(dir.join(file_name(&export.area)), z.finish()?)?;
+    crate::write_file(&dir.join(file_name(&export.area)), &z.finish()?)?;
     Ok(())
 }
 
@@ -430,7 +430,7 @@ fn store_network(path: &Path, stamp: &str, lines: &[Line]) -> Result<()> {
             z.write_all(&zz.to_le_bytes())?;
         }
     }
-    std::fs::write(path, z.finish()?)?;
+    crate::write_file(path, &z.finish()?)?;
     Ok(())
 }
 

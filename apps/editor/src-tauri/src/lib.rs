@@ -125,6 +125,7 @@ commands! {
         objects: bool,
     ) -> R<FeaturesView>;
     fn terrain_info(theatre: String) -> R<TerrainView>;
+    fn map_status(theatre: String, dcs: Option<String>) -> R<api::MapStatusView>;
     fn terrain_height(theatre: String, east: f64, north: f64) -> R<Option<HeightView>>;
 }
 
@@ -199,6 +200,21 @@ fn waypoint_options(category: String) -> R<Vec<api::options::OptionInfo>> {
 #[tauri::command(async)]
 fn trigger_catalog() -> &'static api::triggers::Catalog {
     api::trigger_catalog()
+}
+
+/// Reads a map from the DCS install; `read-map` events (what is read, the
+/// share done) tell how far it is.
+#[tauri::command(async)]
+fn read_map(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    theatre: String,
+    dcs: Option<String>,
+) -> R<Vec<String>> {
+    use tauri::Emitter;
+    api::read_map(&state, theatre, dcs, &|name, share| {
+        let _ = app.emit("read-map", (name, share));
+    })
 }
 
 /// The viewshed as bytes (see [`api::line_of_sight`]).
@@ -305,6 +321,8 @@ pub fn run() {
             git_init,
             git_commit,
             terrain_info,
+            map_status,
+            read_map,
             terrain_height
         ])
         .run(tauri::generate_context!())
