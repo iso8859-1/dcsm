@@ -6,7 +6,8 @@
 //! ```text
 //! version 1                       (of this reader)
 //! file <bytes> <mtime> <path>     (the map's files, as they were)
-//! grid <name>                     (height grids from the mesh, not exports)
+//! grid <name>                     (height grids from the mesh, not exports;
+//!                                 also the overview)
 //! trees                           (the tree counts are from the scene file)
 //! partial                         (some part could not be read)
 //! ```
@@ -18,7 +19,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
-use crate::cache::{Cache, grid_file_name};
+use crate::cache::{Cache, OVERVIEW, grid_file_name};
 use crate::landscape::{self, files_in};
 use crate::{GridSpec, Result, Terrain, export, invalid};
 
@@ -30,12 +31,12 @@ const VERSION: u32 = 1;
 /// Step of the heights by default, in metres (the mesh has a point about
 /// every 50 m).
 pub const DEFAULT_STEP: f64 = 100.0;
+/// Step of the overview, as DCS exports it.
+const OVERVIEW_STEP: f64 = 1000.0;
 
 /// Whether a map's files are in the cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// DCS's overview export is missing, which reading needs.
-    NoOverview,
     /// Never read, or not to the end.
     Unread,
     /// The map's files changed since.
@@ -114,7 +115,7 @@ impl Stamp {
         let after = |p: &Path| modified(p).is_some_and(|t| t >= start);
         for (_, path) in cache.grid_files(theatre)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if name != "overview.grid" && after(&path) {
+            if name != OVERVIEW && after(&path) {
                 s.grids.insert(name.into_owned());
             }
         }
@@ -181,9 +182,6 @@ fn fingerprint(terrain: &Path, files: &[PathBuf]) -> Result<Vec<String>> {
 /// Whether the files of map folder `terrain` are in the cache as they are now.
 pub fn state(cache: &Cache, theatre: &str, terrain: &Path) -> Result<State> {
     let dir = cache.dir(theatre)?;
-    if !dir.join("grids").join("overview.grid").is_file() {
-        return Ok(State::NoOverview);
-    }
     let files = sources(terrain)?;
     let Some(s) = Stamp::load(&dir)? else {
         // Read before there were stamps?
@@ -253,9 +251,9 @@ pub fn dcs_install(given: Option<&Path>) -> Result<PathBuf> {
     Err(invalid("cannot find the DCS install"))
 }
 
-/// Reads the map in folder `terrain` into the cache: map objects, airfields,
-/// roads and railways, forests, road surfaces, and heights every `step`
-/// metres where no export has them. Returns the parts that could not be read
+/// Reads the map in folder `terrain` into the cache: an overview, if DCS
+/// exported none, map objects, airfields, roads and railways, forests, road
+/// surfaces, and heights every `step` metres where no export has them. Returns the parts that could not be read
 /// (a DCS update may change a file's format; the others still help).
 pub fn read(
     cache: &Cache,
@@ -267,16 +265,11 @@ pub fn read(
     if step.is_nan() || step < 10.0 {
         return Err(invalid("the step must be at least 10 m"));
     }
-    let Some(ov) = Terrain::load(&cache.root, theatre)?.overview()? else {
-        return Err(invalid(format!(
-            "no overview of {theatre} yet: run the mission of `dcsm terrain missions {theatre}` \
-             in DCS (a few minutes), then `dcsm terrain import`"
-        )));
-    };
     let dir = cache.dir(theatre)?;
     // Before reading: a change while reading is then seen next time.
     let files = fingerprint(terrain, &sources(terrain)?)?;
-    let old = match Stamp::load(&dir)? {
+    std::fs::create_dir_all(&dir)?;
+    let mut old = match Stamp::load(&dir)? {
         Some(s) => s,
         None => {
             // Stored without files, so that a first read that is interrupted
@@ -287,8 +280,41 @@ pub fn read(
         }
     };
     let changed = old.files != files || old.version != VERSION;
-    let tiles = export::plan_tiles(&ov, step, export::tile_size(step));
-    let have = cache.grid_files(theatre)?;
+    let mut problems = Vec::new();
+    let mut mesh = None;
+    let has_overview = dir.join("grids").join(OVERVIEW).is_file();
+    if !has_overview || (changed && old.grids.contains(OVERVIEW)) {
+        on(Event::Step {
+            name: "overview",
+            share: 0.0,
+        });
+        // First, so that it is not taken for an export.
+        old.grids.insert(OVERVIEW.to_owned());
+        old.store(&dir)?;
+        let t0 = Instant::now();
+        let made = crate::mesh::Mesh::open(terrain).and_then(|m| {
+            cache.store_overview(theatre, &m.grid(m.extent(OVERVIEW_STEP))?)?;
+            Ok(m)
+        });
+        match made {
+            Ok(m) => {
+                mesh = Some(m);
+                let secs = t0.elapsed().as_secs_f64();
+                on(Event::Report(format!("overview ({secs:.0} s)")));
+            }
+            Err(e) => {
+                let text = format!("overview: not read: {e}");
+                on(Event::Report(text.clone()));
+                problems.push(text);
+            }
+        }
+    }
+    let tiles = match Terrain::load(&cache.root, theatre)?.overview()? {
+        Some(ov) => export::plan_tiles(&ov, step, export::tile_size(step)),
+        None => Vec::new(),
+    };
+    let mut have = cache.grid_files(theatre)?;
+    have.retain(|(_, p)| !p.ends_with(OVERVIEW));
     let name = |p: &Path| {
         p.file_name()
             .unwrap_or_default()
@@ -316,7 +342,6 @@ pub fn read(
     const STARTS: [usize; 4] = [0, 45, 45, 50];
     const HEIGHTS: usize = 80;
     let share = |at: usize| at as f64 / (HEIGHTS + grids.len()) as f64;
-    let mut problems = Vec::new();
     let mut part = |n: usize,
                     label: &str,
                     on: &mut dyn FnMut(Event),
@@ -355,9 +380,11 @@ pub fn read(
         airfields(cache, theatre, terrain)
     });
     part(2, "roads", on, &mut || lines(cache, theatre, terrain));
-    let mut mesh = None;
     part(3, "forests", on, &mut || {
-        let m = crate::mesh::Mesh::open(terrain)?;
+        let m = match mesh.take() {
+            Some(m) => m,
+            None => crate::mesh::Mesh::open(terrain)?,
+        };
         let text = cover(cache, theatre, &m)?;
         mesh = Some(m);
         Ok(text)
@@ -386,7 +413,7 @@ pub fn read(
             cache.store_grid(theatre, &mesh.grid(*spec)?)?;
         }
     }
-    if problems.len() == STARTS.len() {
+    if problems.len() >= STARTS.len() {
         return Err(invalid(problems.join("\n")));
     }
     stamp.files = files;
@@ -491,10 +518,8 @@ mod tests {
         let cache = Cache::new(root.join("cache"));
         let dir = cache.dir("Test").unwrap();
         let state = || super::state(&cache, "Test", &terrain).unwrap();
-        assert_eq!(state(), State::NoOverview);
-        std::fs::create_dir_all(dir.join("grids")).unwrap();
-        std::fs::write(dir.join("grids/overview.grid"), b"").unwrap();
         assert_eq!(state(), State::Unread);
+        std::fs::create_dir_all(&dir).unwrap();
         // Read before there were stamps.
         std::fs::write(dir.join(crate::cache::AIRFIELDS), b"").unwrap();
         assert_eq!(state(), State::Current);
@@ -566,6 +591,19 @@ mod tests {
             }
         });
         assert!(result.is_err() && steps == 4);
+        assert_eq!(state(), State::Unread);
+
+        // The same for a map of which nothing is known.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut names = Vec::new();
+        let result = read(&cache, "Test", &terrain, 100.0, &mut |e| {
+            if let Event::Step { name, .. } = e {
+                names.push(name.to_owned());
+            }
+        });
+        let e = result.unwrap_err().to_string();
+        assert!(e.contains("overview: not read"), "{e}");
+        assert_eq!(names[0], "overview");
         assert_eq!(state(), State::Unread);
         std::fs::remove_dir_all(&root).unwrap();
     }

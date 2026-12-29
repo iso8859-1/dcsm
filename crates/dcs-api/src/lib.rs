@@ -776,8 +776,8 @@ pub fn new_mission(
     if fields.is_empty() {
         return Err(format!(
             "the airfields of {theatre} are not known yet, and without them parked aircraft \
-             would not appear in DCS: run the map's overview mission first (dcsm terrain \
-             missions {theatre})"
+             would not appear in DCS: read the map first (\"Read map\" in the editor, or \
+             dcsm terrain read {theatre})"
         ));
     }
     let n = fields.len() as f64;
@@ -2646,7 +2646,7 @@ pub fn terrain_info(state: &AppState, theatre: String) -> Result<TerrainView, St
 #[derive(Serialize, Debug)]
 pub struct MapStatusView {
     /// `current`, `unread`, `changed` (by a DCS update), `old_reader` (this
-    /// dcsm reads more), `partial`, `no_overview`, `not_installed` (the map)
+    /// dcsm reads more), `partial`, `not_installed` (the map)
     /// or `no_dcs` (the install was not found).
     pub state: &'static str,
 }
@@ -2671,7 +2671,6 @@ pub fn map_status(
     let cache = dcs_terrain::cache::Cache::new(root);
     view(
         match read::state(&cache, &theatre, &dir).map_err(|e| e.to_string())? {
-            State::NoOverview => "no_overview",
             State::Unread => "unread",
             State::Changed => "changed",
             State::OldReader => "old_reader",
@@ -2798,6 +2797,15 @@ pub fn map_read(state: &AppState) -> Option<MapReadView> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+/// Maps with cached terrain and those of the DCS install, which can be read.
+pub fn maps(state: &AppState, dcs: Option<String>) -> Result<Vec<String>, String> {
+    let mut maps = theatres(state)?;
+    maps.extend(installed_maps(dcs));
+    maps.sort();
+    maps.dedup();
+    Ok(maps)
 }
 
 /// The maps in the DCS install (`dcs`, or the registry's); none without one.

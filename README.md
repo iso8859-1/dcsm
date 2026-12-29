@@ -282,8 +282,7 @@ about a minute (the ground mesh `.surface5`, the scene `.scn5` and the road netw
 nothing there is
 changed, and no map data comes with dcsm). Compared with DCS's own
 `land.getHeight` at some 190 million land points inside four maps, 106 differ by
-more than 1 m. It needs the overview (1. below) and does not replace exported
-heights. Of 10.75 million exported map objects on Caucasus and Cold War Germany,
+more than 1 m. It does not replace exported heights. Of 10.75 million exported map objects on Caucasus and Cold War Germany,
 it finds all but 1,931 (vehicles and shelters that DCS adds on airfields; these
 stay as exported). In 37 sampled tiles of Cold War Germany, 99.9 % of the exported
 road points are within 10 m of its roads. The export missions leave roads out
@@ -294,13 +293,18 @@ changed since (`read.txt` in the cache has their sizes and dates, and which heig
 tiles came from them: these are read again, exports stay).
 
 It also reads runways, parking stands and taxiways (`AirfieldsTaxiways/*.rn4`)
-and adds them to the exported airfields, which alone have DCS's airfield ids.
+and adds them to the exported airfields. A map without an export gets its
+airfields from these files alone: DCS's airfield ids are in the map's `Radio.lua`
+(right for all 266 airfields that have a radio on four maps), its position is 30 m
+to the left of the first runway's start, and the stand types tell who can park.
+Helipads without a radio have no known id and are left out until DCS exports them.
 All 14,607 exported spots of four maps are there with the same number, within
 5 cm, and so are the stand names where the hook exported them (Caucasus).
 Runways are taken from the files: at airfields with several, DCS's
 `getRunways` mixes up their names, lengths and directions.
 
-Everything else DCS exports itself, by missions that sample its terrain:
+The rest DCS exports itself, by missions that sample its terrain (and all of the
+above, if a DCS update makes the files unreadable):
 
 1. `dcsm terrain missions Caucasus` writes an *overview* mission to
    `Saved Games\DCS\Missions\dcsm-terrain\Caucasus`. Run it in DCS: it finds

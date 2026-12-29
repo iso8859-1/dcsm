@@ -243,7 +243,8 @@ fn missions(
             .with_context(|| format!("writing {}", path.display()))
     };
     match terrain.overview()? {
-        Some(ov) if !force_overview => {
+        // One read from the map's files lacks what only this mission tells.
+        Some(ov) if !force_overview && cache.has_exported_airfields(theatre) => {
             let tiles = export::plan_tiles(&ov, step, tile);
             if tiles.is_empty() {
                 bail!("the overview of {theatre} has no land");

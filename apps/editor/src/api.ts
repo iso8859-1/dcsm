@@ -303,7 +303,8 @@ export interface Height {
   step: number;
 }
 
-export const theatres = () => invoke<string[]>("theatres");
+/// Maps with data and those in the DCS install (`dcs`: its folder, if not the one in the registry).
+export const maps = (dcs: string | null) => invoke<string[]>("maps", { dcs });
 /// Makes an empty mission in the new folder `name` in `folder`, under git.
 export const newMission = (name: string, folder: string, theatre: string) =>
   invoke<Mission>("new_mission", { name, folder, theatre });
@@ -499,7 +500,6 @@ export type MapState =
   | "changed"
   | "old_reader"
   | "partial"
-  | "no_overview"
   | "not_installed"
   | "no_dcs";
 /// `dcs`: the DCS folder, if not the one in the registry.

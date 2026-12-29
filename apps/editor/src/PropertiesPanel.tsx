@@ -118,7 +118,7 @@ function StartRow(props: { group: Group; onChange: (s: Start) => void; canPark: 
           ? "Changing to the air or a ground start detaches the group from its airfield, FARP or ship"
           : props.canPark
             ? "Parking: then click a parking spot on the map"
-            : "No parking spots known for this map: run its overview mission with the dcsm hook"
+            : "No parking spots known for this map: read it with Read map"
       }
     >
       <select

@@ -475,7 +475,7 @@ mod tests {
     fn maps_to_read() {
         let top = std::env::temp_dir().join(format!("dcsm-mcp-maps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&top);
-        // Two installed maps, one of them with its overview, both without files.
+        // Two installed maps without files, one of them with an overview.
         for m in ["Aland", "Bland"] {
             let dir = top.join("dcs/Mods/terrains").join(m);
             std::fs::create_dir_all(&dir).unwrap();
@@ -493,22 +493,19 @@ mod tests {
         let (ok, text) = call(&s, "map_status", json!({ "dcs": dcs }));
         assert!(ok && !text.contains("last_read"), "{text}");
         let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            v["maps"],
-            json!({ "Aland": "no_overview", "Bland": "unread" })
-        );
+        assert_eq!(v["maps"], json!({ "Aland": "unread", "Bland": "unread" }));
 
         let read = |map: &str| call(&s, "read_map", json!({ "map": map, "dcs": dcs }));
-        let (ok, text) = read("Aland");
-        assert!(!ok && text.contains("terrain missions Aland"), "{text}");
         let (ok, text) = read("Cland");
         assert!(!ok && text.contains("installed: Aland, Bland"), "{text}");
         assert!(told.try_recv().is_err(), "nothing started");
         // Fails while reading; the next one can start all the same.
-        for _ in 0..2 {
-            let (ok, text) = read("Bland");
-            assert!(!ok && text.contains("reading Bland"), "{text}");
-            assert_eq!(told.try_iter().collect::<Vec<_>>(), [true, false]);
+        for map in ["Aland", "Bland", "Bland"] {
+            let (ok, text) = read(map);
+            assert!(!ok && text.contains(&format!("reading {map}")), "{text}");
+            let told: Vec<bool> = told.try_iter().collect();
+            let (last, steps) = told.split_last().unwrap();
+            assert!(!last && !steps.is_empty() && steps.iter().all(|&s| s));
         }
         let (_, text) = call(&s, "map_status", json!({ "dcs": dcs }));
         assert!(text.contains("last_read"), "{text}");

@@ -28,6 +28,7 @@ const MAGIC: &[u8; 8] = b"DCSMGRID";
 const VERSION: u32 = 1;
 const HEADER: usize = 8 + 4 + 3 * 8 + 2 * 4;
 const AIRBASES: &str = "airbases.lua";
+pub(crate) const OVERVIEW: &str = "overview.grid";
 /// Airfields from the map's files, see [`crate::airfields`].
 pub(crate) const AIRFIELDS: &str = "airfields.lua";
 /// Aircraft sizes, the same for all maps: `<root>/aircraft.lua`.
@@ -159,7 +160,7 @@ impl Cache {
             let grids = dir.join("grids");
             std::fs::create_dir_all(&grids)?;
             let name = if export.overview {
-                "overview.grid".to_owned()
+                OVERVIEW.to_owned()
             } else {
                 grid_file_name(&grid.spec)
             };
@@ -233,9 +234,18 @@ impl Cache {
 
     /// Stores a height grid from the ground mesh (replacing one of the same area and step).
     pub fn store_grid(&self, theatre: &str, grid: &Grid) -> Result<()> {
+        self.store_grid_as(theatre, &grid_file_name(&grid.spec), grid)
+    }
+
+    /// Stores a coarse grid of a whole map.
+    pub(crate) fn store_overview(&self, theatre: &str, grid: &Grid) -> Result<()> {
+        self.store_grid_as(theatre, OVERVIEW, grid)
+    }
+
+    fn store_grid_as(&self, theatre: &str, name: &str, grid: &Grid) -> Result<()> {
         let dir = theatre_dir(&self.root, theatre)?.join("grids");
         std::fs::create_dir_all(&dir)?;
-        crate::write_file(&dir.join(grid_file_name(&grid.spec)), &encode_grid(grid)?)
+        crate::write_file(&dir.join(name), &encode_grid(grid)?)
     }
 
     /// Stores the sizes of a map's object types.
@@ -371,14 +381,22 @@ impl Cache {
         crate::write_file(&dir.join(AIRFIELDS), text.as_bytes())
     }
 
-    /// The airfields of a theatre (empty if none were exported yet), with
-    /// what the map's files add to them.
+    /// The airfields of a theatre: those DCS exported, with what the map's
+    /// files add to them; else those of the files whose ids are known. Empty
+    /// if the map was neither exported nor read.
     pub fn airbases(&self, theatre: &str) -> Result<Vec<Value>> {
         let mut list = self.list(theatre, AIRBASES, "airbases")?;
-        if !list.is_empty() {
-            crate::airfields::merge(&mut list, self.list(theatre, AIRFIELDS, "airfields")?);
+        let files = self.list(theatre, AIRFIELDS, "airfields")?;
+        if list.is_empty() {
+            return Ok(crate::airfields::usable(files));
         }
+        crate::airfields::merge(&mut list, files);
         Ok(list)
+    }
+
+    /// Whether DCS exported the airfields of a map.
+    pub fn has_exported_airfields(&self, theatre: &str) -> bool {
+        theatre_dir(&self.root, theatre).is_ok_and(|d| d.join(AIRBASES).is_file())
     }
 
     /// The list `name` in a Lua file of a theatre (empty without the file).

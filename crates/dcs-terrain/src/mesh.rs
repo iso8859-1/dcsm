@@ -367,6 +367,27 @@ impl Mesh {
         })
     }
 
+    /// A grid of `step` metres over the whole mesh, its points at multiples of
+    /// the step.
+    pub fn extent(&self, step: f64) -> GridSpec {
+        let edge = |i: usize, f: fn(f64, f64) -> f64, none: f64| {
+            self.tiles.iter().map(|t| t.area[i]).fold(none, f)
+        };
+        let from = |i| (edge(i, f64::min, f64::INFINITY) / step).ceil() * step;
+        let n = |i, from: f64| {
+            let to = (edge(i, f64::max, f64::NEG_INFINITY) / step).floor() * step;
+            ((to - from) / step).max(0.0) as usize + 1
+        };
+        let (x0, z0) = (from(0), from(1));
+        GridSpec {
+            x0,
+            z0,
+            step,
+            nx: n(2, x0),
+            nz: n(3, z0),
+        }
+    }
+
     /// Heights and surfaces on a grid, as DCS reports them. Outside the mesh
     /// DCS has flat filler land at 5 m.
     ///

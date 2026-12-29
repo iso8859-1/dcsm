@@ -167,7 +167,7 @@ export function App() {
   const [height, setHeight] = useState<Height | null>(null);
 
   useEffect(() => {
-    api.theatres().then(setTheatres, (e) => setError(String(e)));
+    api.maps(localStorage.getItem(DCS_FOLDER)).then(setTheatres, (e) => setError(String(e)));
     const last = localStorage.getItem(LAST_PATH);
     if (last) load(last);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -249,6 +249,7 @@ export function App() {
     try {
       await api.readMap(theatre, dcs);
       if (dcs) localStorage.setItem(DCS_FOLDER, dcs);
+      setTheatres(await api.maps(dcs));
     } catch (e) {
       setError(`Reading ${theatre}: ${e}`);
     }
@@ -488,7 +489,7 @@ export function App() {
       if (g.airbase == null || !isAircraft(g)) return null;
       const airbase = terrain?.airbases.find((a) => a.id === g.airbase && a.parking.length > 0);
       if (!airbase) {
-        setError(`${g.name}: no parking spots known for its airfield (run the map's overview mission with the dcsm hook)`);
+        setError(`${g.name}: no parking spots known for its airfield (read the map with Read map)`);
         return undefined;
       }
       const r = stands(airbase);
@@ -1229,16 +1230,14 @@ export function App() {
         </label>
         <button
           onClick={readMap}
-          disabled={reading != null || mapState == null || mapState === "no_overview" || mapState === "not_installed"}
+          disabled={reading != null || mapState == null || mapState === "not_installed"}
           title={
-            mapState === "no_overview"
-              ? `First run DCS's overview export of ${theatre}: dcsm terrain missions ${theatre}`
-              : mapState === "not_installed"
-                ? `${theatre} is not installed in DCS`
-                : mapState === "no_dcs"
-                  ? "DCS was not found: choose its folder, then its map files are read"
-                  : `Read ${theatre} from your DCS install (about a minute): heights, roads, forests, buildings, airfields.\n` +
-                    (mapState === "current" ? "It is up to date." : mapState === "partial" ? "Parts of it could not be read." : "")
+            mapState === "not_installed"
+              ? `${theatre} is not installed in DCS`
+              : mapState === "no_dcs"
+                ? "DCS was not found: choose its folder, then its map files are read"
+                : `Read ${theatre} from your DCS install (about a minute): heights, roads, forests, buildings, airfields.\n` +
+                  (mapState === "current" ? "It is up to date." : mapState === "partial" ? "Parts of it could not be read." : "")
           }
         >
           Read map

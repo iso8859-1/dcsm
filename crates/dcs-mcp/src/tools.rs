@@ -244,8 +244,8 @@ pub fn all() -> Vec<Tool> {
             "map_status",
             "The maps and whether their data (heights, roads, forests, buildings, airfields with \
              parking) is read from the user's DCS install: current, unread, changed (by a DCS \
-             update), old_reader (dcsm reads more now), partial, no_overview (its overview \
-             mission must be run in DCS first), not_installed, no_dcs. Also how far read_map is.",
+             update), old_reader (dcsm reads more now), partial, \
+             not_installed, no_dcs. Also how far read_map is.",
             vec![opt(s("dcs", "The DCS folder, if dcsm does not find it"))],
             map_status,
         ),
@@ -1290,12 +1290,8 @@ const READ_WAIT: Duration = Duration::from_secs(40);
 
 fn map_status(st: &AppState, a: &Args) -> R {
     let dcs = a.opt_str("dcs");
-    let mut maps = api::installed_maps(dcs.clone());
-    maps.extend(api::theatres(st)?);
-    maps.sort();
-    maps.dedup();
     let mut states = Map::new();
-    for m in maps {
+    for m in api::maps(st, dcs.clone())? {
         let state = api::map_status(st, m.clone(), dcs.clone())?.state;
         states.insert(m, json!(state));
     }
@@ -1324,13 +1320,6 @@ fn read_map(st: &Arc<AppState>, a: &Args) -> R {
             return Err(format!(
                 "{map} is not installed in DCS (installed: {})",
                 api::installed_maps(dcs).join(", ")
-            ));
-        }
-        "no_overview" => {
-            return Err(format!(
-                "{map} needs its overview first, which only DCS can make: the user runs `dcsm \
-                 terrain missions {map}`, flies that mission in DCS (a few minutes), then runs \
-                 `dcsm terrain import` and restarts the editor"
             ));
         }
         "current" if !a.opt_bool("again")?.unwrap_or(false) => {
@@ -1364,8 +1353,7 @@ fn new_mission(st: &AppState, a: &Args) -> R {
     let maps = api::theatres(st)?;
     if !maps.contains(&map) {
         return Err(format!(
-            "no data of map {map} (maps with data: {}). Another map needs its overview first: \
-             the user runs `dcsm terrain missions <map>` and that mission in DCS",
+            "no data of map {map} (maps with data: {}). Read another map first: read_map",
             maps.join(", ")
         ));
     }
@@ -1521,7 +1509,7 @@ fn airbases(st: &AppState, a: &Args) -> R {
     let t = terrain(st)?;
     if t.airbases.is_empty() {
         return Err(format!(
-            "no airbases known on {}: run the dcsm overview export",
+            "no airbases known on {}: read the map first (read_map)",
             t.theatre
         ));
     }

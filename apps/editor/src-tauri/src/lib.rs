@@ -35,7 +35,7 @@ macro_rules! commands {
 type R<T> = Result<T, String>;
 
 commands! {
-    fn theatres() -> R<Vec<String>>;
+    fn maps(dcs: Option<String>) -> R<Vec<String>>;
     fn current_mission() -> R<Option<MissionView>>;
     fn import_miz(miz: String) -> R<api::ImportView>;
     fn undo_import() -> R<MissionView>;
@@ -274,7 +274,7 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
-            theatres,
+            maps,
             current_mission,
             import_miz,
             undo_import,

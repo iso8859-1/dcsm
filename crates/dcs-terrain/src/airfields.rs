@@ -24,11 +24,23 @@
 //! The number of a crossing is DCS's spot number (`parking` in a mission,
 //! `Term_Index` for scripts), its name the `parking_id`.
 //!
-//! The files do not have DCS's airfield ids, which missions refer to. So
-//! [`merge`] adds what is here to the airfields DCS exported, found by the
-//! positions of their stands. It also puts right the runways of airfields
-//! with several: DCS's `getRunways` mixes up their names and lengths.
+//! The files do not have DCS's airfield ids, which missions refer to. The
+//! map's `Radio.lua` has them, by the names of the files:
+//!
+//! ```text
+//! -- Anapa                              the file, without `.rn4`
+//! radioId = 'airfield12_0';             the id
+//! ```
+//!
+//! So a map needs no export for its airfields ([`usable`]); only helipads
+//! without a radio are missing, and names are those of the files, which
+//! differ from DCS's here and there (Anapa: Anapa-Vityazevo).
+//!
+//! Where DCS exported the airfields, [`merge`] adds what is here to them,
+//! found by the positions of their stands. It also puts right the runways of
+//! airfields with several: DCS's `getRunways` mixes up their names and lengths.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::path::Path;
 
@@ -48,6 +60,9 @@ const SAME: f64 = 1.0;
 /// An airfield as its file has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Airfield {
+    /// DCS's id, if the map's radios tell it.
+    pub id: Option<i64>,
+    pub name: String,
     pub stands: Vec<Stand>,
     pub runways: Vec<Runway>,
     /// Centre lines (x, z).
@@ -67,6 +82,26 @@ pub struct Stand {
 impl Stand {
     pub fn is_runway_end(&self) -> bool {
         self.kind.starts_with("rwy") || self.kind.starts_with("stand_vpp")
+    }
+
+    /// Caucasus's `stand_shelter` is none for DCS.
+    fn is_shelter(&self) -> bool {
+        self.kind.contains("shelter") && self.kind != "stand_shelter"
+    }
+
+    /// Whether helicopters and aeroplanes can park here. The same as DCS's
+    /// `Term_Type` for all stands of four maps.
+    fn takes(&self) -> Option<(bool, bool)> {
+        let k = self.kind.as_str();
+        if self.is_runway_end() || stand_size(k).is_none() {
+            return None;
+        }
+        if k.starts_with("hellicopter") || k.contains("_heli") {
+            return Some((true, false));
+        }
+        let open = matches!(k, "stand_12_5x18_5m_shelter" | "stand_14x20m_shelter");
+        let airplanes_only = k.ends_with("_only_airplanes") || (k.contains("shelter") && !open);
+        Some((!airplanes_only, true))
     }
 }
 
@@ -94,10 +129,60 @@ pub fn read(terrain: &Path) -> Result<Vec<Airfield>> {
             terrain.display()
         )));
     }
+    let radios = radios(terrain)?;
     files
         .iter()
-        .map(|p| read_file(p).map_err(|e| invalid(format!("{}: {e}", p.display()))))
+        .map(|p| {
+            let mut a = read_file(p).map_err(|e| invalid(format!("{}: {e}", p.display())))?;
+            let name = p.file_stem().unwrap_or_default().to_string_lossy();
+            a.id = radios.get(name.as_ref()).copied();
+            a.name = readable(&name);
+            Ok(a)
+        })
         .collect()
+}
+
+/// A file name for people: `KUTAISI`, `Al_Qusayr` as Kutaisi, Al Qusayr.
+fn readable(file: &str) -> String {
+    let name = file.replace('_', " ");
+    if name.len() > 4 && name.chars().all(|c| c.is_ascii_uppercase()) {
+        return name[..1].to_owned() + &name[1..].to_ascii_lowercase();
+    }
+    name
+}
+
+/// Airfield ids in the map's `Radio.lua`, by file name.
+fn radios(terrain: &Path) -> Result<HashMap<String, i64>> {
+    for e in std::fs::read_dir(terrain)? {
+        let e = e?;
+        if e.file_name().eq_ignore_ascii_case("radio.lua") {
+            return Ok(parse_radios(&String::from_utf8_lossy(&std::fs::read(
+                e.path(),
+            )?)));
+        }
+    }
+    Ok(HashMap::new())
+}
+
+fn parse_radios(text: &str) -> HashMap<String, i64> {
+    let mut all: Vec<(String, i64)> = Vec::new();
+    let mut name = None;
+    for l in text.lines().map(str::trim) {
+        if let Some(c) = l.strip_prefix("--") {
+            name = Some(c.trim().to_owned());
+        } else if l.starts_with("radioId") {
+            let id = l
+                .split_once("'airfield")
+                .and_then(|(_, r)| r.split_once('_')?.0.parse().ok());
+            if let (Some(n), Some(id)) = (name.take(), id) {
+                all.push((n, id));
+            }
+        }
+    }
+    // An airfield may have several radios; a name or id that is not clear is
+    // no use: a wrong id would send aircraft elsewhere.
+    let clear = |a: &&(String, i64)| all.iter().all(|b| (a.0 == b.0) == (a.1 == b.1));
+    all.iter().filter(clear).cloned().collect()
 }
 
 fn read_file(path: &Path) -> Result<Airfield> {
@@ -172,6 +257,8 @@ fn read_file(path: &Path) -> Result<Airfield> {
         taxiways.push(simplify(&points, TOLERANCE));
     }
     Ok(Airfield {
+        id: None,
+        name: String::new(),
         stands,
         runways,
         taxiways,
@@ -319,7 +406,11 @@ impl Airfield {
                 t.insert("width", Value::number(w));
                 t.insert("length", Value::number(l));
                 t.insert("height", Value::number(h));
-                t.insert("shelter", Value::Bool(s.kind.contains("shelter")));
+                t.insert("shelter", Value::Bool(s.is_shelter()));
+            }
+            if let (Some((helicopters, airplanes)), Some(t)) = (s.takes(), v.as_table_mut()) {
+                t.insert("helicopters", Value::Bool(helicopters));
+                t.insert("airplanes", Value::Bool(airplanes));
             }
             v
         });
@@ -344,11 +435,29 @@ impl Airfield {
                     .collect(),
             )
         });
-        table([
+        let mut v = table([
+            ("name", Value::Str(self.name.clone())),
             ("parking", list(stands.collect())),
             ("runways", list(runways.collect())),
             ("taxiways", list(taxiways.collect())),
-        ])
+        ]);
+        // DCS has an airfield 30 m to the left of its first runway's start.
+        let place = (self.runways.first())
+            .map(|r| {
+                let [[x, y, z], [x1, _, z1]] = r.ends;
+                let (dx, dz) = (x1 - x, z1 - z);
+                let l = dx.hypot(dz).max(1.0);
+                [x + 30.0 * dz / l, y, z - 30.0 * dx / l]
+            })
+            .or_else(|| self.stands.first().map(|s| s.position));
+        if let (Some(id), Some([x, y, z]), Some(t)) = (self.id, place, v.as_table_mut()) {
+            t.insert("id", Value::Int(id));
+            t.insert("category", Value::Int(0));
+            for (k, v) in [("x", x), ("y", y), ("z", z)] {
+                t.insert(k, metres(v));
+            }
+        }
+        v
     }
 }
 
@@ -365,6 +474,24 @@ fn sequence<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Table> {
 fn spot(s: &Table) -> Option<(i64, f64, f64)> {
     let get = |k: &str| s.get(k).and_then(Value::as_f64);
     Some((s.get("index")?.as_i64()?, get("x")?, get("z")?))
+}
+
+/// The airfields with ids, as if exported, for a map without an export.
+pub(crate) fn usable(mut files: Vec<Value>) -> Vec<Value> {
+    files.retain_mut(|a| {
+        let Some(a) = a.as_table_mut().filter(|a| a.get("id").is_some()) else {
+            return false;
+        };
+        // Runway ends and holding points have names too.
+        let stands: Vec<Value> = (a.get("parking").and_then(Value::as_table).into_iter())
+            .flat_map(|p| p.sequence())
+            .filter(|s| s.as_table().is_some_and(|s| s.get("airplanes").is_some()))
+            .cloned()
+            .collect();
+        a.insert("parking", Value::Table(Table::from_sequence(stands)));
+        true
+    });
+    files
 }
 
 /// Adds to the exported airfields what the files have: taxiways, all
@@ -521,6 +648,24 @@ mod tests {
         assert_eq!((a.stands[0].index, a.stands[0].name.as_str()), (0, "12"));
         assert_eq!(a.runways[0].width, 45.0);
         assert_eq!(a.taxiways, [[(100.0, 0.0), (0.0, 0.0)]]);
+        // Without a radio, no id.
+        assert_eq!((a.id, a.name.as_str()), (None, "a"));
+        assert!(usable(to_values(&all)).is_empty());
+        std::fs::write(
+            dir.join("radio.lua"),
+            "radio = {\n{\n-- a\nradioId = 'airfield7_0';\n};\n}\n",
+        )
+        .unwrap();
+        let known = usable(to_values(&read(&dir).unwrap()));
+        let k = known[0].as_table().unwrap();
+        assert_eq!(k.get("id").and_then(Value::as_i64), Some(7));
+        assert_eq!(k.get("name").and_then(Value::as_str), Some("a"));
+        // North of where runway 09 starts.
+        let at = |key: &str| k.get(key).and_then(Value::as_f64).unwrap();
+        assert_eq!((at("x"), at("z")), (30.0, 0.0));
+        let stands: Vec<_> = sequence(&known[0], "parking").collect();
+        assert_eq!(stands.len(), 1, "no runway ends");
+        assert_eq!(stands[0].get("helicopters"), Some(&Value::Bool(true)));
 
         let export = |x: f64| {
             let text = format!(
@@ -560,11 +705,55 @@ mod tests {
     }
 
     #[test]
+    fn unclear_radios_have_no_id() {
+        let radio = |name: &str, id: &str| format!("-- {name}\nradioId = '{id}';\n");
+        let text = [
+            radio("A", "airfield1_0"),
+            radio("A", "airfield1_1"),
+            radio("B", "airfield2_0"),
+            radio("C", "airfield2_1"),
+            radio("D", "airfield3_0"),
+            radio("D", "airfield4_0"),
+            radio("E", "world_5"),
+        ]
+        .concat();
+        let r = parse_radios(&text);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r["A"], 1);
+    }
+
+    #[test]
+    fn who_can_park() {
+        let takes = |kind: &str| {
+            Stand {
+                index: 0,
+                name: "1".to_owned(),
+                position: [0.0; 3],
+                kind: kind.to_owned(),
+            }
+            .takes()
+        };
+        assert_eq!(takes("stand_24x26m"), Some((true, true)));
+        assert_eq!(takes("stand_24x26m_shelter"), Some((false, true)));
+        assert_eq!(takes("stand_14x20m_shelter"), Some((true, true)));
+        assert_eq!(
+            takes("stand_40x40m_end_only_airplanes"),
+            Some((false, true))
+        );
+        assert_eq!(takes("stand_34x42m_heli_na"), Some((true, false)));
+        assert_eq!(takes("hellicopter_no_taxiway"), Some((true, false)));
+        assert_eq!(takes("taxi_point_holding_position"), None);
+        assert_eq!(takes("stand_vpp_through"), None);
+    }
+
+    #[test]
     fn sizes() {
         assert_eq!(stand_size("stand_24x26m"), Some([24.0, 26.0, 0.0]));
         assert_eq!(stand_size("stand_10_25x15_25m"), Some([10.25, 15.25, 0.0]));
         assert_eq!(stand_size("stand_10_8_shelter"), Some([10.8, 10.8, 0.0]));
         assert_eq!(stand_size("stand_new"), None);
         assert_eq!(runway_width("runway_45m_heli"), Some(45.0));
+        assert_eq!(readable("KUTAISI"), "Kutaisi");
+        assert_eq!(readable("H4_Emergency"), "H4 Emergency");
     }
 }
