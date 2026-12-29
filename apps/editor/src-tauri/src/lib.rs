@@ -130,6 +130,14 @@ commands! {
     ) -> R<FeaturesView>;
     fn terrain_info(theatre: String) -> R<TerrainView>;
     fn map_status(theatre: String, dcs: Option<String>) -> R<api::MapStatusView>;
+    fn exports_status(dcs: Option<String>, saved: Option<String>) -> R<api::ExportsView>;
+    fn set_hook(install: bool, saved: Option<String>) -> R<()>;
+    fn export_mission(
+        theatre: String,
+        kind: String,
+        saved: Option<String>,
+    ) -> R<Option<api::ExportMissionView>>;
+    fn import_exports(saved: Option<String>) -> R<Vec<String>>;
     fn terrain_height(theatre: String, east: f64, north: f64) -> R<Option<HeightView>>;
 }
 
@@ -275,6 +283,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             maps,
+            exports_status,
+            set_hook,
+            export_mission,
+            import_exports,
             current_mission,
             import_miz,
             undo_import,

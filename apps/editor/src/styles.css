@@ -327,3 +327,20 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
 .drawing-props .color input[type="color"] { width: 34px; height: 22px; padding: 1px; border: 1px solid #cdd3da; border-radius: 3px; background: #fff; flex-shrink: 0; }
 .drawing-props .color input[type="range"] { flex: 1; min-width: 0; }
 .drawing-props .color .suffix { width: 34px; text-align: right; }
+
+.menu { position: relative; flex-shrink: 0; }
+.menu-items {
+  position: absolute; right: 0; top: calc(100% + 5px); z-index: 50; width: 380px; padding: 4px;
+  border: 1px solid #cdd3da; border-radius: 6px; background: #fff; color: #1d2228;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3); white-space: normal;
+}
+.menu .menu-items button {
+  display: block; width: 100%; padding: 5px 8px; border: 0; background: none; text-align: left;
+}
+.menu .menu-items button:hover:not(:disabled) { background: #eef1f5; }
+.menu .menu-items small { display: block; color: #6b737d; }
+.menu .menu-items hr { margin: 4px 0; border: 0; border-top: 1px solid #e3e6ea; }
+.exports { white-space: normal; color: #1d2228; }
+.exports p, .exports li { overflow-wrap: anywhere; }
+.exports ol { margin: 0; padding-left: 20px; }
+.exports li { margin-bottom: 8px; }

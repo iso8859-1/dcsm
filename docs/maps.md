@@ -45,6 +45,13 @@ For these, DCS has to run an export mission:
 | Latitude and longitude | `--geo` | an LLM can only use map metres |
 | Water at 10 m along rivers and shores; a few vehicles and shelters on airfields | `--everything` | coarser shores |
 
+**The DCS exports menu** (toolbar, right of Read map) does all of this without
+the command line: it installs, updates and removes the hook, writes the
+overview, latitude/longitude and "everything else" missions for the map on
+screen, says what to do in DCS, and imports what the missions exported. If
+missions may not write files yet, it says which line to change; it does not
+change DCS's files itself. The rest of this page is the same by hand.
+
 ## Before the first export mission
 
 **1. Allow the missions to write files.** DCS keeps mission scripts away
@@ -100,7 +107,7 @@ dcsm terrain import
 The import moves finished exports into the cache and deletes the export
 files. The editor now shows a coarse map with all airfields.
 
-### 2. Everything else, in one mission (hours if the map is not read, unattended)
+### 2. Everything else, in one mission (minutes; hours if the map is not read)
 
 ```
 dcsm terrain missions Caucasus --everything
@@ -116,7 +123,8 @@ exports the rest:
   the map is read),
 - DCS's conversion between map positions and latitude/longitude.
 
-Run it when you can leave the computer alone: Caucasus takes a few hours,
+For a map that is not read, run it when you can leave the computer alone:
+Caucasus takes a few hours,
 Cold War Germany much longer (its road network is slow to trace;
 `--coarse-roads` halves that by tracing roads more coarsely). Every tile is
 saved as soon as it is finished, so you can stop the mission at any time:

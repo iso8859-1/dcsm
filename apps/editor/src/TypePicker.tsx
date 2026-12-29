@@ -61,7 +61,7 @@ export function TypePicker(props: {
   }, [types, filter]);
 
   if (types.length === 0)
-    return <p className="note">No unit types known: run an overview mission with the dcsm hook, then dcsm terrain import.</p>;
+    return <p className="note">No unit types known: in the DCS exports menu, install the dcsm hook, then make, fly and import an overview mission.</p>;
   return (
     <div className="type-picker">
       <input placeholder={`Filter ${types.length} types…`} value={filter} onChange={(e) => setFilter(e.target.value)} />

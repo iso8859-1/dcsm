@@ -520,6 +520,34 @@ export interface MapRead {
 /// Reads a map from the DCS install (about a minute; see `MapRead`). Fails
 /// only if it could not start.
 export const readMap = (theatre: string, dcs: string | null) => invoke<void>("read_map", { theatre, dcs });
+/// Export missions, for what a map's files do not tell. `dcs` and `saved` are
+/// the DCS folders, if not the usual ones.
+export interface ExportsStatus {
+  /// DCS's folder in Saved Games; null if not found.
+  saved_games: string | null;
+  hook: "missing" | "old" | "current";
+  /// Whether mission scripts may write files; null if not known.
+  io: boolean | null;
+  /// The file that decides that.
+  scripting: string | null;
+  /// Export files to import.
+  waiting: number;
+}
+export type ExportKind = "overview" | "everything" | "geo";
+export interface ExportMission {
+  path: string;
+  /// About how long it runs, if that can be told.
+  seconds: number | null;
+}
+export const exportsStatus = (dcs: string | null, saved: string | null) =>
+  invoke<ExportsStatus>("exports_status", { dcs, saved });
+export const setHook = (install: boolean, saved: string | null) => invoke<void>("set_hook", { install, saved });
+/// Null if there is nothing left to export.
+export const exportMission = (theatre: string, kind: ExportKind, saved: string | null) =>
+  invoke<ExportMission | null>("export_mission", { theatre, kind, saved });
+/// What was imported or skipped.
+export const importExports = (saved: string | null) => invoke<string[]>("import_exports", { saved });
+
 export const terrainHeight = (theatre: string, east: number, north: number) =>
   invoke<Height | null>("terrain_height", { theatre, east, north });
 

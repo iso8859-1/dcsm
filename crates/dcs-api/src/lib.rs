@@ -12,6 +12,7 @@
 pub mod catalog;
 pub mod doc;
 pub mod drawings;
+pub mod exports;
 pub mod git;
 pub mod options;
 pub mod render;
@@ -20,6 +21,9 @@ pub use dcs_repo::triggers;
 pub use drawings::{
     At, DrawingOp, DrawingsView, IconView, drawing_file, drawing_icons, edit_drawings,
     mission_drawings,
+};
+pub use exports::{
+    ExportMissionView, ExportsView, export_mission, exports_status, import_exports, set_hook,
 };
 
 use std::collections::HashMap;
@@ -121,6 +125,26 @@ impl AppState {
         drop_from(&self.roads, theatre);
         // After the features, which it is made from.
         drop_from(&self.towns, theatre);
+    }
+
+    /// Forgets all map data and unit types: they changed in the cache.
+    fn forget_all(&self) {
+        fn clear<T>(m: &Mutex<HashMap<String, T>>) {
+            m.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        clear(&self.terrains);
+        clear(&self.features);
+        clear(&self.forests);
+        clear(&self.roads);
+        clear(&self.towns);
+        clear(&self.geos);
+        *self.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Ok(c) = self.catalog() {
+            let mut doc = self.doc.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(doc) = &mut *doc {
+                doc.set_catalog(c);
+            }
+        }
     }
 
     /// A map's conversion to latitude/longitude, if it was exported.
@@ -1009,7 +1033,7 @@ pub fn unit_types(
 pub fn type_info(state: &AppState, type_name: &str) -> Result<catalog::TypeInfo, String> {
     let c = state.catalog()?;
     if c.is_empty() {
-        return Err("no unit types known: run an overview mission with the dcsm hook, then dcsm terrain import".to_owned());
+        return Err("no unit types known: DCS must export them (DCS exports menu: install the dcsm hook, then make, fly and import an overview mission)".to_owned());
     }
     c.types
         .get(type_name)

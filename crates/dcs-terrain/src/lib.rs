@@ -33,6 +33,7 @@ pub mod features;
 pub mod file;
 pub mod geo;
 mod grid;
+pub mod jobs;
 pub mod landcover;
 pub mod landscape;
 pub mod los;

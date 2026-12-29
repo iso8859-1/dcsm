@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
+import { ExportsMenu } from "./ExportsMenu";
 import { NewMissionDialog } from "./NewMissionDialog";
 import { ScriptsPanel } from "./ScriptsPanel";
 import { SettingsPanel } from "./SettingsPanel";
@@ -239,6 +240,17 @@ export function App() {
       unlisten.then((f) => f());
     };
   }, []);
+  /// Exports were imported: maps, airfields and unit types may be new.
+  const onImported = useCallback(() => {
+    const at = theatreRef.current;
+    api.terrainInfo(at).then(
+      (t) => theatreRef.current === at && setTerrain(t),
+      (e) => setError(String(e)),
+    );
+    api.unitModules().then(setModules, () => {});
+    api.maps(localStorage.getItem(DCS_FOLDER)).then(setTheatres, () => {});
+    setMapVersion((v) => v + 1);
+  }, []);
   const readMap = useCallback(async () => {
     let dcs = localStorage.getItem(DCS_FOLDER);
     if (mapState === "no_dcs") {
@@ -400,7 +412,7 @@ export function App() {
   useEffect(() => {
     if (!doc) return setCountries([]);
     api.missionCountries().then(setCountries, (e) => setError(String(e)));
-  }, [doc?.path, doc?.undo, doc?.redo]);
+  }, [doc?.path, doc?.undo, doc?.redo, mapVersion]);
   // Commits from a terminal or another tool show up when the window is used again.
   useEffect(() => {
     const onFocus = () => {
@@ -1242,6 +1254,7 @@ export function App() {
         >
           Read map
         </button>
+        <ExportsMenu theatre={theatre} onImported={onImported} />
       </header>
       <aside style={{ width: sidebar }}>
         <nav className="tabs">
@@ -1393,7 +1406,7 @@ export function App() {
         {!mission && <p className="note">Open a mission repository or a .miz to see its groups.</p>}
         {terrain && terrain.grids.length === 0 && (
           <p className="note">
-            No terrain data for {theatre} yet: run <code>dcsm terrain missions {theatre}</code>.
+            No terrain data for {theatre} yet: click Read map.
           </p>
         )}
         </>
