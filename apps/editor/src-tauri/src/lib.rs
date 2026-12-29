@@ -95,6 +95,9 @@ commands! {
         texts: Option<HashMap<String, String>>,
     ) -> R<SettingsView>;
     fn mission_triggers() -> R<TriggersView>;
+    fn mission_drawings() -> R<api::DrawingsView>;
+    fn edit_drawings(label: String, ops: Vec<api::DrawingOp>) -> R<api::DrawingsView>;
+    fn drawing_icons(dcs: Option<String>) -> R<Vec<api::IconView>>;
     fn set_triggers(label: String, rules: Vec<RuleEditArg>) -> R<TriggersView>;
     fn templates() -> TemplatesView;
     fn save_template(
@@ -228,6 +231,12 @@ fn line_of_sight(
         .map(tauri::ipc::Response::new)
 }
 
+/// An icon or the font of the DCS install, as bytes.
+#[tauri::command(async)]
+fn drawing_file(kind: String, name: String, dcs: Option<String>) -> R<tauri::ipc::Response> {
+    api::drawing_file(&kind, &name, dcs).map(tauri::ipc::Response::new)
+}
+
 pub fn run() {
     use tauri::Manager;
     tauri::Builder::default()
@@ -295,6 +304,10 @@ pub fn run() {
             copy_template,
             place_template,
             mission_triggers,
+            mission_drawings,
+            edit_drawings,
+            drawing_icons,
+            drawing_file,
             set_triggers,
             set_mission_settings,
             line_of_sight,

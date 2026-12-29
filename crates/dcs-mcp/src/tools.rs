@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::drawings;
 use dcs_api::{self as api, AirbaseView, AppState, GroupView, SizeView, StandView, doc};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-type R = Result<Value, String>;
+pub type R = Result<Value, String>;
 
 pub struct Tool {
     pub name: &'static str,
@@ -586,6 +587,79 @@ pub fn all() -> Vec<Tool> {
             ],
             set_settings,
         ),
+        // Drawings.
+        read(
+            "list_drawings",
+            "The drawings on the mission's map (lines, shapes, texts, icons) by layer, the lowest \
+             first. With `name`, one drawing with all its fields and corners.",
+            vec![
+                opt(s("name", "One drawing in full")),
+                opt(one_of("layer", drawings::LAYERS, "Only this layer")),
+                opt(s("search", "Only those whose name or text contains this")),
+            ],
+            drawings::list,
+        ),
+        tool(
+            "add_drawings",
+            "Draws on the mission's map: lines, polygons, circles, ovals, rectangles, arrows, \
+             texts and icons, all in one edit. Players see the Common layer, and their own side's \
+             (Red, Blue, Neutral), on the F10 map; Author is for the mission's makers only.",
+            vec![raw(
+                "drawings",
+                json!({
+                    "type": "array",
+                    "description": "The new drawings, later ones on top",
+                    "items": {
+                        "type": "object",
+                        "properties": drawings::new_fields(),
+                        "required": ["kind"]
+                    }
+                }),
+            )],
+            drawings::add,
+        ),
+        tool(
+            "update_drawing",
+            "Changes a drawing: only the fields given. A new position moves it; `points` \
+             replaces all corners; `layer` moves it to the top of that layer.",
+            {
+                let mut p = vec![
+                    s("drawing", "Its name now"),
+                    opt(one_of(
+                        "from_layer",
+                        drawings::LAYERS,
+                        "Its layer now, if several have a drawing of that name",
+                    )),
+                    opt(one_of("layer", drawings::LAYERS, "Move it to this layer")),
+                ];
+                // Names live as long as the program; the tools are made once or twice.
+                p.extend(drawings::fields().into_iter().map(|(k, schema)| Param {
+                    name: k.leak(),
+                    schema,
+                    required: false,
+                }));
+                p
+            },
+            drawings::update,
+        ),
+        tool(
+            "delete_drawings",
+            "Deletes drawings by name.",
+            vec![
+                raw(
+                    "names",
+                    json!({ "type": "array", "items": { "type": "string" }, "description": "Their names" }),
+                ),
+                opt(one_of("layer", drawings::LAYERS, "Only in this layer")),
+            ],
+            drawings::delete,
+        ),
+        read(
+            "drawing_icons",
+            "The icons for drawings of kind icon, from the DCS install: [file, meaning].",
+            vec![opt(s("dcs", "The DCS folder, if dcsm does not find it"))],
+            drawings::icons,
+        ),
         // Triggers.
         read(
             "trigger_catalog",
@@ -739,13 +813,13 @@ impl Args<'_> {
     fn get(&self, k: &str) -> Option<&Value> {
         self.0.get(k).filter(|v| !v.is_null())
     }
-    fn has(&self, k: &str) -> bool {
+    pub fn has(&self, k: &str) -> bool {
         self.get(k).is_some()
     }
-    fn str(&self, k: &str) -> Result<String, String> {
+    pub fn str(&self, k: &str) -> Result<String, String> {
         self.opt_str(k).ok_or_else(|| format!("`{k}` is missing"))
     }
-    fn opt_str(&self, k: &str) -> Option<String> {
+    pub fn opt_str(&self, k: &str) -> Option<String> {
         self.get(k).map(|v| match v {
             Value::String(s) => s.clone(),
             v => v.to_string(),
@@ -754,7 +828,7 @@ impl Args<'_> {
     fn f64(&self, k: &str) -> Result<f64, String> {
         self.opt_f64(k)?.ok_or_else(|| format!("`{k}` is missing"))
     }
-    fn opt_f64(&self, k: &str) -> Result<Option<f64>, String> {
+    pub fn opt_f64(&self, k: &str) -> Result<Option<f64>, String> {
         match self.get(k) {
             None => Ok(None),
             Some(Value::Number(n)) => Ok(n.as_f64()),
@@ -781,7 +855,7 @@ impl Args<'_> {
             Some(_) => Err(format!("`{k}` is not true or false")),
         }
     }
-    fn parse<T: DeserializeOwned>(&self, k: &str) -> Result<T, String> {
+    pub fn parse<T: DeserializeOwned>(&self, k: &str) -> Result<T, String> {
         let v = self.get(k).ok_or_else(|| format!("`{k}` is missing"))?;
         // Some clients send objects as JSON text.
         let v = match v {
@@ -904,18 +978,18 @@ fn opt_position(st: &AppState, a: &Args) -> Result<Option<(f64, f64)>, String> {
     Ok(None)
 }
 
-fn position_of(st: &AppState, a: &Args) -> Result<(f64, f64), String> {
+pub fn position_of(st: &AppState, a: &Args) -> Result<(f64, f64), String> {
     opt_position(st, a)?
         .ok_or_else(|| "a position is missing: east and north, or lat and lon".to_owned())
 }
 
-fn lat_lon(st: &AppState, east: f64, north: f64) -> Option<(f64, f64)> {
+pub fn lat_lon(st: &AppState, east: f64, north: f64) -> Option<(f64, f64)> {
     let g = st.geo(&theatre(st).ok()?).ok()??;
     g.lat_lon(north, east)
 }
 
 /// Rounds degrees to about 1 m.
-fn deg(x: f64) -> f64 {
+pub fn deg(x: f64) -> f64 {
     (x * 1e5).round() / 1e5
 }
 

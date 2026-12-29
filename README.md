@@ -190,15 +190,15 @@ Then ask, for example: "open D:\DCS\missions\training, put two F-16s cold
 on parking at Kobuleti as clients, a Russian SA-11 site 40 km north-east with
 a message trigger when they enter its zone, and save".
 
-The tools (49): open or make a mission and read it (summary, groups, countries,
+The tools (54): open or make a mission and read it (summary, groups, countries,
 unit types, airbases with free parking stands, terrain height,
 latitude/longitude conversion); read a map's data from the DCS install, and
 which maps need it; create, move, copy and delete groups, units and waypoints, and
 change their properties and starts (parking is picked as in the editor: free
-stands that fit the aircraft); templates; mission settings and briefing
-texts; trigger rules (missing fields get the DCS editor's defaults, rules
-compile as the DCS editor compiles them); script files and frameworks; undo
-and redo; save, build a `.miz`, git status and commit. Positions are map
+stands that fit the aircraft); templates; drawings on the map; mission
+settings and briefing texts; trigger rules (missing fields get the DCS
+editor's defaults, rules compile as the DCS editor compiles them); script
+files and frameworks; undo and redo; save, build a `.miz`, git status and commit. Positions are map
 metres (east, north) or latitude/longitude where the map's conversion was
 exported (`dcsm terrain missions <map> --geo`).
 

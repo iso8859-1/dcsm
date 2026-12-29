@@ -124,6 +124,8 @@ export interface DocState {
   dirty: boolean;
   undo: string | null;
   redo: string | null;
+  /// Changes whenever data/mission.lua does (settings, triggers, drawings).
+  mission: string;
 }
 
 export interface Mission {
@@ -561,6 +563,72 @@ export interface SettingChange {
 export const missionSettings = () => invoke<SettingsView>("mission_settings");
 export const setMissionSettings = (label: string, changes: SettingChange[], texts?: Record<string, string>) =>
   invoke<SettingsView>("set_mission_settings", { label, changes, texts: texts ?? null });
+
+/// A drawing with DCS's fields: `mapX` north, `mapY` east; `points` relative
+/// to them (x north, y east); `angle` degrees clockwise; colours 0xrrggbbaa.
+export interface Drawing {
+  primitiveType: "Line" | "Polygon" | "TextBox" | "Icon";
+  name: string;
+  mapX: number;
+  mapY: number;
+  colorString: string;
+  visible: boolean;
+  hiddenOnPlanner?: boolean;
+  lineMode?: "segments" | "segment" | "free";
+  polygonMode?: "circle" | "oval" | "rect" | "free" | "arrow";
+  fillColorString?: string;
+  style?: string;
+  thickness?: number;
+  closed?: boolean;
+  points?: { x: number; y: number }[];
+  angle?: number;
+  radius?: number;
+  /// Half axes of an oval, north and east before turning.
+  r1?: number;
+  r2?: number;
+  /// Of a rectangle: height north, width east before turning.
+  width?: number;
+  height?: number;
+  length?: number;
+  text?: string;
+  font?: string;
+  fontSize?: number;
+  borderThickness?: number;
+  file?: string;
+  scale?: number;
+}
+/// A drawing's place, and its name to notice another one there.
+export interface DrawingAt {
+  layer: string;
+  index: number;
+  name: string;
+}
+export interface DrawingsView {
+  /// The lowest first, as are the objects.
+  layers: { name: string; visible: boolean; objects: Drawing[] }[];
+  /// Per role and side: hidden on the F10 map.
+  hidden: Record<string, Record<string, boolean>>;
+  /// What an edit changed or made, where it is now.
+  touched: DrawingAt[];
+  state: DocState;
+}
+export type DrawingOp =
+  | { op: "add"; layer: string; object: Drawing }
+  | { op: "set"; at: DrawingAt; values: Partial<Drawing> }
+  | { op: "delete"; at: DrawingAt }
+  /// `to` null: on top.
+  | { op: "move"; at: DrawingAt; layer: string; to: number | null }
+  | { op: "layer"; layer: string; visible: boolean }
+  | { op: "hide"; role: string; side: string; hidden: boolean };
+export interface DrawingIcon {
+  file: string;
+  hint: string;
+}
+export const missionDrawings = () => invoke<DrawingsView>("mission_drawings");
+export const editDrawings = (label: string, ops: DrawingOp[]) => invoke<DrawingsView>("edit_drawings", { label, ops });
+export const drawingIcons = (dcs: string | null) => invoke<DrawingIcon[]>("drawing_icons", { dcs });
+export const drawingFile = (kind: "icon" | "font", name: string, dcs: string | null) =>
+  invoke<ArrayBuffer>("drawing_file", { kind, name, dcs });
 
 export interface TriggerField {
   id: string;

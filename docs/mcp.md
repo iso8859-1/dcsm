@@ -114,6 +114,7 @@ already. Some hints:
 | Units | add, move, remove, change name, skill, heading, type |
 | Routes | add, change and delete waypoints; waypoint options (ROE, alarm state, formation, ...); start type and parking |
 | Templates | list, save, place (turned) |
+| Drawings | list, add (many at once), change and delete lines, shapes, texts and icons on the map |
 | Settings | read and change date, time, weather, enforced options, bullseyes, briefing texts |
 | Triggers | the catalog of conditions and actions, list, add, change, delete rules |
 | Scripts | list, read, write, new script, add and remove frameworks |

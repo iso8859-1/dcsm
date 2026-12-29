@@ -11,11 +11,16 @@
 
 pub mod catalog;
 pub mod doc;
+pub mod drawings;
 pub mod git;
 pub mod options;
 pub mod render;
 
 pub use dcs_repo::triggers;
+pub use drawings::{
+    At, DrawingOp, DrawingsView, IconView, drawing_file, drawing_icons, edit_drawings,
+    mission_drawings,
+};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -299,6 +304,9 @@ pub struct DocState {
     pub dirty: bool,
     pub undo: Option<String>,
     pub redo: Option<String>,
+    /// Changes whenever `data/mission.lua` does (settings, triggers,
+    /// drawings), to know when to read them again.
+    pub mission: String,
 }
 
 /// Result of an edit: the groups it changed, and the edit state.
@@ -557,6 +565,12 @@ pub fn doc_state(doc: &Document) -> DocState {
         dirty: doc.dirty(),
         undo: doc.undo_label().map(str::to_owned),
         redo: doc.redo_label().map(str::to_owned),
+        mission: {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            doc.repo().get("data/mission.lua").hash(&mut h);
+            format!("{:016x}", h.finish())
+        },
     }
 }
 

@@ -7,6 +7,7 @@
 //! as `dcsm mcp` does; [`serve_http`] over HTTP on this computer, as the
 //! editor does (its open mission is the server's: edits show on its map).
 
+mod drawings;
 mod tools;
 
 use std::io::{BufRead, Write};
@@ -28,7 +29,7 @@ in git, one file per group) or .miz files, with the operations of the dcsm \
 mission editor.
 
 Workflow: open_mission (a repository folder or a .miz) or new_mission, look around \
-(mission_summary, get_group, airbases, unit_types, list_triggers, \
+(mission_summary, get_group, airbases, unit_types, list_drawings, list_triggers, \
 get_settings, list_scripts), edit, then save. Edits stay in memory until \
 save; every edit can be undone (undo/redo). A mission opened from a .miz \
 must be saved to a folder (save with `to`), which becomes its repository. \
@@ -383,6 +384,91 @@ mod tests {
         assert!(set(json!({ "remove": true })).0);
         let (_, group) = call(&s, "get_group", json!({ "group": "Alpha" }));
         assert!(!group.contains("Weapon hold"), "{group}");
+    }
+
+    #[test]
+    fn draws_on_the_map() {
+        let top = std::env::temp_dir().join(format!("dcsm-mcp-draw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let theatre = top.join("cache/Caucasus");
+        std::fs::create_dir_all(&theatre).unwrap();
+        std::fs::write(
+            theatre.join("airbases.lua"),
+            "airbases = { { id = 5, category = 0, name = \"A\", x = 1, y = 0, z = 2 } }\n",
+        )
+        .unwrap();
+        let s = Server::new(Arc::new(AppState::new(Some(top.join("cache")))));
+        let (ok, text) = call(
+            &s,
+            "new_mission",
+            json!({ "name": "D", "folder": top, "map": "Caucasus" }),
+        );
+        assert!(ok, "{text}");
+        let run = |tool: &str, args: Value| {
+            let (ok, text) = call(&s, tool, args);
+            assert!(ok, "{tool}: {text}");
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let v = run(
+            "add_drawings",
+            json!({ "drawings": [
+                { "kind": "polygon", "name": "Zone", "layer": "Blue", "fill": "#0000ff40",
+                  "points": [{ "east": 100, "north": 200 }, { "east": 300, "north": 200 }, { "east": 300, "north": 500 }] },
+                { "kind": "arrow", "east": 0, "north": 0, "length": 800, "heading": 0 },
+                { "kind": "text", "text": "Base", "east": 5, "north": 6, "color": "#FF0000" },
+            ] }),
+        );
+        assert_eq!(v["drawings"][1]["name"], "Polygon-1");
+        assert_eq!(v["drawings"][2]["color"], "#ff0000ff");
+        let zone = run("list_drawings", json!({ "name": "Zone" }));
+        // Closed, in map metres.
+        assert_eq!(zone["corners"], 4);
+        assert_eq!(zone["points"][2], json!({ "east": 300, "north": 500 }));
+        let arrow = run("list_drawings", json!({ "name": "Polygon-1" }));
+        assert_eq!(arrow["heading"], 0);
+        // To another layer, renamed and moved, in one edit.
+        let v = run(
+            "update_drawing",
+            json!({ "drawing": "Zone", "layer": "Common", "name": "Area", "east": 0, "north": 0 }),
+        );
+        assert_eq!(v["drawings"].as_array().unwrap().len(), 1);
+        let area = run("list_drawings", json!({ "name": "Area" }));
+        assert_eq!(
+            (&area["layer"], &area["points"][1]["east"]),
+            (&json!("Common"), &json!(200))
+        );
+        for (tool, args, why) in [
+            (
+                "update_drawing",
+                json!({ "drawing": "Area", "radius": 5 }),
+                "no `radius`",
+            ),
+            (
+                "add_drawings",
+                json!({ "drawings": [{ "kind": "line" }] }),
+                "needs `points`",
+            ),
+            (
+                "add_drawings",
+                json!({ "drawings": [{ "kind": "circle", "east": 0, "north": 0 }] }),
+                "radius",
+            ),
+            (
+                "delete_drawings",
+                json!({ "names": ["Zone"] }),
+                "no drawing Zone",
+            ),
+        ] {
+            let (ok, text) = call(&s, tool, args);
+            assert!(!ok && text.contains(why), "{text}");
+        }
+        run("delete_drawings", json!({ "names": ["Polygon-1", "Area"] }));
+        run("undo", json!({}));
+        run("undo", json!({}));
+        let all = run("list_drawings", json!({}));
+        assert_eq!(all["drawings"].as_array().unwrap().len(), 3);
+        assert_eq!(all["drawings"][0]["layer"], "Blue");
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

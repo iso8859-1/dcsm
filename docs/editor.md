@@ -196,6 +196,34 @@ site, a convoy, a flight with its loadout.
 - "copy to my library" / "copy to the mission" and "delete" on each
   template.
 
+## The Drawings tab
+
+Lines, shapes, texts and icons on the map, as in the DCS editor's draw
+panel. They are shown on all tabs ("Show drawings on the map" turns that
+off), and can be clicked and changed on this one.
+
+- **Draw**: choose a tool. Line and Polygon: click each corner; a
+  double-click or Enter ends it, Backspace takes the last corner back.
+  Freehand, Circle, Oval, Rectangle and Arrow: drag. Text and Icon: click.
+  Esc cancels. A new drawing looks like the last one of its kind you
+  changed.
+- **Change**: click a drawing on the map or in the list, then drag it.
+  Its white handles change the size or a corner, the green one turns it
+  (Shift: 15° steps), and the small dots of a line or polygon add a corner.
+  Colours, opacity, line style, text and exact values are in the panel on
+  the right.
+- **Delete** removes the drawing, or the corner you clicked last.
+- **Layers**: Red, Blue and Neutral are for the players of that side,
+  Common for all, Author only for the mission's makers. The list shows the
+  topmost first. A layer's checkbox shows or hides it in the mission editor.
+- **Hidden on the F10 map**: which roles do not see the layers of a side.
+
+Line thickness and text size are screen pixels, at any zoom, as in DCS.
+Fills are drawn under all lines, and lines under all texts; in DCS the
+order in the list decides alone. The icons and the font come from your DCS
+install. Triggers refer to a drawing by its name: after renaming one, choose
+it again in its triggers.
+
 ## The Scripts tab
 
 Script files, the frameworks (MOOSE, MIST, CTLD, CSAR, Skynet) and the
@@ -229,7 +257,7 @@ the earth as flat for line of sight, which is the default here too.
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
 | Ctrl+S | Save |
 | Shift+click Build .miz / Import .miz | Build to, or import from, another file |
-| Delete | Remove the selected waypoint, or else the selected unit |
+| Delete | Remove the selected waypoint, or else the selected unit; on the Drawings tab the selected corner or drawing |
 | Insert | Add a unit to the selected group |
 | Esc | Cancel placing or picking; deselect the waypoint |
 | Ctrl+click on the map | Add a waypoint at the end of the selected group's route |

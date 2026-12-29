@@ -17,6 +17,8 @@ import {
 } from "./api";
 import * as api from "./api";
 import { bounds as losBounds, type Viewshed } from "./los";
+import { DRAG_TOOLS, POINT_TOOLS, dragged, make, type Handle, type Point, type Tool, type Values } from "./drawings";
+import { useDrawingLayers, type DrawingItem } from "./drawingLayers";
 import { fits, groupStands, isAircraft, misfit, moveUnit, standAt, taken } from "./parking";
 
 export type ViewState = OrthographicViewState & { target: [number, number, number]; zoom: number };
@@ -112,6 +114,16 @@ type Drag = {
   | { kind: "waypoint"; index: number }
   | { kind: "insert"; index: number; position: [number, number] }
 );
+
+/// A drawing being dragged from `from` to `to`, by a handle or whole.
+interface DrawDrag {
+  at: api.DrawingAt;
+  o: api.Drawing;
+  handle: Handle | null;
+  from: Point;
+  to: Point;
+  snap: boolean;
+}
 
 /// The selected waypoint: `file` and index.
 export interface WaypointRef {
@@ -217,6 +229,18 @@ export function MapView(props: {
   /// degrees clockwise; the mouse wheel turns it instead of zooming.
   ghost: { groups: api.TemplateGroupView[]; side: string; turn: number } | null;
   onTurn: (degrees: number) => void;
+  /// The mission's drawings, if shown.
+  drawings: api.DrawingsView | null;
+  /// The Drawings tab is open: they can be clicked and changed.
+  drawingsActive: boolean;
+  selectedDrawing: api.DrawingAt | null;
+  selectedVertex: number | null;
+  onSelectDrawing: (at: api.DrawingAt | null, vertex: number | null) => void;
+  onEditDrawing: (at: api.DrawingAt, values: Values) => Promise<unknown>;
+  /// Drawing something new, looking like `drawLook`.
+  drawTool: Tool | null;
+  drawLook: Values;
+  onDraw: (o: api.Drawing) => void;
 }) {
   const { theatre, terrain, mapVersion, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -226,6 +250,42 @@ export function MapView(props: {
   const [hoverDraggable, setHoverDraggable] = useState(false);
   // The pointer on the map, for the template preview.
   const [pointer, setPointer] = useState<[number, number] | null>(null);
+  // A drawing being dragged, whole or by a handle.
+  const [drawDrag, setDrawDrag] = useState<DrawDrag | null>(null);
+  const drawDragRef = useRef<DrawDrag | null>(null);
+  // The points of a new drawing so far.
+  const [draft, setDraft] = useState<Point[]>([]);
+  const draftRef = useRef<Point[]>([]);
+  const updateDraft = (p: Point[]) => {
+    draftRef.current = p;
+    setDraft(p);
+  };
+  useEffect(() => updateDraft([]), [props.drawTool]);
+  const finishDraft = (points: Point[]) => {
+    const o = props.drawTool && make(props.drawTool, points, props.drawLook);
+    updateDraft([]);
+    if (o) props.onDraw(o);
+  };
+  const finishDraftRef = useRef(finishDraft);
+  finishDraftRef.current = finishDraft;
+  // While clicking corners: Enter ends, Backspace takes the last one back.
+  const clicking = draft.length > 0 && !!props.drawTool && POINT_TOOLS.includes(props.drawTool);
+  useEffect(() => {
+    if (!clicking) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter") finishDraftRef.current(draftRef.current);
+      else if (e.key === "Backspace") updateDraft(draftRef.current.slice(0, -1));
+      else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [clicking]);
+  const draftPath = useMemo<Point[]>(
+    () => (clicking && pointer ? [...draft, pointer] : draft),
+    [clicking, pointer, draft],
+  );
   const ghostRef = useRef(props.ghost);
   ghostRef.current = props.ghost;
   const onTurnRef = useRef(props.onTurn);
@@ -335,6 +395,28 @@ export function MapView(props: {
     ];
     return placeLabels(candidates, zoomStep);
   }, [groups, airfields, selected, zoomStep]);
+
+  const drawn = useDrawingLayers({
+    drawings: props.drawings,
+    changed: useMemo(
+      () =>
+        drawDrag && {
+          at: drawDrag.at,
+          o: { ...drawDrag.o, ...dragged(drawDrag.o, drawDrag.handle, drawDrag.from, drawDrag.to, drawDrag.snap) },
+        },
+      [drawDrag],
+    ),
+    draft: useMemo(
+      () => (props.drawTool && draftPath.length > 1 ? make(props.drawTool, draftPath, props.drawLook) : null),
+      [props.drawTool, draftPath, props.drawLook],
+    ),
+    draftPath,
+    selected: props.selectedDrawing,
+    selectedVertex: props.selectedVertex,
+    active: props.drawingsActive,
+    zoom: zoomStep,
+    centre: [viewState.target[0], viewState.target[1]],
+  });
 
   const selColor = selected ? sideColor(selected.side) : ([0, 0, 0] as [number, number, number]);
   const selectedUnitIndex = selected ? Math.min(props.selectedUnit, selected.units.length - 1) : 0;
@@ -524,6 +606,7 @@ export function MapView(props: {
         getLineColor: [30, 30, 30],
         lineWidthMinPixels: 1.5,
       }),
+    ...drawn.below,
     new ScatterplotLayer<StandPoint>({
       id: "stands",
       data: showStands ? stands : [],
@@ -722,6 +805,7 @@ export function MapView(props: {
         getRadius: 5,
         pickable: false,
       }),
+    ...drawn.above,
   ];
 
   /// What is under the pointer, by layer.
@@ -732,12 +816,20 @@ export function MapView(props: {
     if (id === "waypoints") return { kind: "waypoint" as const, w: info.object as WaypointPoint };
     if (id === "insert-handles") return { kind: "insert" as const, h: info.object as InsertHandle };
     if (id === "stands") return { kind: "stand" as const, s: info.object as StandPoint };
+    if (id === "draw-handles") return { kind: "drawHandle" as const, h: info.object as Handle };
+    if (id?.startsWith("draw-") && (info.object as DrawingItem).at)
+      return { kind: "drawing" as const, at: (info.object as DrawingItem).at!, o: (info.object as DrawingItem).o };
     return null;
   };
 
+  const isSelectedDrawing = (at: api.DrawingAt) =>
+    props.selectedDrawing?.layer === at.layer && props.selectedDrawing.index === at.index;
+
   const draggable = (info: PickingInfo) => {
     const p = picked(info);
-    if (!p) return false;
+    if (!p || props.drawTool) return false;
+    if (p.kind === "drawHandle") return true;
+    if (p.kind === "drawing") return isSelectedDrawing(p.at);
     if (p.kind === "unit") return !p.u.group.locked || parkedUnit(p.u.group, p.u.unit);
     if (p.kind === "stand") return false;
     if (p.kind === "waypoint") return p.w.index === 0 ? !selected?.locked : !p.w.point.linked;
@@ -745,13 +837,16 @@ export function MapView(props: {
   };
 
   const tooltip = (info: PickingInfo) => {
-    if (dragRef.current) return null;
+    if (dragRef.current || drawDragRef.current || props.drawTool) return null;
     if (info.layer?.id === "map-objects" && info.object) {
       const o = info.object as api.MapObject;
       return `${isBridge(o.type) ? "Bridge: " : ""}${o.type}\nMap object ${o.id} · ${o.life} hit points`;
     }
     const p = picked(info);
     if (!p) return null;
+    if (p.kind === "drawing") return `${p.o.name}\n${isSelectedDrawing(p.at) ? "Drag to move it" : `${p.at.layer} layer: click to select`}`;
+    if (p.kind === "drawHandle")
+      return p.h.kind === "rotate" ? "Drag to turn (Shift: 15° steps)" : p.h.kind === "insert" ? "Drag to add a corner here" : null;
     if (p.kind === "unit") {
       const u = p.u.unit;
       const lock = parkedUnit(p.u.group, u)
@@ -828,19 +923,32 @@ export function MapView(props: {
     <DeckGL
       views={VIEW}
       viewState={viewState}
-      controller={{ dragPan: !hoverDraggable && !drag, doubleClickZoom: false, scrollZoom: !props.ghost }}
+      controller={{ dragPan: !hoverDraggable && !drag && !drawDrag && !(props.drawTool && DRAG_TOOLS.includes(props.drawTool)), doubleClickZoom: false, scrollZoom: !props.ghost }}
       onViewStateChange={({ viewState: v }) => props.onViewState(v as ViewState)}
       layers={layers}
       getTooltip={tooltip}
       getCursor={({ isDragging }) =>
-        drag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing || props.losPick ? "crosshair" : "default"
+        props.drawTool ? "crosshair" : drag || drawDrag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing || props.losPick ? "crosshair" : "default"
       }
       onHover={(info) => {
         setHoverDraggable(draggable(info));
-        if (props.ghost) setPointer(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
+        if (props.ghost || props.drawTool) setPointer(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
         props.onHover(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
       }}
       onClick={(info, event) => {
+        if (props.drawTool) {
+          if (!info.coordinate || DRAG_TOOLS.includes(props.drawTool)) return;
+          const at: Point = [info.coordinate[0], info.coordinate[1]];
+          if (!POINT_TOOLS.includes(props.drawTool)) return finishDraft([at]);
+          const pts = draftRef.current;
+          const near = (q: Point | undefined) => q && Math.hypot(q[0] - at[0], q[1] - at[1]) * 2 ** zoom < 7;
+          // Again on the last corner (a double-click) or the first one: done.
+          if (near(pts[pts.length - 1]) || (pts.length > 2 && near(pts[0]))) {
+            if (pts.length > (props.drawTool === "polygon" ? 2 : 1)) finishDraft(pts);
+            return;
+          }
+          return updateDraft([...pts, at]);
+        }
         const p = picked(info);
         const ctrl = (event.srcEvent as PointerEvent | undefined)?.ctrlKey;
         if (!p && ctrl && selected && info.coordinate) {
@@ -856,6 +964,13 @@ export function MapView(props: {
           return;
         }
         if (p?.kind === "insert") return;
+        if (p?.kind === "drawHandle") {
+          if (props.selectedDrawing && p.h.kind === "vertex") props.onSelectDrawing(props.selectedDrawing, p.h.index);
+          return;
+        }
+        if (props.drawingsActive && !props.losPick && !props.placing && !props.parkingPick && p?.kind !== "unit") {
+          return props.onSelectDrawing(p?.kind === "drawing" ? p.at : null, null);
+        }
         if (props.losPick && info.coordinate) return props.onLosPick(info.coordinate[0], info.coordinate[1]);
         if (props.placing) {
           const air = props.placing === "plane" || props.placing === "helicopter";
@@ -886,9 +1001,25 @@ export function MapView(props: {
         if (p?.kind === "unit") props.onSelectUnit(p.u.group.file, p.u.group.units.indexOf(p.u.unit));
       }}
       onDragStart={(info, event) => {
+        if (props.drawTool) {
+          if (info.coordinate && DRAG_TOOLS.includes(props.drawTool)) {
+            const at: Point = [info.coordinate[0], info.coordinate[1]];
+            updateDraft([at, at]);
+          }
+          return;
+        }
         const p = picked(info);
         if (!p || !info.coordinate) return;
         const start: [number, number] = [info.coordinate[0], info.coordinate[1]];
+        if (p.kind === "drawHandle" || p.kind === "drawing") {
+          const at = props.selectedDrawing;
+          if (!at || !drawn.selected || (p.kind === "drawing" && !isSelectedDrawing(p.at))) return;
+          const handle = p.kind === "drawHandle" ? p.h : null;
+          const d = { at, o: drawn.selected, handle, from: start, to: start, snap: false };
+          drawDragRef.current = d;
+          setDrawDrag(d);
+          return;
+        }
         let d: Drag;
         if (p.kind === "unit") {
           props.onSelect(p.u.group.file);
@@ -931,7 +1062,25 @@ export function MapView(props: {
         dragRef.current = d;
         setDrag(d);
       }}
-      onDrag={(info) => {
+      onDrag={(info, event) => {
+        if (props.drawTool && draftRef.current.length > 1 && info.coordinate) {
+          const at: Point = [info.coordinate[0], info.coordinate[1]];
+          const pts = draftRef.current;
+          if (props.drawTool === "freehand") {
+            // A corner each 8 pixels; the last one follows the pointer.
+            const q = pts[pts.length - 2];
+            const far = Math.hypot(q[0] - at[0], q[1] - at[1]) * 2 ** zoom > 8;
+            updateDraft(far ? [...pts, at] : [...pts.slice(0, -1), at]);
+          } else if (DRAG_TOOLS.includes(props.drawTool)) updateDraft([pts[0], at]);
+          return;
+        }
+        if (drawDragRef.current && info.coordinate) {
+          const snap = !!(event.srcEvent as PointerEvent | undefined)?.shiftKey;
+          const d = { ...drawDragRef.current, to: [info.coordinate[0], info.coordinate[1]] as Point, snap };
+          drawDragRef.current = d;
+          setDrawDrag(d);
+          return;
+        }
         const d = dragRef.current;
         if (!d || !info.coordinate) return;
         const next = { ...d, offset: [info.coordinate[0] - d.start[0], info.coordinate[1] - d.start[1]] as [number, number] };
@@ -939,6 +1088,19 @@ export function MapView(props: {
         setDrag(next);
       }}
       onDragEnd={() => {
+        if (props.drawTool) {
+          if (DRAG_TOOLS.includes(props.drawTool) && draftRef.current.length > 1) finishDraft(draftRef.current);
+          return;
+        }
+        const dd = drawDragRef.current;
+        drawDragRef.current = null;
+        if (dd) {
+          if (dd.handle?.kind === "vertex" || dd.handle?.kind === "insert") props.onSelectDrawing(dd.at, dd.handle.index);
+          props
+            .onEditDrawing(dd.at, dragged(dd.o, dd.handle, dd.from, dd.to, dd.snap))
+            .finally(() => setDrawDrag(null));
+          return;
+        }
         const d = dragRef.current;
         dragRef.current = null;
         if (d) finish(d);

@@ -8,7 +8,7 @@ always go back and forth.
 | Guide | What it covers |
 |---|---|
 | [Map data](maps.md) | Letting DCS export its maps once, so the editor can draw them |
-| [The editor](editor.md) | Opening missions, placing and editing groups, settings, triggers, templates, line of sight |
+| [The editor](editor.md) | Opening missions, placing and editing groups, settings, triggers, templates, drawings, line of sight |
 | [Scripting with VS Code](scripting.md) | Script files, frameworks (MOOSE, MIST, ...), live scripts while you develop |
 | [Git and teamwork](git.md) | Committing, sharing, merging, going back and forth with the DCS editor |
 | [LLM access (MCP)](mcp.md) | Letting Claude or another LLM read and edit missions |

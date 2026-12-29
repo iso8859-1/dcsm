@@ -299,3 +299,31 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
 .new-mission .note { color: #6b737d; overflow-wrap: anywhere; }
 .new-mission .error { color: #b3261e; overflow-wrap: anywhere; }
 .new-mission .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+.tabs { flex-wrap: wrap; }
+.tabs button { padding-left: 4px; padding-right: 4px; }
+.draw-tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 6px; }
+.draw-tools button {
+  font: inherit; padding: 4px 6px; border: 1px solid #cdd3da; border-radius: 4px; background: #fff; cursor: pointer;
+}
+.draw-tools button:hover { background: #eef2f6; }
+.draw-tools button.active { background: #ffdc00; border-color: #c9a800; }
+.draw-hint { margin: 0 0 6px; padding: 3px 6px; border-radius: 3px; background: #ffdc00; font-size: 12px; }
+.draw-row { display: flex; align-items: center; gap: 6px; margin: 4px 0 6px; }
+.draw-row select { flex: 1; font: inherit; min-width: 0; }
+.drawings li.off .name { opacity: 0.45; text-decoration: line-through; }
+.drawings input[type="checkbox"] { width: auto; margin: 0 2px; padding: 0; vertical-align: middle; flex: none; }
+.drawings .f10 { font-size: 12px; margin: 4px 0; }
+.drawings .f10 th { font-weight: 600; color: #555e69; padding: 0 6px; }
+.drawings .f10 td:not(:first-child) { text-align: center; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, 36px); gap: 3px; max-height: 190px; overflow-y: auto; margin: 4px 0 8px; }
+.icon-grid button { padding: 1px; border: 1px solid #cdd3da; border-radius: 3px; background: #8fa58f; cursor: pointer; line-height: 0; }
+.icon-grid button.active { outline: 2px solid #ffdc00; border-color: #7a6500; }
+.icon-grid img { width: 32px; height: 32px; }
+.drawing-props textarea {
+  width: 100%; font: inherit; padding: 4px 6px; margin: 4px 0; resize: vertical; border: 1px solid #cdd3da; border-radius: 3px;
+}
+.drawing-props .color { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.drawing-props .color input[type="color"] { width: 34px; height: 22px; padding: 1px; border: 1px solid #cdd3da; border-radius: 3px; background: #fff; flex-shrink: 0; }
+.drawing-props .color input[type="range"] { flex: 1; min-width: 0; }
+.drawing-props .color .suffix { width: 34px; text-align: right; }

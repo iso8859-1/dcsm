@@ -16,6 +16,9 @@ import { Los3D } from "./Los3D";
 import * as los from "./los";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
 import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
+import { DCS_FOLDER } from "./drawingFiles";
+import { DrawingProperties, DrawingsPanel } from "./DrawingsPanel";
+import { DEFAULT_LOOK, extent, look, primitiveOf, withoutVertex, type Tool, type Values } from "./drawings";
 import { NewGroupForm, type NewGroupSpec } from "./NewGroupForm";
 import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
 
@@ -23,8 +26,6 @@ const LAST_PATH = "dcsm.lastPath";
 const LAST_THEATRE = "dcsm.lastTheatre";
 /// The folder the last new mission was made in.
 const NEW_FOLDER = "dcsm.newFolder";
-/// The DCS folder, where the registry does not have it.
-const DCS_FOLDER = "dcsm.dcsFolder";
 const SIDEBAR_WIDTH = "dcsm.sidebarWidth";
 const SIDEBAR_DEFAULT = 300;
 const SIDEBAR_MIN = 160;
@@ -116,7 +117,7 @@ export function App() {
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [sidebar, setSidebar] = useState(sidebarWidth);
-  const [tab, setTab] = useState<"groups" | "mission" | "triggers" | "templates" | "scripts" | "changes">("groups");
+  const [tab, setTab] = useState<"groups" | "mission" | "triggers" | "templates" | "drawings" | "scripts" | "changes">("groups");
   // Choosing parking on the map for the selected group.
   const [parkingPick, setParkingPick] = useState(false);
   // Placing a new group: the next click on the map.
@@ -658,6 +659,101 @@ export function App() {
     setLosParams(null);
     setLos3d(false);
   };
+  // Drawings: read again whenever the mission file changed (also by undo, an
+  // import or an LLM).
+  const [drawings, setDrawings] = useState<api.DrawingsView | null>(null);
+  const [showDrawings, setShowDrawings] = useState(() => localStorage.getItem("dcsm.drawings") !== "0");
+  const [drawingChoice, setDrawingChoice] = useState<{ at: api.DrawingAt; vertex: number | null; fresh?: boolean } | null>(null);
+  const [drawTool, setDrawTool] = useState<Tool | null>(null);
+  const [drawLayer, setDrawLayer] = useState("Author");
+  const [drawLooks, setDrawLooks] = useState(DEFAULT_LOOK);
+  const drawingsRef = useRef(drawings);
+  drawingsRef.current = drawings;
+  useEffect(() => {
+    if (!doc) return setDrawings(null);
+    const now = drawingsRef.current?.state;
+    if (now && now.path === doc.path && now.mission === doc.mission) return;
+    let live = true;
+    api.missionDrawings().then(
+      (d) => live && setDrawings(d),
+      (e) => live && setError(`Drawings: ${e}`),
+    );
+    return () => {
+      live = false;
+    };
+  }, [doc?.path, doc?.mission]);
+  /// The selected drawing, where it is now: others may have moved it.
+  const selectedDrawing = useMemo(() => {
+    if (!drawingChoice || !drawings) return null;
+    const { at } = drawingChoice;
+    const layer = drawings.layers.find((l) => l.name === at.layer);
+    let place = layer?.objects[at.index]?.name === at.name ? at : null;
+    if (!place)
+      for (const l of drawings.layers) {
+        const index = l.objects.findIndex((o) => o.name === at.name);
+        if (index >= 0) place = { layer: l.name, index, name: at.name };
+      }
+    if (!place) return null;
+    const objects = drawings.layers.find((l) => l.name === place.layer)!.objects;
+    return { at: place, o: objects[place.index], count: objects.length };
+  }, [drawingChoice, drawings]);
+  const selectDrawing = useCallback((at: api.DrawingAt | null, vertex: number | null) => {
+    setDrawingChoice(at && { at, vertex });
+    if (at) {
+      setSelectedFile(null);
+      setSelectedWaypoint(null);
+    }
+  }, []);
+  // One selection at a time; and none of drawings on the other tabs.
+  useEffect(() => {
+    if (selectedFile) setDrawingChoice(null);
+  }, [selectedFile]);
+  useEffect(() => {
+    if (tab !== "drawings") {
+      setDrawingChoice(null);
+      setDrawTool(null);
+    }
+  }, [tab]);
+  const editDrawings = useCallback(async (label: string, ops: api.DrawingOp[]) => {
+    try {
+      const d = await api.editDrawings(label, ops);
+      setDrawings(d);
+      setDoc(d.state);
+      setError(null);
+      const [op, at] = [ops[0], d.touched[0]];
+      if (at) {
+        setDrawingChoice((c) => ({ at, vertex: op.op === "set" ? (c?.vertex ?? null) : null, fresh: op.op === "add" }));
+        const o = d.layers.find((l) => l.name === at.layer)!.objects[at.index];
+        // What is drawn next looks like this.
+        if (op.op === "set") setDrawLooks((s) => ({ ...s, [o.primitiveType]: { ...s[o.primitiveType], ...look(o) } }));
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+  const drawLook = useMemo<Values>(() => (drawTool ? drawLooks[primitiveOf(drawTool)] : {}), [drawTool, drawLooks]);
+  const pickTool = (t: Tool | null) => {
+    if (t) {
+      setPlacing(null);
+      setTemplatePlacing(null);
+      setParkingPick(false);
+      setLosPick(false);
+      setDrawingChoice(null);
+      setSelectedFile(null);
+      if (!showDrawings) setShowDrawings(true);
+    }
+    setDrawTool(t);
+  };
+  const showDrawing = (at: api.DrawingAt) => {
+    selectDrawing(at, null);
+    const o = drawings?.layers.find((l) => l.name === at.layer)?.objects[at.index];
+    if (!o) return;
+    const { centre, size } = extent(o);
+    // Zoomed in only if it would be tiny.
+    const fits = Math.log2(Math.min(window.innerWidth, window.innerHeight) / 3 / Math.max(size, 1000));
+    setViewState((v) => ({ target: [...centre, 0], zoom: Math.max(v.zoom, Math.min(fits, -5)) }));
+  };
+
   const deleteWaypoint = useCallback(() => {
     const w = selectedWaypoint;
     if (!w) return;
@@ -867,7 +963,8 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Esc cancels picking on the map even from a list or field.
-      if (e.key === "Escape" && (placing || templatePlacing || parkingPick || losPick)) {
+      if (e.key === "Escape" && (placing || templatePlacing || parkingPick || losPick || drawTool)) {
+        setDrawTool(null);
         setPlacing(null);
         setTemplatePlacing(null);
         setParkingPick(false);
@@ -877,6 +974,15 @@ export function App() {
       if (["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
+        if (selectedDrawing) {
+          const { at, o } = selectedDrawing;
+          const vertex = drawingChoice?.vertex;
+          if (vertex == null) return void editDrawings(`Delete ${o.name}`, [{ op: "delete", at }]);
+          const values = withoutVertex(o, vertex);
+          if (!values) return setError(`${o.name} needs its corners: press Esc, then Delete to remove all of it`);
+          setDrawingChoice({ at, vertex: null });
+          return void editDrawings(`Remove a corner of ${o.name}`, [{ op: "set", at, values }]);
+        }
         if (selectedWaypoint && selectedWaypoint.file === selectedFile) return deleteWaypoint();
         const g = selectedGroup;
         if (!g) return;
@@ -898,6 +1004,7 @@ export function App() {
         setParkingPick(false);
         setPlacing(null);
         setSelectedWaypoint(null);
+        setDrawingChoice((c) => (c?.vertex != null ? { ...c, vertex: null } : null));
         return;
       }
       if (!(e.ctrlKey || e.metaKey)) return;
@@ -910,7 +1017,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick]);
+  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick, losPick, drawTool, selectedDrawing, drawingChoice, editDrawings]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -1151,6 +1258,9 @@ export function App() {
           <button className={tab === "templates" ? "active" : undefined} onClick={() => setTab("templates")}>
             Templates
           </button>
+          <button className={tab === "drawings" ? "active" : undefined} onClick={() => setTab("drawings")}>
+            Drawings
+          </button>
           <button className={tab === "scripts" ? "active" : undefined} onClick={() => setTab("scripts")}>
             Scripts
           </button>
@@ -1176,6 +1286,24 @@ export function App() {
             }}
             onState={setDoc}
             onError={setError}
+          />
+        ) : tab === "drawings" ? (
+          <DrawingsPanel
+            drawings={drawings}
+            selected={selectedDrawing?.at ?? null}
+            onShow={showDrawing}
+            tool={drawTool}
+            onTool={pickTool}
+            layer={drawLayer}
+            onLayer={setDrawLayer}
+            icon={drawLooks.Icon.file ?? null}
+            onIcon={(file) => setDrawLooks((s) => ({ ...s, Icon: { ...s.Icon, file } }))}
+            shown={showDrawings}
+            onShown={(on) => {
+              setShowDrawings(on);
+              localStorage.setItem("dcsm.drawings", on ? "1" : "0");
+            }}
+            edit={editDrawings}
           />
         ) : tab === "scripts" ? (
           <ScriptsPanel
@@ -1399,6 +1527,18 @@ export function App() {
           placing={placing ? placing.category : templatePlacing ? "template" : null}
           onPlace={templatePlacing ? placeTemplateAt : placeGroup}
           ghost={templatePlacing ? { groups: templatePlacing.groups, side: templatePlacing.side, turn: templateTurn } : null}
+          drawings={showDrawings && mission?.theatre === theatre ? drawings : null}
+          drawingsActive={tab === "drawings"}
+          selectedDrawing={selectedDrawing?.at ?? null}
+          selectedVertex={drawingChoice?.vertex ?? null}
+          onSelectDrawing={selectDrawing}
+          onEditDrawing={(at, values) => editDrawings(`Change ${at.name}`, [{ op: "set", at, values }])}
+          drawTool={mission?.theatre === theatre ? drawTool : null}
+          drawLook={drawLook}
+          onDraw={(object) => {
+            setDrawTool(null);
+            editDrawings("New drawing", [{ op: "add", layer: drawLayer, object }]);
+          }}
           onTurn={(d) => setTemplateTurn((t) => (((t + d) % 360) + 360) % 360)}
           parkingPick={parkingPick && selectedGroup != null}
           onParkingPicked={() => setParkingPick(false)}
@@ -1428,7 +1568,7 @@ export function App() {
           </div>
         )}
       </main>
-      {selectedGroup && (
+      {(selectedGroup || selectedDrawing) && (
         <Splitter
           side="right"
           min={PROPS_MIN}
@@ -1437,6 +1577,18 @@ export function App() {
           onResize={setPropsWidth}
           onDone={(w) => localStorage.setItem(PROPS_WIDTH, String(w))}
         />
+      )}
+      {selectedDrawing && !selectedGroup && (
+        <section className="props-panel" style={{ width: propsWidth }}>
+          <DrawingProperties
+            at={selectedDrawing.at}
+            drawing={selectedDrawing.o}
+            count={selectedDrawing.count}
+            fresh={!!drawingChoice?.fresh}
+            edit={editDrawings}
+            onError={setError}
+          />
+        </section>
       )}
       {selectedGroup && (
         <section className="props-panel" style={{ width: propsWidth }}>
