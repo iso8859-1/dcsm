@@ -101,14 +101,14 @@ already. Some hints:
   you ask it to.
 - **Undo**: in live mode Ctrl+Z in the editor; otherwise ask the LLM to
   undo.
-- The LLM refuses to open another mission while the open one has unsaved
+- The LLM refuses to open another mission or make a new one while the open one has unsaved
   changes, unless you tell it to drop them.
 
 ## What the LLM can do
 
 | Area | Tools |
 |---|---|
-| Mission | open, summary (all groups with positions), one group in full, countries |
+| Mission | open, new (an empty one: say its name, folder and map), summary (all groups with positions), one group in full, countries |
 | Map | airbases, an airbase's runways and parking spots (free or taken, fits or not), terrain height and surface, coordinate conversion |
 | Groups | new group (any number of units, in the air, on the ground or parked), move, copy, delete, change properties (name, hidden, late activation, uncontrolled, radio) |
 | Units | add, move, remove, change name, skill, heading, type |

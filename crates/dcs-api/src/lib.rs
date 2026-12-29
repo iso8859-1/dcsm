@@ -700,6 +700,90 @@ pub fn open_mission(state: &AppState, path: String) -> Result<MissionView, Strin
     Ok(view)
 }
 
+/// Bullseyes (blue, red) of new missions where the DCS editor's are known; on
+/// other maps they are in the middle of the airfields.
+const BULLSEYES: [(&str, [[f64; 2]; 2]); 2] = [
+    ("Caucasus", [[-291_014.0, 617_414.0], [11_557.0, 371_700.0]]),
+    ("Syria", [[-379_712.0, -111_473.0], [-130_663.0, 111_865.0]]),
+];
+
+/// Makes a new, empty mission on map `theatre` in the new folder `name` in
+/// `folder`, puts it under git (nothing is committed) and opens it.
+pub fn new_mission(
+    state: &AppState,
+    name: String,
+    folder: String,
+    theatre: String,
+) -> Result<MissionView, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("the mission needs a name".to_owned());
+    }
+    if dcs_repo::sanitize(name) != name {
+        return Err(format!(
+            "\"{name}\" cannot be a folder name: leave out < > : \" / \\ | ? * and dots at the \
+             start or end"
+        ));
+    }
+    let folder = Path::new(&folder);
+    if !folder.is_dir() {
+        return Err(format!("{} is not a folder", folder.display()));
+    }
+    let root = folder.join(name);
+    if root.exists() && !std::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_none()) {
+        return Err(format!("{} exists already", root.display()));
+    }
+    let terrain = state.terrain(&theatre)?;
+    // Airfields only: the DCS editor gives FARPs and ships none.
+    let fields: Vec<(i64, [f64; 2])> = terrain
+        .airbases
+        .iter()
+        .filter_map(Value::as_table)
+        .filter(|a| a.get("category").and_then(Value::as_i64) == Some(0))
+        .filter_map(|a| {
+            let num = |k| a.get(k).and_then(Value::as_f64);
+            Some((a.get("id")?.as_i64()?, [num("x")?, num("z")?]))
+        })
+        .collect();
+    if fields.is_empty() {
+        return Err(format!(
+            "the airfields of {theatre} are not known yet, and without them parked aircraft \
+             would not appear in DCS: run the map's overview mission first (dcsm terrain \
+             missions {theatre})"
+        ));
+    }
+    let n = fields.len() as f64;
+    let middle = [0, 1].map(|i| (fields.iter().map(|f| f.1[i]).sum::<f64>() / n).round());
+    let bullseye = BULLSEYES
+        .iter()
+        .find(|b| b.0 == theatre)
+        .map_or([middle, middle], |b| b.1);
+    let airfields: Vec<i64> = fields.iter().map(|f| f.0).collect();
+    let countries: Vec<i64> = state.catalog()?.countries.iter().map(|c| c.id).collect();
+    let repo = dcs_repo::new_mission(&dcs_repo::NewMission {
+        name,
+        theatre: &theatre,
+        airfields: &airfields,
+        countries: &countries,
+        bullseye,
+    })
+    .map_err(|e| e.to_string())?;
+
+    // git first: without it, nothing else is written.
+    let created = !root.exists();
+    std::fs::create_dir_all(&root).map_err(|e| format!("creating {}: {e}", root.display()))?;
+    let made = git::init(&root).and_then(|()| repo.save(&root).map_err(|e| e.to_string()));
+    if let Err(e) = made {
+        // The folder was new or empty: everything in it is from here.
+        let _ = std::fs::remove_dir_all(&root);
+        if !created {
+            let _ = std::fs::create_dir(&root);
+        }
+        return Err(e);
+    }
+    open_mission(state, root.to_string_lossy().into_owned())
+}
+
 /// Runs `f` on the open mission.
 pub fn with_doc<T>(
     state: &AppState,
@@ -2679,6 +2763,46 @@ pub fn tile_response(state: &AppState, path: &str) -> (u16, &'static str, Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn makes_a_new_mission() {
+        let top = std::env::temp_dir().join(format!("dcsm-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let map = top.join("cache").join("Test");
+        std::fs::create_dir_all(&map).unwrap();
+        std::fs::write(
+            map.join("airbases.lua"),
+            "airbases = { { id = 5, category = 0, name = \"A\", x = 100, y = 0, z = 200 }, \
+             { id = 6, category = 1, name = \"FARP\", x = 0, y = 0, z = 0 } }\n",
+        )
+        .unwrap();
+        let state = AppState::new(Some(top.join("cache")));
+        let new = |name: &str, theatre: &str| {
+            let folder = top.to_string_lossy().into_owned();
+            new_mission(&state, name.to_owned(), folder, theatre.to_owned())
+        };
+        assert!(new(" ", "Test").unwrap_err().contains("name"));
+        assert!(new("a/b", "Test").unwrap_err().contains("folder name"));
+        assert!(new("cache", "Test").unwrap_err().contains("exists"));
+        let e = new("Other", "Nowhere").unwrap_err();
+        assert!(e.contains("airfields"), "{e}");
+        assert!(!top.join("Other").exists());
+
+        let view = new(" My Mission ", "Test").unwrap();
+        assert_eq!(view.theatre, "Test");
+        assert!(view.groups.is_empty() && !view.state.dirty && !view.state.from_miz);
+        let root = top.join("My Mission");
+        assert!(root.join(".git").is_dir() && root.join(".gitignore").is_file());
+        let text = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+        let warehouses = text("data/warehouses.lua");
+        assert!(warehouses.contains("[5]") && !warehouses.contains("[6]"));
+        assert!(text("data/mission.lua").contains("y = 200"), "bullseye");
+        assert!(text("data/l10n/DEFAULT/dictionary.lua").contains("\"My Mission\""));
+        let s = git_status(&state).unwrap();
+        assert!(s.repo && s.log.is_empty() && !s.changes.is_empty());
+        assert!(new("My Mission", "Test").unwrap_err().contains("exists"));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 
     #[test]
     fn settings_json_round_trip() {

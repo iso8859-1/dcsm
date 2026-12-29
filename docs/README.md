@@ -40,7 +40,7 @@ Then:
 1. **Export the maps you fly on**: [Map data](maps.md). The editor works
    without map data, but shows only the mission's units on a blank map and
    cannot offer parking spots.
-2. **Open a mission**: "Open .miz…" opens any `.miz`. "Save as repository…"
+2. **Open a mission**: "New mission…" starts an empty one. "Open .miz…" opens any `.miz`. "Save as repository…"
    turns it into a mission folder; from then on, open that folder with
    "Open repository…". See [The editor](editor.md).
 3. **Build and fly**: "Build .miz" writes the `.miz` for DCS. Changes you then make

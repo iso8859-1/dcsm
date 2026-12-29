@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import * as api from "./api";
 import type { DocState, EditResult, GitStatus, Group, Height, Mission, TerrainInfo } from "./api";
 import { GitPanel, STATUS_LABELS } from "./GitPanel";
+import { NewMissionDialog } from "./NewMissionDialog";
 import { ScriptsPanel } from "./ScriptsPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { TriggersPanel } from "./TriggersPanel";
@@ -20,6 +21,8 @@ import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef }
 
 const LAST_PATH = "dcsm.lastPath";
 const LAST_THEATRE = "dcsm.lastTheatre";
+/// The folder the last new mission was made in.
+const NEW_FOLDER = "dcsm.newFolder";
 /// The DCS folder, where the registry does not have it.
 const DCS_FOLDER = "dcsm.dcsFolder";
 const SIDEBAR_WIDTH = "dcsm.sidebarWidth";
@@ -328,27 +331,46 @@ export function App() {
     };
   }, []);
 
+  /// Shows a mission that was just opened or made.
+  const show = useCallback((m: Mission) => {
+    setMission(m);
+    setDoc(m.state);
+    setSelectedFile(null);
+    setSelectedWaypoint(null);
+    setError(null);
+    setOpened((n) => n + 1);
+    setTheatre(m.theatre);
+    localStorage.setItem(LAST_PATH, m.state.path);
+    localStorage.setItem(LAST_THEATRE, m.theatre);
+  }, []);
   const load = useCallback(async (path: string) => {
     setLoadingMission(path.split(/[\\/]/).filter(Boolean).pop() ?? path);
     setImportUndo(null);
     setPendingImport(null);
     try {
-      const m = await api.openMission(path);
-      setMission(m);
-      setDoc(m.state);
-      setSelectedFile(null);
-      setSelectedWaypoint(null);
-      setError(null);
-      setOpened((n) => n + 1);
-      setTheatre(m.theatre);
-      localStorage.setItem(LAST_PATH, path);
-      localStorage.setItem(LAST_THEATRE, m.theatre);
+      show(await api.openMission(path));
     } catch (e) {
       setError(`${path}: ${e}`);
     } finally {
       setLoadingMission(null);
     }
-  }, []);
+  }, [show]);
+
+  const [newMission, setNewMission] = useState(false);
+  const createMission = async (name: string, folder: string, map: string) => {
+    if (!(await discardChanges())) return "The open mission has unsaved changes.";
+    try {
+      const m = await api.newMission(name, folder, map);
+      setImportUndo(null);
+      setPendingImport(null);
+      show(m);
+      localStorage.setItem(NEW_FOLDER, folder);
+      setNotice(`Created ${m.state.path}`);
+      return null;
+    } catch (e) {
+      return String(e);
+    }
+  };
 
   const openRepo = async () => {
     if (!(await discardChanges())) return;
@@ -971,7 +993,22 @@ export function App() {
 
   return (
     <div className="app">
+      {newMission && (
+        <NewMissionDialog
+          theatres={[...new Set([...theatres, theatre])].sort()}
+          theatre={theatre}
+          // Beside the open mission, if none was made here yet.
+          folder={
+            localStorage.getItem(NEW_FOLDER) ?? (doc && !doc.from_miz ? doc.path.replace(/[\\/][^\\/]+[\\/]*$/, "") : "")
+          }
+          onCreate={createMission}
+          onClose={() => setNewMission(false)}
+        />
+      )}
       <header>
+        <button onClick={() => setNewMission(true)} title="An empty mission in a new folder, under git">
+          New mission…
+        </button>
         <button onClick={openRepo}>Open repository…</button>
         <button onClick={openMiz}>Open .miz…</button>
         <span className="title">

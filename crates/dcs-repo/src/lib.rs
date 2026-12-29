@@ -30,6 +30,7 @@ mod build;
 mod files;
 mod import;
 mod names;
+mod new;
 pub mod scripts;
 pub mod settings;
 pub mod templates;
@@ -40,6 +41,7 @@ pub use build::{BuildOptions, Built, RepoGroup, build, build_with, groups};
 pub use files::{LocalState, MANAGED_DIRS, RepoFiles, ensure_git_files};
 pub use import::{group_file, import};
 pub use names::{collision_key, sanitize};
+pub use new::{NewMission, new_mission};
 
 use std::fmt;
 

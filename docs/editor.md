@@ -7,6 +7,10 @@ familiar. Every change can be undone.
 
 ## Opening and saving
 
+- **New mission…** asks for a name, a folder and a map. It makes an empty
+  mission in a new folder with that name, puts it under git and opens it.
+  Nothing is committed yet: do that in the Changes tab when you like. The map
+  needs its [airfields](maps.md) (the overview mission).
 - **Open .miz…** opens any DCS mission. You can look at it and edit it,
   but to keep your work, **Save as repository…** writes it as a mission
   folder (choose an empty folder). From then on, that folder is the

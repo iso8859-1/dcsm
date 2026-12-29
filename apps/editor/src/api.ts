@@ -302,6 +302,9 @@ export interface Height {
 }
 
 export const theatres = () => invoke<string[]>("theatres");
+/// Makes an empty mission in the new folder `name` in `folder`, under git.
+export const newMission = (name: string, folder: string, theatre: string) =>
+  invoke<Mission>("new_mission", { name, folder, theatre });
 export const openMission = (path: string) => invoke<Mission>("open_mission", { path });
 /// The open mission as it is now (after an LLM's edits over MCP).
 export const currentMission = () => invoke<Mission | null>("current_mission");

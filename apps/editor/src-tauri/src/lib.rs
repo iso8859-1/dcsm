@@ -41,6 +41,7 @@ commands! {
     fn undo_import() -> R<MissionView>;
     fn discard_changes() -> R<MissionView>;
     fn open_mission(path: String) -> R<MissionView>;
+    fn new_mission(name: String, folder: String, theatre: String) -> R<MissionView>;
     fn move_group(file: String, east: f64, north: f64, whole_route: bool) -> R<EditResult>;
     fn move_waypoint(file: String, index: usize, east: f64, north: f64) -> R<EditResult>;
     fn insert_waypoint(file: String, index: usize, east: f64, north: f64) -> R<EditResult>;
@@ -273,6 +274,7 @@ pub fn run() {
             file_modified,
             mcp_status,
             open_mission,
+            new_mission,
             move_group,
             move_waypoint,
             insert_waypoint,

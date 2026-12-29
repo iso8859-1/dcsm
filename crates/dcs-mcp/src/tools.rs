@@ -153,6 +153,14 @@ pub fn all() -> Vec<Tool> {
             ],
             open_mission,
         ),
+        tool(
+            "new_mission",
+            "Makes an empty mission as a git repository in the new folder `name` in `folder` \
+             (nothing is committed) and opens it, in place of the mission open so far (refused \
+             if that has unsaved edits, unless discard). Then add groups, and save.",
+            new_mission_params(),
+            new_mission,
+        ),
         read(
             "mission_summary",
             "The open mission: map, edit state and its groups (name, file, side, country, \
@@ -1067,12 +1075,43 @@ fn parse_start(s: &str) -> Result<doc::Start, String> {
 
 // --- The mission.
 
+fn new_mission_params() -> Vec<Param> {
+    vec![
+        s("name", "Name of the mission and of its folder"),
+        s(
+            "folder",
+            "Absolute path of the existing folder to make it in",
+        ),
+        s(
+            "map",
+            "DCS id of the map: Caucasus, Syria, GermanyCW, ... (its airfields must be exported)",
+        ),
+        opt(b("discard", "Drop unsaved edits of the mission open now")),
+    ]
+}
+
 /// The tools of the server inside the editor: `open_mission` switches the
 /// user's editor to another mission only when asked to.
 pub fn live(tools: Vec<Tool>) -> Vec<Tool> {
     tools
         .into_iter()
         .map(|t| {
+            if t.name == "new_mission" {
+                let mut params = new_mission_params();
+                params.push(b(
+                    "user_asked",
+                    "True only if the user asked for a new mission",
+                ));
+                return tool(
+                    "new_mission",
+                    "Makes an empty mission as a git repository in the new folder `name` in \
+                     `folder` (nothing is committed) and opens it in the user's dcsm editor, in \
+                     place of the one open there. Only when the user asked for a new mission. \
+                     Refused if the open one has unsaved edits, unless discard.",
+                    params,
+                    new_mission_live,
+                );
+            }
             if t.name != "open_mission" {
                 return t;
             }
@@ -1096,20 +1135,31 @@ pub fn live(tools: Vec<Tool>) -> Vec<Tool> {
         .collect()
 }
 
-fn open_mission_live(st: &AppState, a: &Args) -> R {
+/// Inside the editor: the user's mission stays open unless they asked.
+fn check_user_asked(st: &AppState, a: &Args) -> Result<(), String> {
     let open = api::with_doc(st, |doc| Ok(api::doc_state(doc).path)).ok();
     if open.is_some() && !a.opt_bool("user_asked")?.unwrap_or(false) {
         return Err(format!(
             "the user has {} open in the editor: work on it (mission_summary). Open another \
-             mission only if the user asks for it (user_asked true).",
+             mission or make a new one only if the user asks for it (user_asked true).",
             open.unwrap_or_default()
         ));
     }
+    Ok(())
+}
+
+fn open_mission_live(st: &AppState, a: &Args) -> R {
+    check_user_asked(st, a)?;
     open_mission(st, a)
 }
 
-fn open_mission(st: &AppState, a: &Args) -> R {
-    let path = a.str("path")?;
+fn new_mission_live(st: &AppState, a: &Args) -> R {
+    check_user_asked(st, a)?;
+    new_mission(st, a)
+}
+
+/// Unsaved edits of the open mission are only dropped with `discard`.
+fn check_unsaved(st: &AppState, a: &Args) -> Result<(), String> {
     let unsaved = api::with_doc(st, |doc| Ok(api::doc_state(doc)))
         .ok()
         .filter(|s| s.dirty);
@@ -1121,6 +1171,30 @@ fn open_mission(st: &AppState, a: &Args) -> R {
             s.path
         ));
     }
+    Ok(())
+}
+
+fn new_mission(st: &AppState, a: &Args) -> R {
+    let (name, folder, map) = (a.str("name")?, a.str("folder")?, a.str("map")?);
+    if !std::path::Path::new(&folder).is_absolute() {
+        return Err(format!("{folder} is not an absolute path"));
+    }
+    let maps = api::theatres(st)?;
+    if !maps.contains(&map) {
+        return Err(format!(
+            "no data of map {map} (maps with data: {}). Another map needs its overview first: \
+             the user runs `dcsm terrain missions <map>` and that mission in DCS",
+            maps.join(", ")
+        ));
+    }
+    check_unsaved(st, a)?;
+    api::new_mission(st, name, folder, map)?;
+    mission_summary(st, &Args(&Map::new()))
+}
+
+fn open_mission(st: &AppState, a: &Args) -> R {
+    let path = a.str("path")?;
+    check_unsaved(st, a)?;
     api::open_mission(st, path)?;
     mission_summary(st, &Args(&Map::new()))
 }

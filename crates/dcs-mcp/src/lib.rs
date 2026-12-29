@@ -27,7 +27,7 @@ Edits DCS World missions kept as dcsm repositories (a folder of Lua files \
 in git, one file per group) or .miz files, with the operations of the dcsm \
 mission editor.
 
-Workflow: open_mission (a repository folder or a .miz), look around \
+Workflow: open_mission (a repository folder or a .miz) or new_mission, look around \
 (mission_summary, get_group, airbases, unit_types, list_triggers, \
 get_settings, list_scripts), edit, then save. Edits stay in memory until \
 save; every edit can be undone (undo/redo). A mission opened from a .miz \
@@ -50,8 +50,8 @@ pub const LIVE_INSTRUCTIONS: &str = "\
 LIVE MODE: this server runs inside the dcsm mission editor, on the mission \
 the user has open there; the user watches your edits appear on its map. \
 Work on that mission: start with mission_summary. Do not call open_mission \
-unless the user asks you to work on a different mission: it replaces the \
-mission in the user's editor.";
+or new_mission unless the user asks you to work on a different or a new \
+mission: they replace the mission in the user's editor.";
 
 /// Told the name of each tool that changed the mission.
 type OnEdit = Box<dyn Fn(&str) + Send + Sync>;
@@ -383,6 +383,56 @@ mod tests {
         assert!(set(json!({ "remove": true })).0);
         let (_, group) = call(&s, "get_group", json!({ "group": "Alpha" }));
         assert!(!group.contains("Weapon hold"), "{group}");
+    }
+
+    #[test]
+    fn makes_new_missions() {
+        let top = std::env::temp_dir().join(format!("dcsm-mcp-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let map = top.join("cache").join("Test");
+        std::fs::create_dir_all(&map).unwrap();
+        std::fs::write(
+            map.join("airbases.lua"),
+            "airbases = { { id = 5, category = 0, name = \"A\", x = 1, y = 0, z = 2 } }\n",
+        )
+        .unwrap();
+        let state = || Arc::new(AppState::new(Some(top.join("cache"))));
+        let args = |name: &str| json!({ "name": name, "folder": top, "map": "Test" });
+        let with = |name: &str, key: &str, value: Value| {
+            let mut a = args(name);
+            a[key] = value;
+            a
+        };
+        let s = Server::new(state());
+        let (ok, text) = call(&s, "new_mission", args("One"));
+        assert!(ok && text.contains("Test"), "{text}");
+        assert!(top.join("One").join(".git").is_dir());
+        let (ok, text) = call(&s, "new_mission", args("One"));
+        assert!(!ok && text.contains("exists already"), "{text}");
+        let (ok, text) = call(&s, "new_mission", with("Two", "map", json!("Nowhere")));
+        assert!(!ok && text.contains("maps with data: Test"), "{text}");
+        let (ok, text) = call(&s, "new_mission", with("Two", "folder", json!("here")));
+        assert!(!ok && text.contains("absolute"), "{text}");
+        // Unsaved edits are not dropped.
+        let (ok, text) = call(
+            &s,
+            "set_settings",
+            json!({ "texts": { "sortie": "Changed" } }),
+        );
+        assert!(ok, "{text}");
+        let (ok, text) = call(&s, "new_mission", args("Two"));
+        assert!(!ok && text.contains("unsaved"), "{text}");
+        assert!(!top.join("Two").exists());
+        assert!(call(&s, "new_mission", with("Two", "discard", json!(true))).0);
+
+        // In the editor, the user's mission stays unless they ask.
+        let s = Server::new(state()).live();
+        assert!(call(&s, "new_mission", args("Three")).0, "none open yet");
+        let (ok, text) = call(&s, "new_mission", args("Four"));
+        assert!(!ok && text.contains("open in the editor"), "{text}");
+        assert!(!top.join("Four").exists());
+        assert!(call(&s, "new_mission", with("Four", "user_asked", json!(true))).0);
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]
