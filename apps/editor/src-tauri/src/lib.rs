@@ -130,6 +130,7 @@ commands! {
     ) -> R<FeaturesView>;
     fn terrain_info(theatre: String) -> R<TerrainView>;
     fn map_status(theatre: String, dcs: Option<String>) -> R<api::MapStatusView>;
+    fn open_3d(theatre: String, dcs: Option<String>) -> R<api::View3d>;
     fn exports_status(dcs: Option<String>, saved: Option<String>) -> R<api::ExportsView>;
     fn set_hook(install: bool, saved: Option<String>) -> R<()>;
     fn export_mission(
@@ -234,9 +235,13 @@ fn line_of_sight(
     target: f64,
     radius: f64,
     curvature: Option<f64>,
+    forest: bool,
+    dcs: Option<String>,
 ) -> R<tauri::ipc::Response> {
-    api::line_of_sight(&state, theatre, east, north, eye, target, radius, curvature)
-        .map(tauri::ipc::Response::new)
+    api::line_of_sight(
+        &state, theatre, east, north, eye, target, radius, curvature, forest, dcs,
+    )
+    .map(tauri::ipc::Response::new)
 }
 
 /// An icon or the font of the DCS install, as bytes.
@@ -283,6 +288,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             maps,
+            open_3d,
             exports_status,
             set_hook,
             export_mission,

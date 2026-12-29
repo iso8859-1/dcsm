@@ -76,6 +76,32 @@ The command line does the same: `dcsm import <file.miz> <folder>`.
   server.
 - Hover over units, waypoints, airfields and parking spots for details.
 
+"Contours" draws contour lines, in the 3D view too: every 10 m close up,
+wider apart farther out, each fifth one stronger.
+
+### The 3D view
+
+**3D** (toolbar) switches between the flat map and a view to fly through.
+It is the same map: select, drag, draw and add waypoints as usual. Forests
+are solid, buildings, trees, fences and masts stand in their real place and
+size (as boxes and simple trees), aircraft that start in the air float at
+their altitude above a line to the ground.
+
+- **Move**: drag. **Turn**: drag with the right mouse button, or Shift+drag.
+  **Closer**: mouse wheel, towards the pointer. A click on the compass turns
+  the view north.
+- **Fly**: W A S D or the arrow keys, Q and E for down and up, Shift for
+  fast.
+- **Stand on the ground**: press it, then click a place; the eye height is
+  in the field beside it.
+- The panel also switches the kinds of objects on and off, makes the forest
+  see-through and exaggerates heights.
+
+The details come straight from the map in your DCS install; nothing needs to
+be read or exported for them. Without DCS only the rough ground is shown, and
+the panel says so. DCS gives no height for its forest areas: they are drawn
+15 m high. Filled drawings show only their outline in 3D.
+
 ## The Groups tab
 
 On the left: the mission's groups by side and category. Click a group to
@@ -242,11 +268,26 @@ selected unit (aircraft at their
 altitude). Green is visible, red hidden, for targets at the chosen height
 above the ground ("Looking for": vehicles, helicopters, low-flying
 aircraft, ...), up to the chosen radius. "Curvature" can add the earth's
-curvature or the radar horizon. **3D view** shows the terrain
-around the point: drag to orbit, or look around from the eye.
+curvature or the radar horizon.
+"Colours" changes green and red to blue (visible) and orange (hidden), which
+red-green blind people can tell apart; the editor remembers the choice.
+In the [3D view](#the-3d-view) the colours lie on the ground; **Look from
+there** puts you at the point.
 
-It uses the map's heights on a 100 m grid: trees and buildings do not
-block the view, and very narrow ridges are smoothed out. DCS itself treats
+Buildings block the view. They come from the map in your DCS install, each
+as a solid box; bridges, cranes and roofs on posts are left out, and so is a
+building the point itself is in or on. **Forest blocks the view** adds the
+forests: on for what people see, off for DCS's AI, which sees through trees.
+Forests count as 15 m high, and one sees about 50 m into them. Single trees
+only count where they stand close together. Fences and walls do not block.
+
+The colours are finest near the point: cells of about 2 m within roughly a
+kilometre, then coarser in steps (50 m far away with a radius of 30 km; the
+panel shows the sizes). A cell has the colour of most of it, so far away the
+shadow of a single house may not show: put the point closer to check it.
+
+Hills come from the map's heights on a 100 m grid, so very narrow ridges are
+smoothed out. DCS itself treats
 the earth as flat for line of sight, which is the default here too.
 
 ## Keyboard
@@ -263,4 +304,5 @@ the earth as flat for line of sight, which is the default here too.
 | Ctrl+click on the map | Add a waypoint at the end of the selected group's route |
 | Shift+drag first unit | Move the group with its whole route |
 | Ctrl+drag first unit | Move the first unit alone |
+| W A S D, arrow keys, Q, E (3D view) | Fly (Shift: fast) |
 | Mouse wheel while placing a template | Turn it (Shift: 5° steps) |

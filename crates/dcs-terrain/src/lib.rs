@@ -40,6 +40,7 @@ pub mod los;
 pub mod mesh;
 pub mod models;
 pub mod objects;
+pub mod patch;
 pub mod read;
 pub mod roadnet;
 pub mod roads;

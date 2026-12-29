@@ -13,7 +13,6 @@ import { SettingsPanel } from "./SettingsPanel";
 import { TriggersPanel } from "./TriggersPanel";
 import { TemplatesPanel, type TemplatePlacing } from "./TemplatesPanel";
 import { LosPanel } from "./LosPanel";
-import { Los3D } from "./Los3D";
 import * as los from "./los";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
 import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
@@ -24,6 +23,8 @@ import { NewGroupForm, type NewGroupSpec } from "./NewGroupForm";
 import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
 
 const LAST_PATH = "dcsm.lastPath";
+const LOS_COLORS = "dcsm.losColors";
+const LOS_FOREST = "dcsm.losForest";
 const LAST_THEATRE = "dcsm.lastTheatre";
 /// The folder the last new mission was made in.
 const NEW_FOLDER = "dcsm.newFolder";
@@ -163,7 +164,21 @@ export function App() {
   // What is loading: shown over the map until it is there.
   const [loadingMission, setLoadingMission] = useState<string | null>(null);
   const [loadingTerrain, setLoadingTerrain] = useState<string | null>(null);
-  const [viewState, setViewState] = useState<ViewState>({ target: [0, 0, 0], zoom: -12 });
+  const [showContours, setShowContours] = useState(() => localStorage.getItem("dcsm.contours") === "1");
+  // The 3D view, and where to look from in it.
+  const [view3d, setView3d] = useState(false);
+  const [stand, setStand] = useState<{ east: number; north: number; eye: number } | null>(null);
+  // The map keeps its view itself (redrawing all of this for each step of a
+  // drag is slow); a new `goTo` moves it, `viewNow` is where it is.
+  const [goTo, setGoTo] = useState<ViewState>({ target: [0, 0, 0], zoom: -12 });
+  const viewNow = useRef(goTo);
+  const setViewState = useCallback((v: ViewState | ((now: ViewState) => ViewState)) => {
+    viewNow.current = typeof v === "function" ? v(viewNow.current) : v;
+    setGoTo(viewNow.current);
+  }, []);
+  const onViewState = useCallback((v: ViewState) => {
+    viewNow.current = v;
+  }, []);
   const [cursor, setCursor] = useState<[number, number] | null>(null);
   const [height, setHeight] = useState<Height | null>(null);
 
@@ -617,18 +632,22 @@ export function App() {
   const [losOpen, setLosOpen] = useState(false);
   const [losPick, setLosPick] = useState(false);
   const [losParams, setLosParams] = useState<los.LosParams | null>(null);
-  const [losView, setLosView] = useState<{ viewshed: los.Viewshed; image: HTMLCanvasElement } | null>(null);
+  const [viewshed, setViewshed] = useState<los.Viewshed | null>(null);
+  const [losColors, setLosColors] = useState<los.Colors>(() =>
+    localStorage.getItem(LOS_COLORS) === "blue-orange" ? "blue-orange" : "green-red",
+  );
+  useEffect(() => localStorage.setItem(LOS_COLORS, losColors), [losColors]);
+  const losView = useMemo(() => viewshed && { params: viewshed.params, images: los.overlay(viewshed, losColors) }, [viewshed, losColors]);
   const [losBusy, setLosBusy] = useState(false);
-  const [los3d, setLos3d] = useState(false);
   useEffect(() => {
-    if (!losParams) return setLosView(null);
+    if (!losParams) return setViewshed(null);
     let live = true;
     setLosBusy(true);
     const t = setTimeout(() => {
       los.viewshed(theatre, losParams).then(
         (v) => {
           if (!live) return;
-          setLosView({ viewshed: v, image: los.overlay(v) });
+          setViewshed(v);
           setLosBusy(false);
           setError(null);
         },
@@ -653,6 +672,7 @@ export function App() {
       target: p?.target ?? 2,
       radius: p?.radius ?? 30_000,
       curvature: p ? p.curvature : null,
+      forest: p?.forest ?? localStorage.getItem(LOS_FOREST) === "1",
     }));
   }, []);
   const losUnit = selectedGroup ? selectedGroup.units[Math.min(selectedUnit, selectedGroup.units.length - 1)] : null;
@@ -670,7 +690,6 @@ export function App() {
     setLosOpen(false);
     setLosPick(false);
     setLosParams(null);
-    setLos3d(false);
   };
   // Drawings: read again whenever the mission file changed (also by undo, an
   // import or an LLM).
@@ -1180,9 +1199,19 @@ export function App() {
         )}
         <span className="spacer" />
         <button
+          className={view3d ? "active" : undefined}
+          onClick={() => {
+            setStand(null);
+            setView3d(!view3d);
+          }}
+          title="Fly over the map in 3D; everything can be edited there too"
+        >
+          3D
+        </button>
+        <button
           className={losOpen ? "active" : undefined}
           onClick={() => (losOpen ? closeLos() : (setLosOpen(true), setLosPick(true)))}
-          title="Line of sight: what can be seen from a point (click on the map), on the map and in 3D"
+          title="Line of sight: what can be seen from a point (click on the map)"
         >
           Line of sight
         </button>
@@ -1225,6 +1254,14 @@ export function App() {
             onChange={(e) => (setShowForest(e.target.checked), localStorage.setItem("dcsm.forest", e.target.checked ? "1" : "0"))}
           />{" "}
           Forest
+        </label>
+        <label title="Contour lines: every 10 m close up, each fifth one stronger">
+          <input
+            type="checkbox"
+            checked={showContours}
+            onChange={(e) => (setShowContours(e.target.checked), localStorage.setItem("dcsm.contours", e.target.checked ? "1" : "0"))}
+          />{" "}
+          Contours
         </label>
         <label>
           Map{" "}
@@ -1522,8 +1559,8 @@ export function App() {
           mission={mission?.theatre === theatre ? mission : null}
           selectedFile={selectedFile}
           selectedWaypoint={selectedWaypoint}
-          viewState={viewState}
-          onViewState={setViewState}
+          goTo={goTo}
+          onViewState={onViewState}
           onHover={onHover}
           onSelect={setSelectedFile}
           selectedUnit={selectedUnit}
@@ -1557,22 +1594,34 @@ export function App() {
           los={losOpen ? losView : null}
           losPick={losPick}
           onLosPick={(e, n) => losAt(e, n)}
+          showContours={showContours}
+          view3d={view3d}
+          stand={stand}
+          onStand={(east, north, eye) => setStand({ east, north, eye })}
         />
         {losOpen && (
           <LosPanel
             params={losParams}
-            viewshed={losView?.viewshed ?? null}
+            viewshed={viewshed}
+            colors={losColors}
+            onColors={setLosColors}
             busy={losBusy}
             picking={losPick}
             unitName={losUnit?.name ?? null}
-            onChange={(p) => setLosParams((old) => (old ? { ...old, ...p } : old))}
+            onChange={(p) => {
+              if (p.forest != null) localStorage.setItem(LOS_FOREST, p.forest ? "1" : "0");
+              setLosParams((old) => (old ? { ...old, ...p } : old));
+            }}
             onPick={() => setLosPick((x) => !x)}
             onUseUnit={losFromUnit}
-            on3d={() => setLos3d(true)}
+            on3d={() => {
+              if (!losParams) return;
+              setView3d(true);
+              setStand({ east: losParams.east, north: losParams.north, eye: losParams.eye });
+            }}
             onClose={closeLos}
           />
         )}
-        {los3d && losView && <Los3D viewshed={losView.viewshed} onClose={() => setLos3d(false)} />}
         {showForest && terrain && !terrain.own_forest && (
           <div className="map-credit">
             Forests: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed

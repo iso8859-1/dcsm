@@ -23,6 +23,7 @@ use std::sync::mpsc;
 
 use crate::landcover::{self, LandCover};
 use crate::landscape::{self, Landscape, Stream, f32_at, str_at, stream_at, u32_at};
+use crate::patch::{Corner, Ground, Patch, PatchBuilder};
 use crate::roads::{self, Surfaces};
 use crate::{Grid, GridSpec, Result, Surface, invalid};
 
@@ -55,6 +56,16 @@ struct Node {
     translation: [f64; 3],
     /// min x, min z, max x, max z.
     area: [f64; 4],
+}
+
+/// Where the data of a tile is.
+struct Layout {
+    translation: [f64; 3],
+    points: Stream,
+    triangles: Stream,
+    flags: Stream,
+    /// Triangles, and the vertices they pick.
+    forest: Vec<(Stream, Stream)>,
 }
 
 /// One tile's triangles, in map coordinates.
@@ -215,6 +226,140 @@ fn touched(t: [Point; 3], size: f64, mut hit: impl FnMut(i64, i64)) {
     }
 }
 
+fn read_tile(file: &Landscape, l: &Layout, f: &mut File) -> Result<Tile> {
+    let bad = |m: &str| invalid(format!("{}: {m}", file.path.display()));
+    let vertices: Vec<[f64; 3]> = file
+        .read(f, &l.points)?
+        .chunks_exact(12)
+        .map(|c| {
+            [0, 1, 2].map(|k| {
+                f64::from(f32::from_le_bytes(c[k * 4..k * 4 + 4].try_into().unwrap()))
+                    + l.translation[k]
+            })
+        })
+        .collect();
+    let triangles = triples(&file.read(f, &l.triangles)?);
+    let flags: Vec<u32> = u32s(&file.read(f, &l.flags)?).collect();
+    let n = vertices.len() as u32;
+    if flags.len() != triangles.len() || triangles.iter().flatten().any(|&i| i >= n) {
+        return Err(bad("ground triangles do not fit together"));
+    }
+    let mut forest = Vec::new();
+    for (tri, index) in &l.forest {
+        let index: Vec<u32> = u32s(&file.read(f, index)?).collect();
+        for t in triples(&file.read(f, tri)?) {
+            let t = t.map(|i| index.get(i as usize).copied().unwrap_or(u32::MAX));
+            if t.iter().any(|&i| i >= n) {
+                return Err(bad("forest triangles do not fit together"));
+            }
+            forest.push(t);
+        }
+    }
+    Ok(Tile {
+        vertices,
+        triangles,
+        flags,
+        forest,
+    })
+}
+
+/// A map's mesh, for reading small areas of it.
+pub struct Patches {
+    file: Landscape,
+    /// min x, min z, max x, max z, and the data.
+    tiles: Vec<([f64; 4], Layout)>,
+}
+
+impl Patches {
+    /// The ground and forests of an area (min x, min z, max x, max z).
+    pub fn patch(&self, area: [f64; 4]) -> Result<Patch> {
+        let mut patch = PatchBuilder::new(area);
+        let mut file = File::open(&self.file.path)?;
+        for (a, layout) in &self.tiles {
+            if a[0] <= area[2] && a[2] >= area[0] && a[1] <= area[3] && a[3] >= area[1] {
+                let t = read_tile(&self.file, layout, &mut file)?;
+                add_tile(&mut patch, &t);
+            }
+        }
+        Ok(patch.finish())
+    }
+}
+
+/// Adds a tile's triangles to a patch.
+fn add_tile(patch: &mut PatchBuilder, t: &Tile) {
+    // Smooth shading: the normal of a vertex from the triangles around it
+    // (their cross products, so larger ones count more).
+    let mut normals = vec![[0f64; 3]; t.vertices.len()];
+    for tri in &t.triangles {
+        let [a, b, c] = tri.map(|i| t.vertices[i as usize]);
+        let (u, v) = (
+            [0, 1, 2].map(|k| b[k] - a[k]),
+            [0, 1, 2].map(|k| c[k] - a[k]),
+        );
+        let mut n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        if n[1] < 0.0 {
+            n = n.map(|v| -v);
+        }
+        for &i in tri {
+            for k in 0..3 {
+                normals[i as usize][k] += n[k];
+            }
+        }
+    }
+    let corner = |i: u32| {
+        let (p, n) = (t.vertices[i as usize], normals[i as usize]);
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-9);
+        Corner {
+            x: p[0],
+            z: p[2],
+            height: p[1],
+            normal: [n[0] / len, n[2] / len],
+        }
+    };
+    let large = |tri: &[u32; 3]| {
+        let p = tri.map(|i| t.vertices[i as usize]);
+        (0..3).any(|k| {
+            let q = p[(k + 1) % 3];
+            (p[k][0] - q[0]).hypot(p[k][2] - q[2]) > MAX_FEATURE_EDGE
+        })
+    };
+    for (tri, &flag) in t.triangles.iter().zip(&t.flags) {
+        let mut c = tri.map(corner);
+        if !patch.touches(&c) {
+            continue;
+        }
+        let kind = if flag & SEA != 0 {
+            // The mesh has the bed.
+            for v in &mut c {
+                v.height = 0.0;
+                v.normal = [0.0; 2];
+            }
+            Ground::Water
+        } else if flag & (LAKE | RIVER) != 0 {
+            Ground::Water
+        } else if flag & (RUNWAY | ROAD | RAIL) == 0 || large(tri) {
+            Ground::Land
+        } else if flag & RUNWAY != 0 {
+            Ground::Runway
+        } else if flag & ROAD != 0 {
+            Ground::Road
+        } else {
+            Ground::Rail
+        };
+        patch.ground(c, kind);
+    }
+    for tri in &t.forest {
+        let c = tri.map(corner);
+        if patch.touches(&c) && !large(tri) {
+            patch.forest(c);
+        }
+    }
+}
+
 /// Points per side of a forest cell (10 m apart).
 const FOREST_N: i64 = 5;
 
@@ -263,6 +408,11 @@ impl Mesh {
     }
 
     fn tile(&self, node: &Node, f: &mut File) -> Result<Tile> {
+        read_tile(&self.file, &self.layout(node)?, f)
+    }
+
+    /// Where a tile's data is.
+    fn layout(&self, node: &Node) -> Result<Layout> {
         let bad = |m: &str| invalid(format!("{}: {m}", self.file.path.display()));
         let (records, rest) = records(&self.file.meta[node.start..node.end]);
         let base = records
@@ -272,45 +422,33 @@ impl Mesh {
         let points = rest
             .get("Pbase")
             .ok_or_else(|| bad("a tile without vertices"))?;
-        let t = node.translation;
-        let vertices: Vec<[f64; 3]> = self
-            .file
-            .read(f, points)?
-            .chunks_exact(12)
-            .map(|c| {
-                [0, 1, 2].map(|k| {
-                    f64::from(f32::from_le_bytes(c[k * 4..k * 4 + 4].try_into().unwrap())) + t[k]
-                })
-            })
-            .collect();
-        let triangles = triples(&self.file.read(f, &base.1["TRI"])?);
-        let flags: Vec<u32> = u32s(&self.file.read(f, &base.1["TRITYPE"])?).collect();
-        let n = vertices.len() as u32;
-        if flags.len() != triangles.len() || triangles.iter().flatten().any(|&i| i >= n) {
-            return Err(bad("ground triangles do not fit together"));
-        }
-        let mut forest = Vec::new();
-        for (name, r) in &records {
-            if !matches!(*name, "Forest" | "Trees") {
-                continue;
-            }
-            let (Some(tri), Some(index)) = (r.get("TRI"), r.get("baseIndex")) else {
-                continue;
-            };
-            let index: Vec<u32> = u32s(&self.file.read(f, index)?).collect();
-            for t in triples(&self.file.read(f, tri)?) {
-                let t = t.map(|i| index.get(i as usize).copied().unwrap_or(u32::MAX));
-                if t.iter().any(|&i| i >= n) {
-                    return Err(bad("forest triangles do not fit together"));
-                }
-                forest.push(t);
-            }
-        }
-        Ok(Tile {
-            vertices,
-            triangles,
-            flags,
-            forest,
+        Ok(Layout {
+            translation: node.translation,
+            points: *points,
+            triangles: base.1["TRI"],
+            flags: base.1["TRITYPE"],
+            forest: records
+                .iter()
+                .filter(|(name, _)| matches!(*name, "Forest" | "Trees"))
+                .filter_map(|(_, r)| Some((*r.get("TRI")?, *r.get("baseIndex")?)))
+                .collect(),
+        })
+    }
+
+    /// The mesh for reading small areas of it: only where its data is, not
+    /// the file's metadata (Cold War Germany: 435 MB).
+    pub fn patches(self) -> Result<Patches> {
+        let tiles = self
+            .tiles
+            .iter()
+            .map(|n| Ok((n.area, self.layout(n)?)))
+            .collect::<Result<_>>()?;
+        Ok(Patches {
+            file: Landscape {
+                meta: Vec::new(),
+                ..self.file
+            },
+            tiles,
         })
     }
 
@@ -671,5 +809,42 @@ mod tests {
             cells.push((i, j))
         });
         assert!(cells.contains(&(1, 1)) && !cells.contains(&(2, 2)));
+    }
+
+    #[test]
+    fn patches() {
+        let mesh = mesh().patches().unwrap();
+        // North-west quarter: ground, forest, the bridge; no sea.
+        let p = mesh.patch([1000.0, 2000.0, 1200.0, 2200.0]).unwrap();
+        let area = |kind: Ground| -> f64 {
+            p.ground
+                .chunks_exact(3)
+                .map(|t| [0, 1, 2].map(|k| &p.vertices[t[k] as usize]))
+                .filter(|t| t[0].kind == kind as u8)
+                .map(|[a, b, c]| {
+                    f64::from(((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)).abs()) / 2.0
+                })
+                .sum()
+        };
+        assert!((area(Ground::Land) - 200.0 * 200.0).abs() < 1.0);
+        assert!((area(Ground::Road) - 120.0 * 120.0 / 2.0).abs() < 1.0);
+        assert_eq!(area(Ground::Water), 0.0);
+        for v in &p.vertices {
+            assert!((0.0..=200.0).contains(&v.x) && (0.0..=200.0).contains(&v.z));
+            if v.kind == Ground::Land as u8 && v.height >= 10.0 {
+                // The ground rises with x, by 10 %.
+                assert!((v.height - 10.0 - v.x * 0.1).abs() < 0.01);
+            }
+        }
+        // The sea is at 0, not at its bed.
+        let sea = mesh.patch([1000.0, 2500.0, 1400.0, 2700.0]).unwrap();
+        assert!(!sea.ground.is_empty());
+        for &i in &sea.ground {
+            let v = &sea.vertices[i as usize];
+            assert_eq!((v.kind, v.height), (Ground::Water as u8, 0.0));
+        }
+        // Nothing there at all.
+        let none = mesh.patch([9000.0, 9000.0, 9100.0, 9100.0]).unwrap();
+        assert!(none.vertices.is_empty());
     }
 }

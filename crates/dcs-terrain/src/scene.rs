@@ -108,6 +108,31 @@ impl Scene {
             .collect()
     }
 
+    /// The scene for reading small areas of it: without the file's metadata.
+    pub fn things(self, models: &Models) -> Things {
+        let types = self
+            .types
+            .iter()
+            .map(|(name, bounds)| {
+                let model = models.get(name).copied().unwrap_or_default();
+                Thing {
+                    name: script_name(name),
+                    life: model.life,
+                    bounds: *bounds,
+                    look: look(name, bounds, &model),
+                }
+            })
+            .collect();
+        Things {
+            file: Landscape {
+                meta: Vec::new(),
+                ..self.file
+            },
+            groups: self.groups,
+            types,
+        }
+    }
+
     /// The objects DCS's object search returns, and the trees per cell of
     /// `cell` metres.
     pub fn objects(&self, models: &Models, cell: f64) -> Result<(Features, ObjectCounts)> {
@@ -220,22 +245,174 @@ impl Scene {
                     *counts.entry((kind, c(x), c(z))).or_default() += 1;
                 }
                 if wanted[kind] {
-                    let axis = |k: usize| {
-                        let p = 12 * i + 2 * k;
-                        f32::from(u16::from_le_bytes([axes[p], axes[p + 1]])) / 32768.0 - 1.0
-                    };
                     objects.push(MapObject {
                         id: FIRST_ID + (n * GROUP + i) as u64,
                         kind,
                         x,
                         z,
-                        heading: axis(2).atan2(axis(0)),
+                        heading: heading(&axes, i),
                     });
                 }
             }
         }
         Ok((objects, counts))
     }
+}
+
+/// What an object looks like, for showing or hiding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Building,
+    Tree,
+    /// Fences, walls, hedges.
+    Fence,
+    /// Poles, lamps, masts, signs.
+    Mast,
+    /// Vehicles, benches, crates, ...
+    Small,
+}
+
+/// Everything placed on a map, for reading small areas of it.
+pub struct Things {
+    file: Landscape,
+    groups: Vec<GroupAt>,
+    types: Vec<Thing>,
+}
+
+/// An object type.
+pub struct Thing {
+    /// As mission scripts give it.
+    pub name: String,
+    pub life: f32,
+    /// As [`crate::features::ObjectType::bounds`].
+    pub bounds: [f32; 6],
+    /// None: nothing to see (lights).
+    pub look: Option<Look>,
+}
+
+/// An object with its height above sea level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub id: u64,
+    /// Index into [`Things::types`].
+    pub kind: usize,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    /// Radians, clockwise from north.
+    pub heading: f32,
+}
+
+impl Things {
+    pub fn types(&self) -> &[Thing] {
+        &self.types
+    }
+
+    /// The objects of the looks `wanted` in an area (min x, min z, max x,
+    /// max z; the last two not included).
+    pub fn near(&self, area: [f64; 4], wanted: impl Fn(Look) -> bool) -> Result<Vec<Placed>> {
+        let mut file = std::fs::File::open(&self.file.path)?;
+        let mut out = Vec::new();
+        let used: Vec<bool> = self
+            .types
+            .iter()
+            .map(|t| t.look.is_some_and(&wanted))
+            .collect();
+        for (n, g) in self.groups.iter().enumerate() {
+            let a = g.area.map(f64::from);
+            if a[0] >= area[2] || a[3] < area[0] || a[2] >= area[3] || a[5] < area[1] {
+                continue;
+            }
+            let kinds = self.file.read(&mut file, &g.kinds)?;
+            let kind = |c: &[u8]| usize::from(u16::from_le_bytes([c[0], c[1]]));
+            let used = |k: usize| used.get(k).copied().unwrap_or(false);
+            if !kinds.chunks_exact(4).any(|c| used(kind(c))) {
+                continue;
+            }
+            let points = self.file.read(&mut file, &g.points)?;
+            let axes = self.file.read(&mut file, &g.axes)?;
+            for (i, c) in kinds.chunks_exact(4).enumerate() {
+                let kind = kind(c);
+                if !used(kind) {
+                    continue;
+                }
+                let at = |k: usize| {
+                    let v = f32_at(&points, 12 * i + 4 * k).unwrap_or(f32::NAN);
+                    f64::from(v) + g.origin[k]
+                };
+                let (x, z) = (at(0), at(2));
+                if x >= area[0] && x < area[2] && z >= area[1] && z < area[3] {
+                    out.push(Placed {
+                        id: FIRST_ID + (n * GROUP + i) as u64,
+                        kind,
+                        x,
+                        y: at(1),
+                        z,
+                        heading: heading(&axes, i),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The heading of object `i` of a group.
+fn heading(axes: &[u8], i: usize) -> f32 {
+    let axis = |k: usize| {
+        let p = 12 * i + 2 * k;
+        f32::from(u16::from_le_bytes([axes[p], axes[p + 1]])) / 32768.0 - 1.0
+    };
+    axis(2).atan2(axis(0))
+}
+
+/// The look of a type from its name (lower case), box and class.
+fn look(name: &str, b: &[f32; 6], model: &crate::models::Model) -> Option<Look> {
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    let (lx, ly, lz) = (b[3] - b[0], b[4] - b[1], b[5] - b[2]);
+    // Lights belonging to a model (`lamp@light_omni`), light spots on the
+    // ground, and parts without a size.
+    if name.contains('@')
+        || ly < 0.1
+        || (has(&["light", "spot", "omni", "halo", "direct_"]) && !has(&["pole", "lamp", "house"]))
+        || matches!(name, "wire" | "wire_straight" | "tros")
+    {
+        return None;
+    }
+    if model.plant {
+        return Some(if is_tall(name) {
+            Look::Tree
+        } else {
+            Look::Fence
+        });
+    }
+    if has(&[
+        "wall", "fence", "fance", "barrier", "gate", "hedge", "ograd",
+    ]) && lx.min(lz) < 4.0
+    {
+        return Some(Look::Fence);
+    }
+    if has(&[
+        "pole",
+        "lamp",
+        "mast",
+        "sign",
+        "power_trans",
+        "powertrans",
+        "fanar",
+        "antenna",
+        "vyshka",
+        "traffic_light",
+        "bollard",
+    ]) || (lx.max(lz) < 3.0 && ly > 4.0)
+    {
+        return Some(Look::Mast);
+    }
+    // Many buildings do not have the class (barns, sheds).
+    if ly >= 2.5 && lx.min(lz) >= if model.building { 2.5 } else { 4.0 } {
+        return Some(Look::Building);
+    }
+    Some(Look::Small)
 }
 
 /// Type names as mission scripts give them: capitals, no spaces.
@@ -578,6 +755,17 @@ mod tests {
         let b = &back.objects[0];
         assert_eq!((b.id, b.kind, b.z), (o.id, 0, -2.0));
         assert!((b.x - o.x).abs() <= 0.051 && (b.heading - o.heading).abs() < 1e-3);
+        // The same by area, with heights; also what the search does not return.
+        let things = Scene::open_file(&path).unwrap().things(&models);
+        let near = |area| things.near(area, |_| true).unwrap();
+        let all = near([-2000.0, -50.0, 2000.0, 50.0]);
+        assert_eq!(all.len(), 2, "the wall has no size");
+        let b = all.iter().find(|p| p.id == o.id).unwrap();
+        assert_eq!((b.x, b.y, b.z, b.heading), (o.x, 0.0, o.z, o.heading));
+        assert_eq!(near([-1000.0, -50.0, -998.0, 0.0]), [*b]);
+        assert!(near([0.0, -50.0, 900.0, 50.0]).is_empty());
+        let trees = things.near([-2000.0, -50.0, 2000.0, 50.0], |l| l == Look::Tree);
+        assert_eq!(trees.unwrap().len(), 1);
         // A stream that points past the end of the file.
         std::fs::write(&path, &good[..good.len() - 1]).unwrap();
         assert!(
@@ -614,5 +802,43 @@ mod tests {
         // A box count that does not match the types.
         assert!(parse(&meta[..meta.len() - 1], 0).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn looks() {
+        let see = |name: &str, x: f32, z: f32, y: f32, building: bool, plant: bool| {
+            let m = Model {
+                building,
+                plant,
+                life: 1.0,
+            };
+            look(name, &[0.0, 0.0, 0.0, x, y, z], &m)
+        };
+        let is = |n, x, z, y, b| see(n, x, z, y, b, false);
+        assert_eq!(is("german_07", 20., 13., 10.8, true), Some(Look::Building));
+        assert_eq!(
+            is("barn_small_01", 6., 6., 4.5, false),
+            Some(Look::Building)
+        );
+        assert_eq!(
+            is("street_lamp_eu_03@light_fspot002", 20., 20., 20., false),
+            None
+        );
+        assert_eq!(
+            is("street_lamp_eu_03", 1., 1., 7.2, false),
+            Some(Look::Mast)
+        );
+        assert_eq!(is("blk_light_pole", 3., 0., 12.7, true), Some(Look::Mast));
+        assert_eq!(is("halo_omni_white", 8., 0., 7.9, false), None);
+        assert_eq!(
+            is("wooden_fence_block4", 11., 0., 3.6, false),
+            Some(Look::Fence)
+        );
+        assert_eq!(is("bmw_21", 4., 2., 1.4, false), Some(Look::Small));
+        assert_eq!(see("fir", 6., 6., 8.5, false, true), Some(Look::Tree));
+        assert_eq!(
+            see("hedgerow", 13., 13., 5.7, false, true),
+            Some(Look::Fence)
+        );
     }
 }

@@ -4,13 +4,13 @@ body { font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color: #1d2228; backgro
 .app {
   display: grid; height: 100%;
   grid-template:
-    "header header header header header" 36px
+    "header header header header header" minmax(36px, auto)
     "aside split-l main split-r props" 1fr
     "footer footer footer footer footer" 24px / auto 5px 1fr auto auto;
 }
 header {
-  grid-area: header; display: flex; gap: 6px; min-width: 0; align-items: center;
-  padding: 0 10px; background: #1f2b3a; color: #e8edf3;
+  grid-area: header; display: flex; flex-wrap: wrap; gap: 4px 6px; min-width: 0; align-items: center;
+  padding: 4px 10px; background: #1f2b3a; color: #e8edf3;
   white-space: nowrap;
 }
 header button, header select {
@@ -170,22 +170,40 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 .los-panel .row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
 .los-panel .label { flex: 0 0 80px; color: #555e69; }
 .los-panel input[type="number"] { width: 70px; font: inherit; padding: 2px 4px; border: 1px solid #cdd3da; border-radius: 3px; }
-.los-panel select { flex: 1; font: inherit; }
+.los-panel select { flex: 1; min-width: 0; font: inherit; }
 .los-panel .suffix { color: #8a929c; }
-.los-panel button, .los-3d-bar button {
+.los-panel button {
   font: inherit; padding: 3px 10px; border: 1px solid #cdd3da; border-radius: 4px; background: #fff; cursor: pointer;
 }
-.los-panel button.active, .los-3d-bar button.active, header button.active { background: #2b6fd6; border-color: #2b6fd6; color: #fff; }
+.los-panel button.active, header button.active { background: #2b6fd6; border-color: #2b6fd6; color: #fff; }
 .los-panel button:disabled { opacity: 0.45; cursor: default; }
+.los-legend { padding-left: 86px; }
+.los-legend i { width: 12px; height: 12px; border-radius: 2px; opacity: 0.8; }
+.los-legend i:last-of-type { margin-left: 8px; }
 .los-buttons { display: flex; gap: 4px; margin-top: 6px; }
 .los-panel .note.small { font-size: 11px; margin: 6px 0 0; }
-.los-3d { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: #222; }
-.los-3d-bar {
-  display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #f1f3f6;
-  border-bottom: 1px solid #d5d9df; font-size: 12px;
+.map-view { position: absolute; inset: 0; }
+.view3d-panel {
+  position: absolute; left: 8px; bottom: 8px; width: 250px; z-index: 4; padding: 6px 10px; border-radius: 6px;
+  background: rgba(255, 255, 255, 0.93); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25); font-size: 12px;
 }
-.los-3d-bar .spacer { flex: 1; }
-.los-3d-view { flex: 1; min-height: 0; position: relative; }
+.view3d-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.view3d-head .spacer { flex: 1; }
+.view3d-panel label { display: block; margin: 4px 0; }
+.view3d-panel label.slider { display: flex; align-items: center; gap: 6px; }
+.view3d-panel .slider span:first-child { width: 48px; }
+.view3d-panel .slider span:last-child { width: 34px; text-align: right; }
+.view3d-panel .slider input { flex: 1; min-width: 0; }
+.view3d-stand { display: flex; align-items: center; gap: 5px; margin: 6px 0; }
+.view3d-stand button { font: inherit; padding: 3px 8px; border: 1px solid #cdd3da; border-radius: 4px; background: #fff; cursor: pointer; }
+.view3d-stand button.active { background: #2b6fd6; border-color: #2b6fd6; color: #fff; }
+.view3d-stand input { width: 52px; font: inherit; padding: 2px 4px; border: 1px solid #cdd3da; border-radius: 3px; }
+.view3d-panel .note { font-size: 11px; margin: 6px 0 2px; }
+.view3d-problem { color: #8a5a12; margin: 4px 0; font-size: 11px; }
+.view3d-compass {
+  position: absolute; right: 12px; bottom: 22px; width: 44px; height: 44px; padding: 4px; z-index: 4; border: 0;
+  border-radius: 50%; background: rgba(255, 255, 255, 0.93); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); cursor: pointer;
+}
 
 .settings-section { margin: 4px 0 10px; }
 .settings-section summary {

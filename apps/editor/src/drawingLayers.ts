@@ -1,7 +1,7 @@
 // The map layers that show drawings (below units), and the handles of the
 // selected one (above everything).
 import { useMemo } from "react";
-import type { Layer } from "@deck.gl/core";
+import type { Layer, LayerExtension } from "@deck.gl/core";
 import { IconLayer, PathLayer, ScatterplotLayer, SolidPolygonLayer, TextLayer } from "@deck.gl/layers";
 import type { Drawing, DrawingAt, DrawingsView } from "./api";
 import { useDrawingFont, useIcons } from "./drawingFiles";
@@ -14,6 +14,16 @@ export interface DrawingItem {
 }
 interface Shape extends DrawingItem {
   path: Point[];
+}
+
+/// How to draw on the ground of the 3D view.
+export interface OnTheGround {
+  at: (p: Point) => [number, number, number];
+  drape: (path: Point[]) => [number, number, number][];
+  /// Changes when these give other heights.
+  version: string;
+  lines: LayerExtension[];
+  marks: LayerExtension[];
 }
 
 /// Something to click even where nothing is painted.
@@ -33,8 +43,15 @@ export function useDrawingLayers(props: {
   /// The zoom, in steps.
   zoom: number;
   centre: Point;
+  /// The 3D view: patterns become plain lines there, and areas outlines.
+  ground: OnTheGround | null;
 }): { below: Layer[]; above: Layer[]; selected: Drawing | null } {
-  const { drawings, changed, draft, selected, active } = props;
+  const { drawings, changed, draft, selected, active, ground } = props;
+  const at = ground?.at ?? ((p: Point) => p);
+  const drape = ground?.drape ?? ((p: Point[]) => p);
+  const version = ground?.version;
+  const line = { billboard: !!ground, extensions: ground?.lines ?? [] };
+  const mark = { extensions: ground?.marks ?? [] };
   const family = useDrawingFont();
   const same = (a: DrawingAt | null, b: DrawingAt | null) => !!a && !!b && a.layer === b.layer && a.index === b.index;
   const items = useMemo(() => {
@@ -62,7 +79,7 @@ export function useDrawingLayers(props: {
     () => shapes.filter((s) => s.o.primitiveType === "Polygon" && parseColor(s.o.fillColorString)[3] > 0),
     [shapes],
   );
-  const solid = useMemo(() => shapes.filter((s) => s.o.style === "solid" && (s.o.thickness ?? 1) > 0), [shapes]);
+  const solid = useMemo(() => shapes.filter((s) => (!!ground || s.o.style === "solid") && (s.o.thickness ?? 1) > 0), [shapes, !ground]);
   const texts = useMemo(() => items.filter((i) => i.o.primitiveType === "TextBox" && i.o.text), [items]);
   const icons = useMemo(() => items.filter((i) => i.o.primitiveType === "Icon"), [items]);
   const urls = useIcons(icons.map(({ o }) => ({ file: o.file ?? "", color: o.colorString })));
@@ -74,9 +91,9 @@ export function useDrawingLayers(props: {
   const patterned = useMemo(() => {
     const out: Stroke[] = [];
     const box = [qx - 2 * vw, qy - 2 * vh, qx + 2 * vw, qy + 2 * vh];
-    for (const s of shapes) if (s.o.style !== "solid") strokes(s.path, s.o, mpp, box, out);
+    if (!ground) for (const s of shapes) if (s.o.style !== "solid") strokes(s.path, s.o, mpp, box, out);
     return out;
-  }, [shapes, mpp, qx, qy, vw, vh]);
+  }, [shapes, mpp, qx, qy, vw, vh, !ground]);
 
   const selectedItem = items.find((i) => same(i.at, selected))?.o ?? null;
   const grips = useMemo(() => (active && selectedItem ? handles(selectedItem, mpp) : []), [active, selectedItem, mpp]);
@@ -84,7 +101,7 @@ export function useDrawingLayers(props: {
   const below: Layer[] = [
     new SolidPolygonLayer<Shape>({
       id: "draw-fills",
-      data: fills,
+      data: ground ? [] : fills,
       getPolygon: (d) => d.path,
       getFillColor: (d) => parseColor(d.o.fillColorString),
       pickable: active,
@@ -92,7 +109,9 @@ export function useDrawingLayers(props: {
     new PathLayer<Shape>({
       id: "draw-lines",
       data: solid,
-      getPath: (d) => d.path,
+      ...line,
+      getPath: (d) => drape(d.path),
+      updateTriggers: { getPath: version },
       getColor: (d) => parseColor(d.o.colorString),
       getWidth: (d) => d.o.thickness ?? 1,
       widthUnits: "pixels",
@@ -110,7 +129,9 @@ export function useDrawingLayers(props: {
     new PathLayer<Shape>({
       id: "draw-hits",
       data: active ? shapes : [],
-      getPath: (d) => d.path,
+      ...line,
+      getPath: (d) => drape(d.path),
+      updateTriggers: { getPath: version },
       getColor: [0, 0, 0, 1],
       getWidth: (d) => Math.max(10, d.o.thickness ?? 0),
       widthUnits: "pixels",
@@ -119,7 +140,9 @@ export function useDrawingLayers(props: {
     new IconLayer<DrawingItem>({
       id: "draw-icons",
       data: icons.filter(({ o }) => urls[`${o.file}|${o.colorString}`]),
-      getPosition: ({ o }) => [o.mapY, o.mapX],
+      ...mark,
+      getPosition: ({ o }) => at([o.mapY, o.mapX]),
+      updateTriggers: { getPosition: version },
       getIcon: ({ o }) => ({ url: urls[`${o.file}|${o.colorString}`], width: 32, height: 32 }),
       getSize: ({ o }) => 32 * (o.scale ?? 1),
       getAngle: ({ o }) => -(o.angle ?? 0),
@@ -128,7 +151,8 @@ export function useDrawingLayers(props: {
     new TextLayer<DrawingItem>({
       id: "draw-texts",
       data: texts,
-      getPosition: ({ o }) => [o.mapY, o.mapX],
+      ...mark,
+      getPosition: ({ o }) => at([o.mapY, o.mapX]),
       getText: ({ o }) => o.text ?? "",
       getSize: ({ o }) => o.fontSize ?? 24,
       getColor: ({ o }) => parseColor(o.colorString),
@@ -146,7 +170,7 @@ export function useDrawingLayers(props: {
       fontFamily: family,
       characterSet: "auto",
       pickable: active,
-      updateTriggers: { getBorderColor: [selected, active], getBorderWidth: [selected, active] },
+      updateTriggers: { getPosition: version, getBorderColor: [selected, active], getBorderWidth: [selected, active] },
     }),
   ];
   const above: Layer[] = [
@@ -154,7 +178,9 @@ export function useDrawingLayers(props: {
     new PathLayer<Point[]>({
       id: "draw-draft",
       data: props.draftPath.length > 1 ? [props.draftPath] : [],
-      getPath: (d) => d,
+      ...line,
+      getPath: (d) => drape(d),
+      updateTriggers: { getPath: version },
       getColor: [255, 220, 0],
       getWidth: 1.5,
       widthUnits: "pixels",
@@ -162,7 +188,9 @@ export function useDrawingLayers(props: {
     new ScatterplotLayer<Handle>({
       id: "draw-handles",
       data: grips,
-      getPosition: (h) => h.position,
+      ...mark,
+      billboard: !!ground,
+      getPosition: (h) => at(h.position),
       getRadius: (h) => (h.kind === "insert" ? 3.5 : 5.5),
       radiusUnits: "pixels",
       getFillColor: (h) =>
@@ -176,7 +204,7 @@ export function useDrawingLayers(props: {
       lineWidthUnits: "pixels",
       stroked: true,
       pickable: true,
-      updateTriggers: { getFillColor: props.selectedVertex },
+      updateTriggers: { getPosition: version, getFillColor: props.selectedVertex },
     }),
   ];
   return { below, above, selected: selectedItem };

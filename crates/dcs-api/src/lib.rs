@@ -16,6 +16,7 @@ pub mod exports;
 pub mod git;
 pub mod options;
 pub mod render;
+pub mod view3d;
 
 pub use dcs_repo::triggers;
 pub use drawings::{
@@ -25,6 +26,8 @@ pub use drawings::{
 pub use exports::{
     ExportMissionView, ExportsView, export_mission, exports_status, import_exports, set_hook,
 };
+
+pub use view3d::{View3d, open_3d};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -63,6 +66,8 @@ pub struct AppState {
     /// How far that is, or how the last one ended.
     map_read: Mutex<Option<MapReadView>>,
     on_map_read: OnceLock<OnMapRead>,
+    /// The map shown in 3D, read from the DCS install.
+    live: Mutex<Option<Arc<view3d::Live>>>,
 }
 
 /// What the forest overlay draws.
@@ -105,6 +110,7 @@ impl AppState {
             reading: AtomicBool::new(false),
             map_read: Mutex::new(None),
             on_map_read: OnceLock::new(),
+            live: Mutex::new(None),
         }
     }
 
@@ -2372,17 +2378,25 @@ pub fn place_template(
 
 /// Most cells along one side of a viewshed.
 const MAX_VIEWSHED_CELLS: f64 = 1201.0;
+/// The smallest cells of the grid for the whole radius, metres.
+const MIN_VIEWSHED_CELL: f64 = 10.0;
+/// Single trees per 100 m cell that block the view like a forest: with
+/// crowns 5 to 6 m wide one sees less than 100 m between them.
+const DENSE_TREES: f64 = 20.0;
 
 /// Line of sight from a point (`east`, `north`): which terrain within
 /// `radius` can be seen from `eye` metres above the ground, for targets
 /// `target` metres above the ground. `curvature`: refraction factor (1, or
-/// 4/3 for radar), or none for a flat earth.
+/// 4/3 for radar), or none for a flat earth. Buildings block the view (from
+/// the map's files in the DCS install, `dcs` or the registry's), with
+/// `forest` also forests.
 ///
-/// Binary, little-endian: u32 n, f64 step, f64 north and f64 east of cell
-/// (0, 0) (the north-west corner), f64 eye height above sea level, f64
-/// ground height at the observer; then n x n f32 ground heights (NaN: no
-/// data), n x n u8 visibility (0 hidden, 1 visible, 2 outside) and n x n u8
-/// surface codes, rows from north to south.
+/// Binary, little-endian: f64 eye height above sea level, u32 buildings
+/// around (`u32::MAX`: not known, no DCS), u32 1 if the map's forests are
+/// known, u32 number of grids; then per grid, from the whole radius to the
+/// finest one around the point: u32 n, f64 step, f64 north and f64 east of
+/// cell (0, 0) (the north-west corner), n x n u8 visibility (0 hidden, 1
+/// visible, 2 outside), rows from north to south.
 #[allow(clippy::too_many_arguments)]
 pub fn line_of_sight(
     state: &AppState,
@@ -2393,16 +2407,31 @@ pub fn line_of_sight(
     target: f64,
     radius: f64,
     curvature: Option<f64>,
+    forest: bool,
+    dcs: Option<String>,
 ) -> Result<Vec<u8>, String> {
     let terrain = state.terrain(&theatre)?;
     {
         let radius = radius.clamp(500.0, 150_000.0);
-        let finest = terrain
+        terrain
             .index_at(north, east, 0.0)
-            .map(|i| terrain.specs()[i].step)
             .ok_or("no terrain data here")?;
-        let step = finest.max(2.0 * radius / MAX_VIEWSHED_CELLS).ceil();
-        let v = dcs_terrain::los::viewshed(
+        let step = (2.0 * radius / MAX_VIEWSHED_CELLS)
+            .max(MIN_VIEWSHED_CELL)
+            .ceil();
+        let boxes = view3d::solids(state, &theatre, dcs, (north, east), radius);
+        let buildings = boxes.as_ref().map_or(u32::MAX, |b| b.len() as u32);
+        let boxes = boxes.unwrap_or_default();
+        let woods = state.forest(&theatre)?;
+        let has_forest = woods.cover.is_some() || !woods.trees.is_empty();
+        let is_forest = |x: f64, z: f64| {
+            woods
+                .cover
+                .as_ref()
+                .is_some_and(|c| c.forest(x, z, 0.0) >= 0.5)
+                || woods.trees.density(x, z, 0.0) >= DENSE_TREES
+        };
+        let grids = dcs_terrain::los::nested(
             &terrain,
             &dcs_terrain::los::Params {
                 x: north,
@@ -2412,21 +2441,28 @@ pub fn line_of_sight(
                 radius,
                 step,
                 curvature,
+                square: false,
             },
+            &dcs_terrain::los::Cover {
+                boxes: &boxes,
+                forest: if forest { Some(&is_forest) } else { None },
+            },
+            MAX_VIEWSHED_CELLS as usize,
         )
         .map_err(|e| e.to_string())?;
-        let ground = v.eye - eye;
-        let cells = v.n * v.n;
-        let mut out = Vec::with_capacity(44 + cells * 6);
-        out.extend((v.n as u32).to_le_bytes());
-        for f in [v.step, v.x0, v.z0, v.eye, ground] {
-            out.extend(f.to_le_bytes());
+        let size: usize = grids.iter().map(|v| 28 + v.n * v.n).sum();
+        let mut out = Vec::with_capacity(20 + size);
+        out.extend(grids[0].eye.to_le_bytes());
+        for u in [buildings, u32::from(has_forest), grids.len() as u32] {
+            out.extend(u.to_le_bytes());
         }
-        for h in &v.heights {
-            out.extend(h.to_le_bytes());
+        for v in &grids {
+            out.extend((v.n as u32).to_le_bytes());
+            for f in [v.step, v.x0, v.z0] {
+                out.extend(f.to_le_bytes());
+            }
+            out.extend(&v.visible);
         }
-        out.extend(&v.visible);
-        out.extend(&v.surface);
         Ok(out)
     }
 }
@@ -2878,8 +2914,15 @@ pub fn parse_tile_path(path: &str) -> Option<(String, [f64; 4], usize, usize)> {
 /// A map image for a tile path: HTTP status, content type, body.
 pub fn tile_response(state: &AppState, path: &str) -> (u16, &'static str, Vec<u8>) {
     let respond = |status: u16, mime: &'static str, body: Vec<u8>| (status, mime, body);
-    // `/forest/<tile>`, `/roads/<tile>`, `/towns/<tile>`: overlays; else the terrain.
-    let (layer, path) = if let Some(rest) = path.strip_prefix("/forest") {
+    // `/ground/<tile>`, `/things/<tile>`: for the 3D view.
+    if let Some(r) = view3d::response(state, path) {
+        return r;
+    }
+    // `/forest/<tile>`, `/roads/<tile>`, `/towns/<tile>`, `/contours/<tile>`:
+    // overlays; else the terrain.
+    let (layer, path) = if let Some(rest) = path.strip_prefix("/contours") {
+        ("contours", rest)
+    } else if let Some(rest) = path.strip_prefix("/forest") {
         ("forest", rest)
     } else if let Some(rest) = path.strip_prefix("/roads") {
         ("roads", rest)
@@ -2895,6 +2938,10 @@ pub fn tile_response(state: &AppState, path: &str) -> (u16, &'static str, Vec<u8
         state
             .forest(&theatre)
             .map(|f| render::render_forest(&f.trees, f.cover.as_ref(), bbox, w, h))
+    } else if layer == "contours" {
+        state
+            .terrain(&theatre)
+            .and_then(|t| render::render_contours(&t, bbox, w, h).map_err(|e| e.to_string()))
     } else if layer == "roads" {
         state
             .roads(&theatre)

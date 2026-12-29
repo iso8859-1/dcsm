@@ -1,8 +1,9 @@
 // The map: terrain images, airfields, groups and routes, in flat map metres
 // (east, north) as DCS uses them.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DeckGL from "@deck.gl/react";
 import { OrthographicView, type OrthographicViewState, type PickingInfo } from "@deck.gl/core";
+import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
 import { BitmapLayer, PathLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { TileLayer } from "@deck.gl/geo-layers";
 import {
@@ -16,14 +17,38 @@ import {
   type Waypoint,
 } from "./api";
 import * as api from "./api";
-import { bounds as losBounds, type Viewshed } from "./los";
+import type { LosParams, Overlay } from "./los";
 import { DRAG_TOOLS, POINT_TOOLS, dragged, make, type Handle, type Point, type Tool, type Values } from "./drawings";
 import { useDrawingLayers, type DrawingItem } from "./drawingLayers";
+import { View3dPanel } from "./View3dPanel";
+import { OnGround, SKY } from "./groundLayer";
+import { BOX, MATERIAL, thingText } from "./things3d";
+import { useSettings3d, useView3d } from "./useView3d";
 import { fits, groupStands, isAircraft, misfit, moveUnit, standAt, taken } from "./parking";
 
 export type ViewState = OrthographicViewState & { target: [number, number, number]; zoom: number };
 
 const VIEW = new OrthographicView({ id: "map", flipY: false, controller: true });
+
+/// In the 3D view: markers and texts, lines, and flat shapes on the ground.
+const MARKS = [new OnGround({ closer: 0.03, marker: true })];
+const LINES = [new OnGround({ closer: 0.01, marker: false })];
+
+/// Sizes to draw units with where DCS's are not known: width, length,
+/// height in metres.
+const UNIT_SIZE: Record<string, [number, number, number]> = {
+  plane: [12, 16, 4.5],
+  helicopter: [12, 15, 4.5],
+  ship: [20, 130, 22],
+  static: [4, 7, 3],
+};
+const VEHICLE: [number, number, number] = [3.2, 7, 2.6];
+const NO_IMAGES: Overlay[] = [];
+const PERSON: [number, number, number] = [0.7, 0.5, 1.8];
+const PEOPLE = /infantr|soldier|paratroop|insurg|human|stinger_?man|manpad|igla-s (?!comm)|pilot/i;
+
+/// An aircraft that starts in the air.
+const inAir = (g: Group) => (g.category === "plane" || g.category === "helicopter") && (g.start ?? "Turning Point") === "Turning Point";
 
 export const SIDE_COLORS: Record<string, [number, number, number]> = {
   blue: [40, 110, 240],
@@ -39,6 +64,8 @@ interface Label {
   /// Pixels below (positive) or above (negative) the point.
   dy: number;
   bold: boolean;
+  /// Its height in 3D, if not on the ground.
+  z?: () => number | null;
 }
 
 /// Labels that fit without overlapping, in priority order (first wins), at
@@ -195,7 +222,9 @@ export function MapView(props: {
   mission: Mission | null;
   selectedFile: string | null;
   selectedWaypoint: WaypointRef | null;
-  viewState: ViewState;
+  /// Where to move the view (a new object each time).
+  goTo: ViewState;
+  /// Tells where it is now.
   onViewState: (v: ViewState) => void;
   onHover: (coordinate: [number, number] | null) => void;
   onSelect: (file: string | null) => void;
@@ -220,8 +249,8 @@ export function MapView(props: {
   /// Units to highlight (others fade), e.g. those of one mod.
   highlight: ((u: Unit) => boolean) | null;
   onPlace: (east: number, north: number, at: { airbase: Airbase; stand: Stand } | null) => void;
-  /// Line of sight overlay: the viewshed and its image.
-  los: { viewshed: Viewshed; image: HTMLCanvasElement } | null;
+  /// Line of sight overlay, coarse to fine.
+  los: { params: LosParams; images: Overlay[] } | null;
   /// Picking the line of sight point: the next click.
   losPick: boolean;
   onLosPick: (east: number, north: number) => void;
@@ -241,9 +270,31 @@ export function MapView(props: {
   drawTool: Tool | null;
   drawLook: Values;
   onDraw: (o: api.Drawing) => void;
+  showContours: boolean;
+  /// The 3D view instead of the flat map.
+  view3d: boolean;
+  /// Look from here in 3D (a new object each time); `eye` above the ground.
+  stand: { east: number; north: number; eye: number } | null;
+  onStand: (east: number, north: number, eye: number) => void;
 }) {
-  const { theatre, terrain, mapVersion, mission, selectedFile, selectedWaypoint, viewState, edits } = props;
+  const { theatre, terrain, mapVersion, mission, selectedFile, selectedWaypoint, edits } = props;
+  const [viewState, setView] = useState(props.goTo);
+  const tellView = props.onViewState;
+  const onViewState = useCallback(
+    (v: ViewState) => {
+      setView(v);
+      tellView(v);
+    },
+    [tellView],
+  );
+  useEffect(() => setView(props.goTo), [props.goTo]);
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const is3d = props.view3d;
+  const [settings3d, setSettings3d] = useSettings3d();
+  // Choosing where to stand in 3D: the next click.
+  const [standPick, setStandPick] = useState(false);
+  useEffect(() => setStandPick(false), [is3d]);
+  const host = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
   // Something draggable under the pointer: dragging moves it, not the map.
@@ -337,6 +388,87 @@ export function MapView(props: {
     ];
   }, [terrain]);
 
+  const { los } = props;
+  const freeRef = useRef(true);
+  freeRef.current = !hoverDraggable && !drag && !drawDrag && !(props.drawTool && DRAG_TOOLS.includes(props.drawTool));
+  const v3d = useView3d({
+    on: is3d,
+    theatre,
+    mapVersion,
+    extent,
+    viewState,
+    onViewState,
+    // Shown from the list: an aircraft in the air, not the ground under it.
+    above: (e, n) => {
+      const u = selected?.units[0];
+      return u && Math.hypot(u.east - e, u.north - n) < 1 ? unitZ(selected!, u) : null;
+    },
+    host,
+    settings: settings3d,
+    style: {
+      forest: props.showForest,
+      contours: props.showContours,
+      roads: props.showRoads,
+      images: los?.images ?? NO_IMAGES,
+    },
+    buildings: props.showObjects,
+    free: () => freeRef.current,
+    wheelTaken: () => !!ghostRef.current,
+    stand: props.stand,
+  });
+  /// Changes when things on the ground of the 3D view get other heights.
+  const heights = v3d.version;
+  const { ground: groundAt } = v3d;
+  const stretch = settings3d.exaggeration;
+  /// A map position for the layers: in 3D on the ground (or at `z`).
+  const pos = (e: number, n: number, z?: number | null): [number, number] =>
+    (is3d ? [e, n, z ?? groundAt(e, n) + 0.3] : [e, n]) as [number, number];
+  /// A line along the ground: a point every 40 m, fewer far away.
+  const drape = (path: [number, number][]): [number, number][] => {
+    if (!is3d) return path;
+    const [ce, cn] = viewState.target as number[];
+    const wide = 1000 / 2 ** viewState.zoom;
+    const out: [number, number][] = [];
+    path.forEach((p, i) => {
+      if (i > 0) {
+        const q = path[i - 1];
+        const [de, dn] = [p[0] - q[0], p[1] - q[1]];
+        const length = Math.hypot(de, dn);
+        for (let at = 0; ; ) {
+          const [e, n] = [q[0] + (de * at) / length, q[1] + (dn * at) / length];
+          const far = Math.max(0, Math.hypot(e - ce, n - cn) - wide);
+          at += Math.max(40, far / 25);
+          if (!(at < length)) break;
+          out.push(pos(q[0] + (de * at) / length, q[1] + (dn * at) / length));
+        }
+      }
+      out.push(pos(p[0], p[1]));
+    });
+    return out;
+  };
+  /// Height of an aircraft in the air; none for anything on the ground.
+  const airZ = (g: Group, east: number, north: number, alt: number | null, type: string | null) =>
+    !is3d || !isAircraft(g) || alt == null
+      ? null
+      : Math.max(groundAt(east, north) + 2, alt * stretch + (type === "RADIO" ? groundAt(east, north) : 0));
+  const unitZ = (g: Group, u: Unit) => (inAir(g) ? airZ(g, u.east, u.north, u.alt, g.route[0]?.alt_type ?? null) : null);
+  const waypointZ = (g: Group, p: Waypoint, i: number) =>
+    p.linked || (i === 0 && !inAir(g)) ? null : airZ(g, p.east, p.north, p.alt, p.alt_type);
+  const unitPos = (d: UnitPoint) => pos(d.unit.east, d.unit.north, unitZ(d.group, d.unit));
+  const selectedPos = (u: Unit) => pos(u.east, u.north, selected && unitZ(selected, u));
+  const waypointPos = (w: WaypointPoint) => pos(w.point.east, w.point.north, selected && waypointZ(selected, w.point, w.index));
+  const handleZ = (h: InsertHandle) => {
+    const [a, b] = selected ? [selected.route[h.index - 1], selected.route[h.index]] : [];
+    const [za, zb] = [a && waypointZ(selected!, a, h.index - 1), b && waypointZ(selected!, b, h.index)];
+    return za == null && zb == null
+      ? null
+      : ((za ?? groundAt(a!.east, a!.north)) + (zb ?? groundAt(b!.east, b!.north))) / 2;
+  };
+  const marks = is3d ? { extensions: MARKS, billboard: true } : {};
+  const lines = is3d ? { extensions: LINES, billboard: true } : {};
+  const texts = is3d ? { extensions: MARKS } : {};
+  const flat = is3d ? { extensions: LINES } : {};
+
   const units = useMemo<UnitPoint[]>(
     () => groups.flatMap((group) => group.units.map((unit) => ({ group, unit }))),
     [groups],
@@ -381,6 +513,7 @@ export function MapView(props: {
       color: sideColor(g.side),
       dy: -14,
       bold: false,
+      z: () => unitZ(g, g.units[0]),
     });
     const candidates: Label[] = [
       ...(selected && selected.units.length > 0 ? [groupLabel(selected)] : []),
@@ -393,8 +526,24 @@ export function MapView(props: {
       })),
       ...(zoomStep > -8 ? named.filter((g) => g !== selected).map(groupLabel) : []),
     ];
+    if (is3d) return candidates;
     return placeLabels(candidates, zoomStep);
-  }, [groups, airfields, selected, zoomStep]);
+  // `heights`: the labels' own heights come from it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups, airfields, selected, zoomStep, is3d, heights]);
+  // In 3D: those in view that fit, nearest first, a few times a second.
+  const [labels3d, setLabels3d] = useState<Label[]>([]);
+  const labelTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const labelsNow = useRef(() => {});
+  labelsNow.current = () => setLabels3d(v3d.visibleLabels(labels, (l) => pos(...l.position, l.z?.()) as unknown as [number, number, number]));
+  useEffect(() => {
+    if (!is3d) return;
+    labelTimer.current ??= setTimeout(() => {
+      labelTimer.current = undefined;
+      labelsNow.current();
+    }, 150);
+  }, [is3d, labels, viewState, heights]);
+  useEffect(() => () => clearTimeout(labelTimer.current), []);
 
   const drawn = useDrawingLayers({
     drawings: props.drawings,
@@ -416,6 +565,15 @@ export function MapView(props: {
     active: props.drawingsActive,
     zoom: zoomStep,
     centre: [viewState.target[0], viewState.target[1]],
+    ground: is3d
+      ? {
+          at: (p) => pos(p[0], p[1]) as unknown as [number, number, number],
+          drape: (p) => drape(p) as unknown as [number, number, number][],
+          version: heights,
+          lines: LINES,
+          marks: MARKS,
+        }
+      : null,
   });
 
   const selColor = selected ? sideColor(selected.side) : ([0, 0, 0] as [number, number, number]);
@@ -439,7 +597,7 @@ export function MapView(props: {
   const objectsClose = metresPerPixel < 10;
   const [cx, cy] = viewState.target as number[];
   useEffect(() => {
-    if ((!props.showRoads && !props.showObjects) || metresPerPixel > 150) {
+    if (is3d || (!props.showRoads && !props.showObjects) || metresPerPixel > 150) {
       fetched.current = null;
       return setFeatures(null);
     }
@@ -470,14 +628,14 @@ export function MapView(props: {
       );
     }, 200);
     return () => clearTimeout(t);
-  }, [theatre, mapVersion, cx, cy, metresPerPixel, objectsClose, props.showRoads, props.showObjects]);
+  }, [theatre, mapVersion, cx, cy, metresPerPixel, objectsClose, props.showRoads, props.showObjects, is3d]);
 
   const placingAir = props.placing === "plane" || props.placing === "helicopter";
   const showStands = zoom > -4 || props.parkingPick || placingAir;
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
 
   // Map images in tiles: the terrain, and the overlays over it.
-  const imageTiles = (layer: "terrain" | "forest" | "towns" | "roads") =>
+  const imageTiles = (layer: "terrain" | "forest" | "towns" | "roads" | "contours") =>
     new TileLayer<ImageBitmap | null>({
       id: `${layer}-${theatre}-${mapVersion}`,
       tileSize: 256,
@@ -515,13 +673,14 @@ export function MapView(props: {
       },
     });
 
-  const layers = [
+  const flatMap = !is3d && [
     terrain && extent && imageTiles("terrain"),
     props.showForest && extent && imageTiles("forest"),
     props.showTowns && extent && imageTiles("towns"),
     // Road surfaces from the map's files, under the lines: also the small
     // roads the lines miss.
     props.showRoads && extent && imageTiles("roads"),
+    props.showContours && extent && imageTiles("contours"),
     props.showRoads &&
       new PathLayer<api.FeatureLine>({
         id: "roads",
@@ -572,23 +731,65 @@ export function MapView(props: {
       getColor: [45, 45, 50],
       capRounded: false,
     }),
-    props.los &&
-      new BitmapLayer({
-        id: "los",
-        image: props.los.image,
-        bounds: losBounds(props.los.viewshed),
-        textureParameters: { minFilter: "nearest", magFilter: "nearest" },
+    (props.los?.images ?? NO_IMAGES).map(
+      (o, i) =>
+        new BitmapLayer({
+          id: `los-${i}`,
+          image: o.canvas,
+          bounds: o.bounds,
+          textureParameters: { minFilter: "nearest", magFilter: "nearest" },
+        }),
+    ),
+  ];
+
+  const layers = [
+    flatMap,
+    // In 3D: the ground and what stands on it, then see-through forests.
+    v3d.below,
+    is3d &&
+      new SimpleMeshLayer<UnitPoint>({
+        id: "unit-boxes",
+        data: units,
+        mesh: BOX as never,
+        getPosition: unitPos as never,
+        getOrientation: (d) => [0, -d.unit.heading, 0],
+        getScale: (d) => {
+          const own = terrain?.aircraft[d.unit.type];
+          const [w, l, h] = PEOPLE.test(d.unit.type) ? PERSON : (UNIT_SIZE[d.group.category] ?? VEHICLE);
+          return [own?.span ?? w, own?.length ?? l, own?.height ?? h];
+        },
+        getColor: (d) => (d.group.file === selectedFile ? [255, 215, 0] : sideColor(d.group.side)),
+        material: MATERIAL,
+        // Not seen from inside: one can look out of a unit.
+        parameters: { cullMode: "back" },
+        pickable: true,
+        updateTriggers: { getPosition: heights, getColor: selectedFile },
+      }),
+    v3d.forests,
+    // From aircraft in the air down to the ground.
+    is3d &&
+      new PathLayer<UnitPoint>({
+        id: "unit-heights",
+        data: units.filter((d) => unitZ(d.group, d.unit) != null),
+        ...lines,
+        getPath: (d) => [unitPos(d), pos(d.unit.east, d.unit.north)],
+        getColor: (d) => [...sideColor(d.group.side), 130] as [number, number, number, number],
+        getWidth: 1,
+        widthUnits: "pixels",
+        updateTriggers: { getPath: heights },
       }),
     props.los &&
       new PathLayer<number>({
         id: "los-range",
         data: [0],
+        ...lines,
+        updateTriggers: { getPath: [heights, props.los] },
         getPath: () => {
-          const p = props.los!.viewshed.params;
-          return Array.from({ length: 129 }, (_, i) => {
+          const p = props.los!.params;
+          return drape(Array.from({ length: 129 }, (_, i) => {
             const a = (i / 128) * 2 * Math.PI;
             return [p.east + p.radius * Math.cos(a), p.north + p.radius * Math.sin(a)] as [number, number];
-          });
+          }));
         },
         getWidth: 1.5,
         widthUnits: "pixels",
@@ -598,7 +799,12 @@ export function MapView(props: {
       new ScatterplotLayer<number>({
         id: "los-eye",
         data: [0],
-        getPosition: () => [props.los!.viewshed.params.east, props.los!.viewshed.params.north],
+        ...marks,
+        updateTriggers: { getPosition: [heights, props.los] },
+        getPosition: () => {
+          const p = props.los!.params;
+          return pos(p.east, p.north, is3d ? groundAt(p.east, p.north) + p.eye : null);
+        },
         getRadius: 6,
         radiusUnits: "pixels",
         getFillColor: [255, 212, 0],
@@ -610,7 +816,8 @@ export function MapView(props: {
     new ScatterplotLayer<StandPoint>({
       id: "stands",
       data: showStands ? stands : [],
-      getPosition: (d) => [d.stand.east, d.stand.north],
+      ...flat,
+      getPosition: (d) => pos(d.stand.east, d.stand.north),
       getRadius: (d) => Math.max(6, Math.min(d.stand.width, d.stand.length) / 2),
       radiusUnits: "common",
       radiusMinPixels: 2.5,
@@ -620,12 +827,14 @@ export function MapView(props: {
       getLineWidth: 1,
       stroked: true,
       pickable: true,
-      updateTriggers: { getFillColor: [selectedFile, parkingFor, sizes] },
+      updateTriggers: { getPosition: heights, getFillColor: [selectedFile, parkingFor, sizes] },
     }),
     new TextLayer<StandPoint>({
       id: "stand-names",
       data: showStands && zoom > -1.5 ? stands : [],
-      getPosition: (d) => [d.stand.east, d.stand.north],
+      ...texts,
+      getPosition: (d) => pos(d.stand.east, d.stand.north),
+      updateTriggers: { getPosition: heights },
       getText: (d) => d.stand.name,
       getSize: 10,
       getColor: [25, 25, 30],
@@ -635,7 +844,9 @@ export function MapView(props: {
     new ScatterplotLayer<Airbase>({
       id: "pads",
       data: zoom > -7 ? pads : [],
-      getPosition: (d) => [d.east, d.north],
+      ...marks,
+      getPosition: (d) => pos(d.east, d.north),
+      updateTriggers: { getPosition: heights },
       getRadius: 3,
       radiusUnits: "pixels",
       getFillColor: [70, 70, 80, 160],
@@ -644,7 +855,14 @@ export function MapView(props: {
     new PathLayer<Group>({
       id: "route",
       data: selected && selected.route.length > 1 ? [selected] : [],
-      getPath: (g) => g.route.map((p) => [p.east, p.north] as [number, number]),
+      ...lines,
+      // In 3D aircraft fly straight at their altitude, the others drive
+      // along the ground.
+      getPath: (g) =>
+        isAircraft(g)
+          ? g.route.map((p, i) => pos(p.east, p.north, waypointZ(g, p, i)))
+          : drape(g.route.map((p) => [p.east, p.north] as [number, number])),
+      updateTriggers: { getPath: heights },
       getColor: [...selColor, 220] as [number, number, number, number],
       getWidth: 2.5,
       widthUnits: "pixels",
@@ -652,7 +870,9 @@ export function MapView(props: {
     new ScatterplotLayer<InsertHandle>({
       id: "insert-handles",
       data: handles,
-      getPosition: (h) => h.position,
+      ...marks,
+      getPosition: (h) => pos(...h.position, handleZ(h)),
+      updateTriggers: { getPosition: heights },
       getRadius: 3.5,
       radiusUnits: "pixels",
       getFillColor: [255, 255, 255, 170],
@@ -665,7 +885,8 @@ export function MapView(props: {
     new ScatterplotLayer<WaypointPoint>({
       id: "waypoints",
       data: waypoints,
-      getPosition: (w) => [w.point.east, w.point.north],
+      ...marks,
+      getPosition: waypointPos,
       getRadius: (w) => (isSelWp(w) ? 7 : 5.5),
       radiusUnits: "pixels",
       getFillColor: (w) => (isSelWp(w) ? [255, 220, 0] : w.point.linked ? [200, 200, 200] : [255, 255, 255]),
@@ -674,12 +895,14 @@ export function MapView(props: {
       getLineWidth: 2,
       stroked: true,
       pickable: true,
-      updateTriggers: { getRadius: selectedWaypoint, getFillColor: selectedWaypoint },
+      updateTriggers: { getPosition: heights, getRadius: selectedWaypoint, getFillColor: selectedWaypoint },
     }),
     new TextLayer<WaypointPoint>({
       id: "waypoint-numbers",
       data: waypoints,
-      getPosition: (w) => [w.point.east, w.point.north],
+      ...texts,
+      getPosition: waypointPos,
+      updateTriggers: { getPosition: heights },
       getText: (w) => String(w.index),
       getSize: 10,
       getColor: [20, 20, 25],
@@ -694,7 +917,9 @@ export function MapView(props: {
     new ScatterplotLayer<Unit>({
       id: "selected-unit",
       data: selected?.units[selectedUnitIndex] ? [selected.units[selectedUnitIndex]] : [],
-      getPosition: (u) => [u.east, u.north],
+      ...marks,
+      getPosition: selectedPos,
+      updateTriggers: { getPosition: heights },
       getRadius: 12,
       radiusUnits: "pixels",
       filled: false,
@@ -706,7 +931,8 @@ export function MapView(props: {
     // Where the selected group's units face: a short line, 22 px long.
     new PathLayer<UnitPoint>({
       id: "unit-headings",
-      data: units.filter((d) => d.group.file === selectedFile),
+      // The boxes show it in 3D.
+      data: is3d ? [] : units.filter((d) => d.group.file === selectedFile),
       getPath: (d) => {
         const len = 22 / 2 ** (zoom as number);
         const a = (d.unit.heading * Math.PI) / 180;
@@ -724,7 +950,8 @@ export function MapView(props: {
     new ScatterplotLayer<UnitPoint>({
       id: "units",
       data: units,
-      getPosition: (d) => [d.unit.east, d.unit.north],
+      ...marks,
+      getPosition: unitPos,
       getRadius: (d) => (d.group.file === selectedFile ? 6 : props.highlight?.(d.unit) ? 6.5 : 4.5),
       radiusUnits: "pixels",
       getFillColor: (d) => {
@@ -744,6 +971,7 @@ export function MapView(props: {
       stroked: true,
       pickable: true,
       updateTriggers: {
+        getPosition: heights,
         getRadius: [selectedFile, props.highlight],
         getFillColor: [selectedFile, props.highlight],
         getLineColor: [selectedFile, props.highlight],
@@ -754,7 +982,8 @@ export function MapView(props: {
     new TextLayer<{ unit: Unit; index: number }>({
       id: "unit-numbers",
       data: selected && selected.units.length > 1 ? selected.units.map((unit, index) => ({ unit, index })) : [],
-      getPosition: (d) => [d.unit.east, d.unit.north],
+      ...texts,
+      getPosition: (d) => selectedPos(d.unit),
       getText: (d) => String(d.index + 1),
       getSize: (d) => (d.index === selectedUnitIndex ? 12 : 10),
       getColor: [20, 20, 25],
@@ -764,12 +993,14 @@ export function MapView(props: {
       getBackgroundColor: (d) => (d.index === selectedUnitIndex ? [255, 220, 0, 240] : [255, 255, 255, 200]),
       backgroundPadding: [3, 1],
       fontFamily: "Segoe UI, system-ui, sans-serif",
-      updateTriggers: { getSize: selectedUnitIndex, getBackgroundColor: selectedUnitIndex },
+      updateTriggers: { getPosition: heights, getSize: selectedUnitIndex, getBackgroundColor: selectedUnitIndex },
     }),
     new TextLayer<Label>({
       id: "labels",
-      data: labels,
-      getPosition: (l) => l.position,
+      data: is3d ? labels3d : labels,
+      ...texts,
+      getPosition: (l) => pos(...l.position, l.z?.()),
+      updateTriggers: { getPosition: heights },
       getText: (l) => l.text,
       getColor: (l) => l.color,
       getPixelOffset: (l) => [0, l.dy],
@@ -785,7 +1016,8 @@ export function MapView(props: {
       new PathLayer<[number, number][]>({
         id: "template-routes",
         data: ghost.routes,
-        getPath: (r) => r,
+        ...lines,
+        getPath: (r) => drape(r),
         getColor: [...ghost.color, 140],
         getWidth: 2,
         widthUnits: "pixels",
@@ -795,7 +1027,8 @@ export function MapView(props: {
       new ScatterplotLayer<[number, number]>({
         id: "template-units",
         data: ghost.units,
-        getPosition: (p) => p,
+        ...marks,
+        getPosition: (p) => pos(...p),
         getFillColor: [...ghost.color, 110],
         getLineColor: [...ghost.color, 230],
         stroked: true,
@@ -812,7 +1045,7 @@ export function MapView(props: {
   const picked = (info: PickingInfo) => {
     const id = info.layer?.id;
     if (!info.object) return null;
-    if (id === "units") return { kind: "unit" as const, u: info.object as UnitPoint };
+    if (id === "units" || id === "unit-boxes") return { kind: "unit" as const, u: info.object as UnitPoint };
     if (id === "waypoints") return { kind: "waypoint" as const, w: info.object as WaypointPoint };
     if (id === "insert-handles") return { kind: "insert" as const, h: info.object as InsertHandle };
     if (id === "stands") return { kind: "stand" as const, s: info.object as StandPoint };
@@ -820,6 +1053,39 @@ export function MapView(props: {
     if (id?.startsWith("draw-") && (info.object as DrawingItem).at)
       return { kind: "drawing" as const, at: (info.object as DrawingItem).at!, o: (info.object as DrawingItem).o };
     return null;
+  };
+
+  /// The height of what is picked, for dragging things in the air; none on
+  /// the ground.
+  const pickedZ = (info: PickingInfo) => {
+    const p = is3d ? picked(info) : null;
+    if (p?.kind === "unit") return unitZ(p.u.group, p.u.unit);
+    if (p?.kind === "waypoint" && selected) return waypointZ(selected, p.w.point, p.w.index);
+    return p?.kind === "insert" ? handleZ(p.h) : null;
+  };
+  /// The height of the thing being dragged.
+  const dragLevel = useRef<number | null>(null);
+  /// In 3D: the position on the ground under the pointer (or at the height
+  /// `level`), and nothing that a hill hides.
+  const real = <T extends PickingInfo>(info: T, level: number | null = null): T => {
+    if (!is3d) return info;
+    const at = v3d.at(info.x, info.y, level);
+    const next = { ...info, coordinate: at ?? undefined } as T;
+    const p = picked(info);
+    if (!p || dragRef.current || drawDragRef.current) return next;
+    const [e, n] =
+      p.kind === "unit"
+        ? [p.u.unit.east, p.u.unit.north]
+        : p.kind === "waypoint"
+          ? [p.w.point.east, p.w.point.north]
+          : p.kind === "stand"
+            ? [p.s.stand.east, p.s.stand.north]
+            : p.kind === "insert"
+              ? p.h.position
+              : [null, null];
+    if (e == null || n == null) return next;
+    const z = pickedZ(info) ?? groundAt(e, n);
+    return v3d.hidden([e, n, z], info.x, info.y) ? { ...next, object: undefined, layer: null } : next;
   };
 
   const isSelectedDrawing = (at: api.DrawingAt) =>
@@ -836,12 +1102,14 @@ export function MapView(props: {
     return true;
   };
 
-  const tooltip = (info: PickingInfo) => {
+  const tooltip = (raw: PickingInfo) => {
+    const info = real(raw);
     if (dragRef.current || drawDragRef.current || props.drawTool) return null;
     if (info.layer?.id === "map-objects" && info.object) {
       const o = info.object as api.MapObject;
       return `${isBridge(o.type) ? "Bridge: " : ""}${o.type}\nMap object ${o.id} · ${o.life} hit points`;
     }
+    if (is3d && info.layer?.id.startsWith("things-")) return thingText(info.layer.props, info.index);
     const p = picked(info);
     if (!p) return null;
     if (p.kind === "drawing") return `${p.o.name}\n${isSelectedDrawing(p.at) ? "Drag to move it" : `${p.at.layer} layer: click to select`}`;
@@ -920,22 +1188,33 @@ export function MapView(props: {
   };
 
   return (
+    <div className="map-view" ref={host}>
     <DeckGL
-      views={VIEW}
+      // Another drawing context: nothing of the other view stays.
+      key={is3d ? "3d" : "2d"}
+      views={v3d.view ?? VIEW}
       viewState={viewState}
-      controller={{ dragPan: !hoverDraggable && !drag && !drawDrag && !(props.drawTool && DRAG_TOOLS.includes(props.drawTool)), doubleClickZoom: false, scrollZoom: !props.ghost }}
-      onViewStateChange={({ viewState: v }) => props.onViewState(v as ViewState)}
+      controller={!is3d && { dragPan: !hoverDraggable && !drag && !drawDrag && !(props.drawTool && DRAG_TOOLS.includes(props.drawTool)), doubleClickZoom: false, scrollZoom: !props.ghost }}
+      onViewStateChange={({ viewState: v }) => onViewState(v as ViewState)}
       layers={layers}
       getTooltip={tooltip}
       getCursor={({ isDragging }) =>
-        props.drawTool ? "crosshair" : drag || drawDrag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing || props.losPick ? "crosshair" : "default"
+        props.drawTool ? "crosshair" : drag || drawDrag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing || props.losPick || standPick ? "crosshair" : "default"
       }
-      onHover={(info) => {
+      onHover={(raw) => {
+        const info = real(raw);
         setHoverDraggable(draggable(info));
         if (props.ghost || props.drawTool) setPointer(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
         props.onHover(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
       }}
-      onClick={(info, event) => {
+      onClick={(raw, event) => {
+        if ((event as { rightButton?: boolean }).rightButton) return;
+        const info = real(raw);
+        if (standPick) {
+          setStandPick(false);
+          if (info.coordinate) props.onStand(info.coordinate[0], info.coordinate[1], settings3d.eye);
+          return;
+        }
         if (props.drawTool) {
           if (!info.coordinate || DRAG_TOOLS.includes(props.drawTool)) return;
           const at: Point = [info.coordinate[0], info.coordinate[1]];
@@ -1000,7 +1279,11 @@ export function MapView(props: {
         props.onSelect(p?.kind === "unit" ? p.u.group.file : null);
         if (p?.kind === "unit") props.onSelectUnit(p.u.group.file, p.u.group.units.indexOf(p.u.unit));
       }}
-      onDragStart={(info, event) => {
+      onDragStart={(raw, event) => {
+        const src = event.srcEvent as PointerEvent | undefined;
+        if (is3d && src && src.button !== 0 && !(src.buttons & 1)) return;
+        dragLevel.current = pickedZ(real(raw));
+        const info = real(raw, dragLevel.current);
         if (props.drawTool) {
           if (info.coordinate && DRAG_TOOLS.includes(props.drawTool)) {
             const at: Point = [info.coordinate[0], info.coordinate[1]];
@@ -1062,7 +1345,8 @@ export function MapView(props: {
         dragRef.current = d;
         setDrag(d);
       }}
-      onDrag={(info, event) => {
+      onDrag={(raw, event) => {
+        const info = real(raw, dragLevel.current);
         if (props.drawTool && draftRef.current.length > 1 && info.coordinate) {
           const at: Point = [info.coordinate[0], info.coordinate[1]];
           const pts = draftRef.current;
@@ -1105,7 +1389,20 @@ export function MapView(props: {
         dragRef.current = null;
         if (d) finish(d);
       }}
-      style={{ background: "#d8dde3" }}
+      style={{ background: is3d ? `rgb(${SKY.join()})` : "#d8dde3" }}
     />
+    {is3d && (
+      <View3dPanel
+        settings={settings3d}
+        onChange={setSettings3d}
+        view={v3d}
+        camera={viewState}
+        onViewState={onViewState}
+        picking={standPick}
+        onPick={() => setStandPick((x) => !x)}
+        forest={props.showForest}
+      />
+    )}
+    </div>
   );
 }

@@ -115,6 +115,80 @@ pub fn render(
     Ok(rgba)
 }
 
+/// Metres between contour lines, by the size of a pixel; none when zoomed out
+/// so far that they would only darken the hills.
+fn contour_interval(pixel: f64) -> Option<f64> {
+    [
+        (6.0, 10.0),
+        (20.0, 20.0),
+        (50.0, 50.0),
+        (120.0, 100.0),
+        (300.0, 200.0),
+    ]
+    .iter()
+    .find(|(px, _)| pixel <= *px)
+    .map(|(_, i)| *i)
+}
+
+/// Contour lines overlay, every fifth one stronger.
+pub fn render_contours(
+    terrain: &Terrain,
+    [west, south, east, north]: [f64; 4],
+    w: usize,
+    h: usize,
+) -> dcs_terrain::Result<Vec<u8>> {
+    let px = (east - west) / w as f64;
+    let py = (north - south) / h as f64;
+    let mut rgba = vec![0u8; w * h * 4];
+    let Some(interval) = contour_interval(px.max(py)) else {
+        return Ok(rgba);
+    };
+    let (sw, sh) = (w + 2, h + 2);
+    let mut heights = vec![f64::NAN; sw * sh];
+    let mut grids: HashMap<usize, Arc<Grid>> = HashMap::new();
+    for r in 0..sh {
+        let x = north - (r as f64 - 0.5) * py;
+        for c in 0..sw {
+            let z = west + (c as f64 - 0.5) * px;
+            let Some(index) = terrain.index_at(x, z, px.min(py) * 0.5) else {
+                continue;
+            };
+            if let std::collections::hash_map::Entry::Vacant(e) = grids.entry(index) {
+                e.insert(terrain.grid(index)?);
+            }
+            if let Some(v) = grids[&index].height(x, z) {
+                heights[r * sw + c] = v / interval;
+            }
+        }
+    }
+    for r in 0..h {
+        for c in 0..w {
+            let i = (r + 1) * sw + c + 1;
+            let v = heights[i];
+            // Lines per pixel: how steep it is here.
+            let slope = ((heights[i + 1] - heights[i - 1]) / 2.0)
+                .hypot((heights[i - sw] - heights[i + sw]) / 2.0);
+            if slope.is_nan() || slope < 1e-4 {
+                continue;
+            }
+            let line = v.round();
+            let major = line.rem_euclid(5.0) == 0.0;
+            // Where they run together, only a tone.
+            let dense = (0.35 / slope).min(1.0);
+            let pixels = (v - line).abs() / slope;
+            let a = ((if major { 1.4 } else { 1.0 }) - pixels).clamp(0.0, 1.0) * dense;
+            let o = (r * w + c) * 4;
+            rgba[o..o + 4].copy_from_slice(&[
+                115,
+                75,
+                40,
+                (a * if major { 220.0 } else { 130.0 }) as u8,
+            ]);
+        }
+    }
+    Ok(rgba)
+}
+
 /// Trees per 100 m cell at which the forest shading is full (Caucasus: half
 /// the cells with trees have 1 or 2, the densest about 60).
 const FULL_TREES: f64 = 15.0;
@@ -209,12 +283,22 @@ pub fn render_forest(
     h: usize,
 ) -> Vec<u8> {
     overlay(bbox, w, h, [30, 105, 40], 150.0, |x, z, res| {
-        let single = (trees.density(x, z, res) / FULL_TREES)
-            .clamp(0.0, 1.0)
-            .powf(0.7);
-        let cover = cover.map_or(0.0, |c| c.forest(x, z, res));
-        single.max(cover)
+        forest_at(trees, cover, x, z, res)
     })
+}
+
+/// How much forest there is, 0 to 1.
+pub fn forest_at(
+    trees: &dcs_terrain::objects::Density,
+    cover: Option<&dcs_terrain::landcover::LandCover>,
+    x: f64,
+    z: f64,
+    resolution: f64,
+) -> f64 {
+    let single = (trees.density(x, z, resolution) / FULL_TREES)
+        .clamp(0.0, 1.0)
+        .powf(0.7);
+    single.max(cover.map_or(0.0, |c| c.forest(x, z, resolution)))
 }
 
 /// Town overlay: orange where buildings cover the ground.

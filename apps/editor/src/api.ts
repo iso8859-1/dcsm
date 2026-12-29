@@ -551,6 +551,10 @@ export const importExports = (saved: string | null) => invoke<string[]>("import_
 export const terrainHeight = (theatre: string, east: number, north: number) =>
   invoke<Height | null>("terrain_height", { theatre, east, north });
 
+/// Opens the map's files in the DCS install for the 3D view.
+export const open3d = (theatre: string, dcs: string | null) =>
+  invoke<{ detailed: boolean; problem: string | null }>("open_3d", { theatre, dcs });
+
 /// URL of a terrain image (the `terrain` URI scheme of the backend).
 /// `version` changes when the map was read again: no image from before.
 export function terrainImageUrl(
@@ -558,7 +562,7 @@ export function terrainImageUrl(
   [west, south, east, north]: number[],
   width: number,
   height: number,
-  layer: "terrain" | "forest" | "towns" | "roads" = "terrain",
+  layer: "terrain" | "forest" | "towns" | "roads" | "contours" = "terrain",
   version = 0,
 ): string {
   const base = navigator.userAgent.includes("Windows")
