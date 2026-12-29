@@ -142,7 +142,7 @@ impl Server {
             (tool.run)(&self.state, &tools::Args(&args))
         }));
         if matches!(out, Ok(Ok(_)))
-            && !tool.read_only
+            && tool.edits
             && let Some(f) = &self.on_edit
         {
             f(name);
@@ -383,6 +383,50 @@ mod tests {
         assert!(set(json!({ "remove": true })).0);
         let (_, group) = call(&s, "get_group", json!({ "group": "Alpha" }));
         assert!(!group.contains("Weapon hold"), "{group}");
+    }
+
+    #[test]
+    fn maps_to_read() {
+        let top = std::env::temp_dir().join(format!("dcsm-mcp-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        // Two installed maps, one of them with its overview, both without files.
+        for m in ["Aland", "Bland"] {
+            let dir = top.join("dcs/Mods/terrains").join(m);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("entry.lua"), format!("['id'] = \"{m}\",\n")).unwrap();
+        }
+        let grids = top.join("cache/Bland/grids");
+        std::fs::create_dir_all(&grids).unwrap();
+        std::fs::write(grids.join("overview.grid"), "damaged").unwrap();
+        let state = Arc::new(AppState::new(Some(top.join("cache"))));
+        let (tx, told) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        state.on_map_read(move |v| tx.lock().unwrap().send(v.running).unwrap());
+        let s = Server::new(state).on_edit(|t| panic!("{t} is no edit of the mission"));
+        let dcs = top.join("dcs");
+        let (ok, text) = call(&s, "map_status", json!({ "dcs": dcs }));
+        assert!(ok && !text.contains("last_read"), "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["maps"],
+            json!({ "Aland": "no_overview", "Bland": "unread" })
+        );
+
+        let read = |map: &str| call(&s, "read_map", json!({ "map": map, "dcs": dcs }));
+        let (ok, text) = read("Aland");
+        assert!(!ok && text.contains("terrain missions Aland"), "{text}");
+        let (ok, text) = read("Cland");
+        assert!(!ok && text.contains("installed: Aland, Bland"), "{text}");
+        assert!(told.try_recv().is_err(), "nothing started");
+        // Fails while reading; the next one can start all the same.
+        for _ in 0..2 {
+            let (ok, text) = read("Bland");
+            assert!(!ok && text.contains("reading Bland"), "{text}");
+            assert_eq!(told.try_iter().collect::<Vec<_>>(), [true, false]);
+        }
+        let (_, text) = call(&s, "map_status", json!({ "dcs": dcs }));
+        assert!(text.contains("last_read"), "{text}");
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

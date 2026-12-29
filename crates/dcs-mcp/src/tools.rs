@@ -3,6 +3,8 @@
 //! fields filled with defaults).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dcs_api::{self as api, AirbaseView, AppState, GroupView, SizeView, StandView, doc};
 use serde::Serialize;
@@ -17,8 +19,12 @@ pub struct Tool {
     params: Vec<Param>,
     /// Changes nothing.
     pub read_only: bool,
-    pub run: fn(&AppState, &Args) -> R,
+    /// Changes the open mission.
+    pub edits: bool,
+    pub run: Run,
 }
+
+type Run = Box<dyn Fn(&Arc<AppState>, &Args) -> R + Send + Sync>;
 
 #[derive(Clone)]
 struct Param {
@@ -65,7 +71,8 @@ fn tool(
         description,
         params,
         read_only: false,
-        run,
+        edits: true,
+        run: Box::new(move |st, a| run(st, a)),
     }
 }
 
@@ -77,6 +84,7 @@ fn read(
 ) -> Tool {
     Tool {
         read_only: true,
+        edits: false,
         ..tool(name, description, params, run)
     }
 }
@@ -231,6 +239,35 @@ pub fn all() -> Vec<Tool> {
             position("The point"),
             terrain_height,
         ),
+        read(
+            "map_status",
+            "The maps and whether their data (heights, roads, forests, buildings, airfields with \
+             parking) is read from the user's DCS install: current, unread, changed (by a DCS \
+             update), old_reader (dcsm reads more now), partial, no_overview (its overview \
+             mission must be run in DCS first), not_installed, no_dcs. Also how far read_map is.",
+            vec![opt(s("dcs", "The DCS folder, if dcsm does not find it"))],
+            map_status,
+        ),
+        Tool {
+            edits: false,
+            run: Box::new(read_map),
+            ..tool(
+                "read_map",
+                "Reads a map's terrain data from the user's DCS install, without running DCS: \
+                 about a minute of heavy work. Goes on in the background if it takes longer than \
+                 this call: map_status then tells when it is done. Does nothing for a map that is \
+                 current, unless `again`. Changes neither DCS nor the mission.",
+                vec![
+                    s(
+                        "map",
+                        "DCS id of the map: Caucasus, Syria, ... (see map_status)",
+                    ),
+                    opt(b("again", "Read it even if it is current")),
+                    opt(s("dcs", "The DCS folder, if dcsm does not find it")),
+                ],
+                map_status,
+            )
+        },
         read(
             "convert_coordinates",
             "Converts a point between map metres (east/north) and latitude/longitude.",
@@ -1172,6 +1209,77 @@ fn check_unsaved(st: &AppState, a: &Args) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// How long read_map waits for the end: some clients give up after a minute.
+const READ_WAIT: Duration = Duration::from_secs(40);
+
+fn map_status(st: &AppState, a: &Args) -> R {
+    let dcs = a.opt_str("dcs");
+    let mut maps = api::installed_maps(dcs.clone());
+    maps.extend(api::theatres(st)?);
+    maps.sort();
+    maps.dedup();
+    let mut states = Map::new();
+    for m in maps {
+        let state = api::map_status(st, m.clone(), dcs.clone())?.state;
+        states.insert(m, json!(state));
+    }
+    let mut out = json!({ "maps": states });
+    if let Some(r) = api::map_read(st) {
+        out[if r.running { "reading" } else { "last_read" }] = reading(&r);
+    }
+    Ok(out)
+}
+
+fn reading(r: &api::MapReadView) -> Value {
+    if r.running {
+        json!({ "map": r.theatre, "now": r.text, "percent": (r.share * 100.0).round() })
+    } else {
+        json!({ "map": r.theatre, "error": r.error, "not_read": r.problems })
+    }
+}
+
+fn read_map(st: &Arc<AppState>, a: &Args) -> R {
+    let (map, dcs) = (a.str("map")?, a.opt_str("dcs"));
+    match api::map_status(st, map.clone(), dcs.clone())?.state {
+        "no_dcs" => {
+            return Err("DCS was not found: ask the user for its folder (dcs)".to_owned());
+        }
+        "not_installed" => {
+            return Err(format!(
+                "{map} is not installed in DCS (installed: {})",
+                api::installed_maps(dcs).join(", ")
+            ));
+        }
+        "no_overview" => {
+            return Err(format!(
+                "{map} needs its overview first, which only DCS can make: the user runs `dcsm \
+                 terrain missions {map}`, flies that mission in DCS (a few minutes), then runs \
+                 `dcsm terrain import` and restarts the editor"
+            ));
+        }
+        "current" if !a.opt_bool("again")?.unwrap_or(false) => {
+            return Ok(json!({ "map": map, "state": "current", "read": false }));
+        }
+        _ => {}
+    }
+    let job = api::begin_read_map(st, map.clone(), dcs)?;
+    let thread = std::thread::spawn(move || job.run());
+    let start = Instant::now();
+    while !thread.is_finished() && start.elapsed() < READ_WAIT {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let r = api::map_read(st).ok_or("nothing was read")?;
+    if r.running {
+        let mut out = reading(&r);
+        out["note"] = json!("still reading in the background: map_status tells when it is done");
+        return Ok(out);
+    }
+    match r.error {
+        Some(e) => Err(format!("reading {map}: {e}")),
+        None => Ok(json!({ "map": map, "read": true, "not_read": r.problems })),
+    }
 }
 
 fn new_mission(st: &AppState, a: &Args) -> R {

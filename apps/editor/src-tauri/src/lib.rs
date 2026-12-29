@@ -203,19 +203,12 @@ fn trigger_catalog() -> &'static api::triggers::Catalog {
     api::trigger_catalog()
 }
 
-/// Reads a map from the DCS install; `read-map` events (what is read, the
-/// share done) tell how far it is.
+/// Reads a map from the DCS install; `read-map` events tell how far it is
+/// and how it ended. An error only if it could not start.
 #[tauri::command(async)]
-fn read_map(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Arc<AppState>>,
-    theatre: String,
-    dcs: Option<String>,
-) -> R<Vec<String>> {
-    use tauri::Emitter;
-    api::read_map(&state, theatre, dcs, &|name, share| {
-        let _ = app.emit("read-map", (name, share));
-    })
+fn read_map(state: tauri::State<'_, Arc<AppState>>, theatre: String, dcs: Option<String>) -> R<()> {
+    api::begin_read_map(&state, theatre, dcs)?.run();
+    Ok(())
 }
 
 /// The viewshed as bytes (see [`api::line_of_sight`]).
@@ -242,6 +235,12 @@ pub fn run() {
         .manage(Arc::new(AppState::new(dcs_terrain::cache::default_root())))
         .setup(|app| {
             let state = app.state::<Arc<AppState>>().inner().clone();
+            // The button's and an LLM's.
+            let emitter = app.handle().clone();
+            state.on_map_read(move |view| {
+                use tauri::Emitter;
+                let _ = emitter.emit("read-map", view);
+            });
             let status = start_mcp(app.handle(), state);
             if let Err(e) = &status {
                 eprintln!("{e}");

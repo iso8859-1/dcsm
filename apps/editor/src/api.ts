@@ -503,9 +503,21 @@ export type MapState =
 /// `dcs`: the DCS folder, if not the one in the registry.
 export const mapStatus = (theatre: string, dcs: string | null) =>
   invoke<{ state: MapState }>("map_status", { theatre, dcs });
-/// Reads a map from the DCS install (about a minute; `read-map` events tell
-/// how far it is). Returns the parts that could not be read.
-export const readMap = (theatre: string, dcs: string | null) => invoke<string[]>("read_map", { theatre, dcs });
+/// The payload of `read-map` events: how far reading a map is, or how it ended.
+export interface MapRead {
+  theatre: string;
+  running: boolean;
+  /// What is read now.
+  text: string;
+  /// 0 to 1.
+  share: number;
+  /// Parts that could not be read.
+  problems: string[];
+  error: string | null;
+}
+/// Reads a map from the DCS install (about a minute; see `MapRead`). Fails
+/// only if it could not start.
+export const readMap = (theatre: string, dcs: string | null) => invoke<void>("read_map", { theatre, dcs });
 export const terrainHeight = (theatre: string, east: number, north: number) =>
   invoke<Height | null>("terrain_height", { theatre, east, north });
 

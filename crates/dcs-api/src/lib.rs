@@ -19,13 +19,16 @@ pub use dcs_repo::triggers;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use dcs_lua::{Table, Value};
 use dcs_repo::RepoGroup;
 use dcs_terrain::Terrain;
 use doc::{Document, Source};
 use serde::{Deserialize, Serialize};
+
+type OnMapRead = Box<dyn Fn(&MapReadView) + Send + Sync>;
 
 /// Shared state: the open mission, the terrain cache, maps opened so far.
 pub struct AppState {
@@ -46,8 +49,11 @@ pub struct AppState {
     geos: Mutex<HashMap<String, Option<Arc<dcs_terrain::geo::Geo>>>>,
     /// The last import's repository and what it changed, to take it back.
     last_import: Mutex<Option<(PathBuf, dcs_git::ImportUndo)>>,
-    /// Held while a map is read from the DCS install.
-    reading: Mutex<()>,
+    /// A map is being read from the DCS install.
+    reading: AtomicBool,
+    /// How far that is, or how the last one ended.
+    map_read: Mutex<Option<MapReadView>>,
+    on_map_read: OnceLock<OnMapRead>,
 }
 
 /// What the forest overlay draws.
@@ -87,8 +93,16 @@ impl AppState {
             towns: Mutex::new(HashMap::new()),
             geos: Mutex::new(HashMap::new()),
             last_import: Mutex::new(None),
-            reading: Mutex::new(()),
+            reading: AtomicBool::new(false),
+            map_read: Mutex::new(None),
+            on_map_read: OnceLock::new(),
         }
+    }
+
+    /// Calls `f` whenever reading a map gets on or ends, whoever started it.
+    /// Only the first one set is used.
+    pub fn on_map_read(&self, f: impl Fn(&MapReadView) + Send + Sync + 'static) {
+        let _ = self.on_map_read.set(Box::new(f));
     }
 
     /// Forgets what is loaded of a map: its cache changed.
@@ -2653,36 +2667,130 @@ pub fn map_status(
     )
 }
 
-/// Reads a map from the DCS install into the cache (about a minute), telling
-/// `progress` what is read and what share (0 to 1) is done. Returns the parts that could not be read.
-pub fn read_map(
-    state: &AppState,
+/// How far reading a map is, or how it ended.
+#[derive(Serialize, Debug, Clone)]
+pub struct MapReadView {
+    pub theatre: String,
+    pub running: bool,
+    /// What is read now.
+    pub text: String,
+    /// The share of the time that is over, 0 to 1.
+    pub share: f64,
+    /// Parts that could not be read.
+    pub problems: Vec<String>,
+    /// Why reading failed.
+    pub error: Option<String>,
+}
+
+/// A map about to be read from the DCS install; only one at a time.
+pub struct MapRead {
+    state: Arc<AppState>,
+    root: PathBuf,
+    dir: PathBuf,
+    theatre: String,
+    ended: AtomicBool,
+}
+
+/// Prepares reading map `theatre` from the DCS install (`dcs`, or the
+/// registry's): [`MapRead::run`] does it.
+pub fn begin_read_map(
+    state: &Arc<AppState>,
     theatre: String,
     dcs: Option<String>,
-    progress: &dyn Fn(&str, f64),
-) -> Result<Vec<String>, String> {
-    use dcs_terrain::read::{self, Event};
-    let Some(root) = &state.cache_root else {
-        return Err("no cache folder".to_owned());
+) -> Result<MapRead, String> {
+    let root = state.cache_root.clone().ok_or("no cache folder")?;
+    let dir = dcs_terrain::read::terrain_dir(dcs.as_deref().map(Path::new), &theatre)
+        .map_err(|e| e.to_string())?;
+    if state.reading.swap(true, Ordering::SeqCst) {
+        return Err("a map is being read already".to_owned());
+    }
+    let read = MapRead {
+        state: state.clone(),
+        root,
+        dir,
+        theatre,
+        ended: AtomicBool::new(false),
     };
-    let _reading = match state.reading.try_lock() {
-        Ok(g) => g,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            return Err("a map is being read already".to_owned());
+    read.tell(true, "", 0.0, Vec::new(), None);
+    Ok(read)
+}
+
+impl MapRead {
+    /// Reads the map into the cache (about a minute). [`map_read`] and the
+    /// listener ([`AppState::on_map_read`]) tell how far it is and how it ended.
+    pub fn run(self) {
+        use dcs_terrain::read::{self, Event};
+        let cache = dcs_terrain::cache::Cache::new(&self.root);
+        let on = &mut |e: Event| {
+            if let Event::Step { name, share } = e {
+                self.tell(true, name, share, Vec::new(), None);
+            }
+        };
+        let result = read::read(&cache, &self.theatre, &self.dir, read::DEFAULT_STEP, on);
+        // Also after an error: some of it may be new.
+        self.state.forget_map(&self.theatre);
+        match result {
+            Ok(problems) => self.tell(false, "", 1.0, problems, None),
+            Err(e) => self.tell(false, "", 1.0, Vec::new(), Some(e.to_string())),
         }
-    };
-    let dir =
-        read::terrain_dir(dcs.as_deref().map(Path::new), &theatre).map_err(|e| e.to_string())?;
-    let cache = dcs_terrain::cache::Cache::new(root);
-    let result = read::read(&cache, &theatre, &dir, read::DEFAULT_STEP, &mut |e| {
-        if let Event::Step { name, share } = e {
-            progress(name, share);
+    }
+
+    fn tell(
+        &self,
+        running: bool,
+        text: &str,
+        share: f64,
+        problems: Vec<String>,
+        error: Option<String>,
+    ) {
+        let view = MapReadView {
+            theatre: self.theatre.clone(),
+            running,
+            text: text.to_owned(),
+            share,
+            problems,
+            error,
+        };
+        *self
+            .state
+            .map_read
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(view.clone());
+        if let Some(f) = self.state.on_map_read.get() {
+            f(&view);
         }
-    });
-    // Also after an error: some of it may be new.
-    state.forget_map(&theatre);
-    result.map_err(|e| e.to_string())
+        // Last: from here on another map can be read.
+        if !running {
+            self.ended.store(true, Ordering::SeqCst);
+            self.state.reading.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for MapRead {
+    /// Not run to the end (a panic): the next one may start.
+    fn drop(&mut self) {
+        if !self.ended.load(Ordering::SeqCst) {
+            let error = "reading stopped (internal error)".to_owned();
+            self.tell(false, "", 1.0, Vec::new(), Some(error));
+        }
+    }
+}
+
+/// The map being read, or read last.
+pub fn map_read(state: &AppState) -> Option<MapReadView> {
+    state
+        .map_read
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// The maps in the DCS install (`dcs`, or the registry's); none without one.
+pub fn installed_maps(dcs: Option<String>) -> Vec<String> {
+    dcs_terrain::read::dcs_install(dcs.as_deref().map(Path::new))
+        .and_then(|d| dcs_terrain::landscape::installed(&d))
+        .unwrap_or_default()
 }
 
 pub fn terrain_height(

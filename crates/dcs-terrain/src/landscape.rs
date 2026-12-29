@@ -160,6 +160,18 @@ pub fn terrain_dir(dcs: &Path, theatre: &str) -> Result<PathBuf> {
     )))
 }
 
+/// The theatre ids of the maps in a DCS install, sorted.
+pub fn installed(dcs: &Path) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for e in std::fs::read_dir(dcs.join("Mods").join("terrains"))? {
+        if let Ok(text) = std::fs::read(e?.path().join("entry.lua")) {
+            ids.extend(declared_id(&String::from_utf8_lossy(&text)));
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 /// The value of `['id'] = "..."` in an `entry.lua`.
 fn declared_id(text: &str) -> Option<String> {
     text.lines().find_map(|l| {

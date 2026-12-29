@@ -76,7 +76,7 @@ files. The editor now shows a coarse map with all airfields.
 In the editor: **Read map** (toolbar, beside the map's name). The editor offers
 it by itself for a map that is not read yet, and again when a DCS update has
 changed the map. You can go on working meanwhile; the map shows the new data
-when it is done. On the command line:
+when it is done. An LLM can do it too ([MCP](mcp.md)). On the command line:
 
 ```
 dcsm terrain read Caucasus

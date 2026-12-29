@@ -109,7 +109,7 @@ already. Some hints:
 | Area | Tools |
 |---|---|
 | Mission | open, new (an empty one: say its name, folder and map), summary (all groups with positions), one group in full, countries |
-| Map | airbases, an airbase's runways and parking spots (free or taken, fits or not), terrain height and surface, coordinate conversion |
+| Map | read a map's data from your DCS install and tell which maps need it, airbases, an airbase's runways and parking spots (free or taken, fits or not), terrain height and surface, coordinate conversion |
 | Groups | new group (any number of units, in the air, on the ground or parked), move, copy, delete, change properties (name, hidden, late activation, uncontrolled, radio) |
 | Units | add, move, remove, change name, skill, heading, type |
 | Routes | add, change and delete waypoints; waypoint options (ROE, alarm state, formation, ...); start type and parking |

@@ -201,7 +201,7 @@ export function App() {
   // The map's files in the DCS install: whether they are read, or changed.
   const [mapState, setMapState] = useState<api.MapState | null>(null);
   const [mapVersion, setMapVersion] = useState(0);
-  const [reading, setReading] = useState<{ theatre: string; text: string; share: number } | null>(null);
+  const [reading, setReading] = useState<api.MapRead | null>(null);
   // Maps not to offer again until the next start.
   const [notNow, setNotNow] = useState<string[]>([]);
   useEffect(() => {
@@ -215,16 +215,29 @@ export function App() {
       cancelled = true;
     };
   }, [theatre, mapVersion]);
+  const theatreRef = useRef(theatre);
+  theatreRef.current = theatre;
+  // A map being read, by the button or by an LLM.
   useEffect(() => {
-    const unlisten = listen<[string, number]>("read-map", ({ payload: [text, share] }) =>
-      setReading((r) => r && { ...r, text, share }),
-    );
+    const unlisten = listen<api.MapRead>("read-map", async ({ payload: r }) => {
+      if (r.running) return setReading(r);
+      if (r.error) setError(`Reading ${r.theatre}: ${r.error}`);
+      else if (r.problems.length) setError(`${r.theatre}: not everything could be read. ${r.problems.join("; ")}`);
+      else setNotice(`${r.theatre} was read from DCS`);
+      // Also after an error: some of it may be new.
+      if (theatreRef.current === r.theatre) {
+        await api.terrainInfo(r.theatre).then(
+          (t) => theatreRef.current === r.theatre && setTerrain(t),
+          (e) => setError(String(e)),
+        );
+      }
+      setMapVersion((v) => v + 1);
+      setReading(null);
+    });
     return () => {
       unlisten.then((f) => f());
     };
   }, []);
-  const theatreRef = useRef(theatre);
-  theatreRef.current = theatre;
   const readMap = useCallback(async () => {
     let dcs = localStorage.getItem(DCS_FOLDER);
     if (mapState === "no_dcs") {
@@ -232,24 +245,12 @@ export function App() {
       if (typeof picked !== "string") return;
       dcs = picked;
     }
-    setReading({ theatre, text: "", share: 0 });
     try {
-      const problems = await api.readMap(theatre, dcs);
+      await api.readMap(theatre, dcs);
       if (dcs) localStorage.setItem(DCS_FOLDER, dcs);
-      if (problems.length) setError(`${theatre}: not everything could be read. ${problems.join("; ")}`);
-      else setNotice(`${theatre} was read from DCS`);
     } catch (e) {
       setError(`Reading ${theatre}: ${e}`);
     }
-    // Also after an error: some of it may be new.
-    if (theatreRef.current === theatre) {
-      await api.terrainInfo(theatre).then(
-        (t) => theatreRef.current === theatre && setTerrain(t),
-        (e) => setError(String(e)),
-      );
-    }
-    setMapVersion((v) => v + 1);
-    setReading(null);
   }, [theatre, mapState]);
 
   const missionRef = useRef<Mission | null>(null);

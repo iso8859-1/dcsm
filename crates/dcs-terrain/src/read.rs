@@ -278,7 +278,13 @@ pub fn read(
     let files = fingerprint(terrain, &sources(terrain)?)?;
     let old = match Stamp::load(&dir)? {
         Some(s) => s,
-        None => Stamp::guess(cache, theatre, &dir)?,
+        None => {
+            // Stored without files, so that a first read that is interrupted
+            // is not taken for an old one that ended.
+            let s = Stamp::guess(cache, theatre, &dir)?;
+            s.store(&dir)?;
+            s
+        }
     };
     let changed = old.files != files || old.version != VERSION;
     let tiles = export::plan_tiles(&ov, step, export::tile_size(step));
@@ -336,6 +342,13 @@ pub fn read(
     part(0, "map objects", on, &mut || {
         let (text, own) = objects(cache, theatre, terrain, old.trees)?;
         trees = own;
+        if own != old.trees {
+            Stamp {
+                trees: own,
+                ..old.clone()
+            }
+            .store(&dir)?;
+        }
         Ok(text)
     });
     part(1, "airfields", on, &mut || {
@@ -516,6 +529,44 @@ mod tests {
         exported_trees(&dir).unwrap();
         let s = Stamp::load(&dir).unwrap().unwrap();
         assert!(!s.trees && !s.grids.contains("a.grid") && s.grids.contains("b.grid"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_first_read_is_unread() {
+        let root = std::env::temp_dir().join(format!("dcsm-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let terrain = root.join("dcs");
+        std::fs::create_dir_all(terrain.join("Surface")).unwrap();
+        std::fs::write(terrain.join("Surface").join("a.surface5"), b"damaged").unwrap();
+        let cache = Cache::new(root.join("cache"));
+        let dir = cache.dir("Test").unwrap();
+        std::fs::create_dir_all(dir.join("grids")).unwrap();
+        let overview = Grid {
+            spec: GridSpec {
+                x0: 0.0,
+                z0: 0.0,
+                step: 1000.0,
+                nx: 2,
+                nz: 2,
+            },
+            heights: vec![10.0; 4],
+            surface: vec![1; 4],
+        };
+        let bytes = crate::cache::encode_grid(&overview).unwrap();
+        std::fs::write(dir.join("grids/overview.grid"), bytes).unwrap();
+        let state = || super::state(&cache, "Test", &terrain).unwrap();
+        // Looks at the state at each step, as if it ended there.
+        let mut steps = 0;
+        let result = read(&cache, "Test", &terrain, 100.0, &mut |e| {
+            if let Event::Step { .. } = e {
+                std::fs::write(dir.join(crate::cache::AIRFIELDS), b"").unwrap();
+                assert_eq!(state(), State::Unread);
+                steps += 1;
+            }
+        });
+        assert!(result.is_err() && steps == 4);
+        assert_eq!(state(), State::Unread);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
