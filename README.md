@@ -279,6 +279,12 @@ smoothed out. `dcsm terrain missions <map> --los` makes a mission that asks
 DCS's own `land.isVisible` along lines from a few hilltops; `dcsm terrain
 import` then prints how well each curvature model agrees with it.
 
+## Threat ranges
+
+"Threats" in the editor draws the engagement and detection ranges of air
+defences and ships, as circles on the map and domes in the 3D view. See
+[the editor's guide](docs/editor.md#threat-ranges).
+
 ## Terrain data
 
 `dcsm terrain read Caucasus` reads heights, roads and railways, forests

@@ -18,6 +18,7 @@ import {
 } from "./api";
 import * as api from "./api";
 import type { LosParams, Overlay } from "./los";
+import { DOME, Glass, THREAT_COLORS, domesOf, ring, threatsOf, type Threat, type ThreatSettings } from "./threats";
 import { DRAG_TOOLS, POINT_TOOLS, dragged, make, type Handle, type Point, type Tool, type Values } from "./drawings";
 import { useDrawingLayers, type DrawingItem } from "./drawingLayers";
 import { View3dPanel } from "./View3dPanel";
@@ -33,6 +34,7 @@ const VIEW = new OrthographicView({ id: "map", flipY: false, controller: true })
 /// In the 3D view: markers and texts, lines, and flat shapes on the ground.
 const MARKS = [new OnGround({ closer: 0.03, marker: true })];
 const LINES = [new OnGround({ closer: 0.01, marker: false })];
+const GLASS = [new Glass()];
 
 /// Sizes to draw units with where DCS's are not known: width, length,
 /// height in metres.
@@ -251,6 +253,9 @@ export function MapView(props: {
   onPlace: (east: number, north: number, at: { airbase: Airbase; stand: Stand } | null) => void;
   /// Line of sight overlay, coarse to fine.
   los: { params: LosParams; images: Overlay[] } | null;
+  /// Threat ranges to show around the units, if any.
+  threats: ThreatSettings | null;
+  onThreatCount: (n: number) => void;
   /// Picking the line of sight point: the next click.
   losPick: boolean;
   onLosPick: (east: number, north: number) => void;
@@ -473,6 +478,10 @@ export function MapView(props: {
     () => groups.flatMap((group) => group.units.map((unit) => ({ group, unit }))),
     [groups],
   );
+  const threats = useMemo<Threat[]>(() => (props.threats ? threatsOf(groups, props.threats) : []), [groups, props.threats]);
+  const domes = useMemo(() => (is3d ? domesOf(threats) : []), [is3d, threats]);
+  const tellThreats = props.onThreatCount;
+  useEffect(() => tellThreats(threats.length), [threats.length, tellThreats]);
   const waypoints = useMemo<WaypointPoint[]>(
     () => (selected ? selected.route.map((point, index) => ({ point, index })) : []),
     [selected],
@@ -766,6 +775,42 @@ export function MapView(props: {
         updateTriggers: { getPosition: heights, getColor: selectedFile },
       }),
     v3d.forests,
+    is3d &&
+      new SimpleMeshLayer<Threat>({
+        id: "threat-domes",
+        data: domes,
+        mesh: DOME as never,
+        getPosition: (d) => pos(d.east, d.north),
+        getScale: (d) => [d.radius, d.radius, d.height * stretch],
+        getColor: (d) => [...THREAT_COLORS[d.kind], d.kind === "detect" ? 95 : 120],
+        extensions: GLASS,
+        // From inside as well.
+        parameters: { cullMode: "none", depthWriteEnabled: false },
+        updateTriggers: { getPosition: heights, getScale: stretch },
+      }),
+    is3d
+      ? new PathLayer<Threat>({
+          id: "threat-rings",
+          data: threats,
+          ...lines,
+          getPath: (d) => ring(d).map((p) => pos(p[0], p[1])),
+          getWidth: 2,
+          widthUnits: "pixels",
+          getColor: (d) => [...THREAT_COLORS[d.kind], 230],
+          updateTriggers: { getPath: heights },
+        })
+      : new ScatterplotLayer<Threat>({
+          id: "threat-circles",
+          data: threats,
+          getPosition: (d) => [d.east, d.north],
+          getRadius: (d) => d.radius,
+          radiusUnits: "common",
+          getFillColor: (d) => [...THREAT_COLORS[d.kind], d.kind === "detect" ? 4 : 10],
+          stroked: true,
+          getLineColor: (d) => [...THREAT_COLORS[d.kind], 230],
+          lineWidthUnits: "pixels",
+          getLineWidth: 1.75,
+        }),
     // From aircraft in the air down to the ground.
     is3d &&
       new PathLayer<UnitPoint>({

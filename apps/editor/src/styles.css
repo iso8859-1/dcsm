@@ -180,6 +180,12 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 .los-legend { padding-left: 86px; }
 .los-legend i { width: 12px; height: 12px; border-radius: 2px; opacity: 0.8; }
 .los-legend i:last-of-type { margin-left: 8px; }
+.threat-panel.beside { left: 306px; }
+.threat-panel .label { flex-basis: 60px; }
+.threat-panel input[type="range"] { flex: 1; min-width: 0; }
+.threat-percent { width: 34px; text-align: right; }
+.threat-kinds i { display: inline-block; width: 12px; height: 12px; margin-left: 6px; border-radius: 50%; vertical-align: -2px; }
+.threat-kinds > span { display: block; margin: 2px 0; }
 .los-buttons { display: flex; gap: 4px; margin-top: 6px; }
 .los-panel .note.small { font-size: 11px; margin: 6px 0 0; }
 .map-view { position: absolute; inset: 0; }

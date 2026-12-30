@@ -290,6 +290,27 @@ Hills come from the map's heights on a 100 m grid, so very narrow ridges are
 smoothed out. DCS itself treats
 the earth as flat for line of sight, which is the default here too.
 
+## Threat ranges
+
+**Threats** (toolbar) draws how far air defences and ships reach: the maximum
+engagement range in red, the detection range in yellow, for red, blue or both
+sides. The slider shows the ranges at a percentage, as real shots come from
+closer than the maximum. The editor remembers the choice.
+
+In the [3D view](#the-3d-view) they are domes, as high as the ceiling of the
+missile, gun or radar (20 km where it is not known, as for most ships), but
+no higher than the range shown. The shape between the ring and the top is
+schematic. Domes of nearly the same size and place are drawn once.
+
+Launchers of a group close together share one circle. Hills and forests are
+not taken into account: use the line of sight for that. Aircraft, static
+objects, neutral units and air defences of mods other than Currenthill's have
+no circles. A group's units count from the start of the mission, also with
+late activation.
+
+The ranges are DCS's own values, in `apps/editor/src/threats.json`, made by
+the threat guide's `ranges.py`; make it again after a DCS update.
+
 ## Keyboard
 
 | Keys | |

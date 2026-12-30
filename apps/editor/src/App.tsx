@@ -14,6 +14,8 @@ import { TriggersPanel } from "./TriggersPanel";
 import { TemplatesPanel, type TemplatePlacing } from "./TemplatesPanel";
 import { LosPanel } from "./LosPanel";
 import * as los from "./los";
+import { ThreatPanel } from "./ThreatPanel";
+import { loadThreats, saveThreats, type ThreatSettings } from "./threats";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
 import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
 import { DCS_FOLDER } from "./drawingFiles";
@@ -628,6 +630,16 @@ export function App() {
     [mission, selectedFile],
   );
 
+  // Threat ranges around the units.
+  const [threatsOpen, setThreatsOpen] = useState(false);
+  const [threats, setThreats] = useState(loadThreats);
+  const [threatCount, setThreatCount] = useState(0);
+  const changeThreats = (p: Partial<ThreatSettings>) => {
+    const next = { ...threats, ...p };
+    setThreats(next);
+    saveThreats(next);
+  };
+
   // Line of sight: settings, the computed viewshed and its overlay image.
   const [losOpen, setLosOpen] = useState(false);
   const [losPick, setLosPick] = useState(false);
@@ -1215,6 +1227,13 @@ export function App() {
         >
           Line of sight
         </button>
+        <button
+          className={threatsOpen ? "active" : undefined}
+          onClick={() => setThreatsOpen(!threatsOpen)}
+          title="How far air defences and ships see and shoot"
+        >
+          Threats
+        </button>
         <label title="Roads and railways (from dcsm terrain read)">
           <input
             type="checkbox"
@@ -1592,6 +1611,8 @@ export function App() {
           parkingPick={parkingPick && selectedGroup != null}
           onParkingPicked={() => setParkingPick(false)}
           los={losOpen ? losView : null}
+          threats={threatsOpen ? threats : null}
+          onThreatCount={setThreatCount}
           losPick={losPick}
           onLosPick={(e, n) => losAt(e, n)}
           showContours={showContours}
@@ -1599,6 +1620,15 @@ export function App() {
           stand={stand}
           onStand={(east, north, eye) => setStand({ east, north, eye })}
         />
+        {threatsOpen && (
+          <ThreatPanel
+            settings={threats}
+            onChange={changeThreats}
+            count={threatCount}
+            beside={losOpen}
+            onClose={() => setThreatsOpen(false)}
+          />
+        )}
         {losOpen && (
           <LosPanel
             params={losParams}
