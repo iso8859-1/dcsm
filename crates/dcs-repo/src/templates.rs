@@ -277,4 +277,17 @@ mod tests {
             format!("{}.lua", sanitize("SA-6 site"))
         );
     }
+
+    /// The templates that come with the editor (`templates/`).
+    #[test]
+    fn shipped_templates() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates");
+        let all = in_dir(&dir);
+        assert!(!all.is_empty());
+        for (path, t) in all {
+            let t = t.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(path.file_name().unwrap(), &*file_name(&t.name));
+            assert!(t.unit_count() > 1, "{}", t.name);
+        }
+    }
 }

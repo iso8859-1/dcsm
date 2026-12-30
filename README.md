@@ -162,6 +162,9 @@ through git and kept when a `.miz` is imported again) or to your library
 (`%LOCALAPPDATA%\dcsm\templates`, for all missions). Copy templates between
 the two with one click.
 
+Ready-made SAM sites are in [`templates/`](templates/README.md): copy them to
+the library.
+
 To place one, choose the side and country and press Place: the template
 follows the pointer on the map, the mouse wheel turns it around its first
 unit (15° a step, with Shift 5°; unit headings turn too), a click places it
