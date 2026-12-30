@@ -1001,9 +1001,24 @@ export function App() {
     }
   }, [refreshGit, showReopened]);
 
+  // Measuring distances: not together with other uses of a click on the map.
+  const [measuring, setMeasuring] = useState(false);
+  const picking = !!(placing || templatePlacing || parkingPick || losPick || drawTool);
+  useEffect(() => {
+    if (picking) setMeasuring(false);
+  }, [picking]);
+  const toggleMeasuring = useCallback(() => {
+    setDrawTool(null);
+    setPlacing(null);
+    setTemplatePlacing(null);
+    setParkingPick(false);
+    setLosPick(false);
+    setMeasuring((x) => !x);
+  }, []);
+
   // Keyboard: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, Ctrl+S save; Delete
   // removes the selected waypoint, or else the selected unit; Insert adds a
-  // unit to the selected group.
+  // unit to the selected group; M measures.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Esc cancels picking on the map even from a list or field.
@@ -1015,7 +1030,9 @@ export function App() {
         setLosPick(false);
         return;
       }
+      if (e.key === "Escape" && measuring) return setMeasuring(false);
       if (["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
+      if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) return toggleMeasuring();
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         if (selectedDrawing) {
@@ -1061,7 +1078,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick, losPick, drawTool, selectedDrawing, drawingChoice, editDrawings]);
+  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick, losPick, drawTool, selectedDrawing, drawingChoice, editDrawings, measuring, toggleMeasuring]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -1233,6 +1250,13 @@ export function App() {
           title="How far air defences and ships see and shoot"
         >
           Threats
+        </button>
+        <button
+          className={measuring ? "active" : undefined}
+          onClick={toggleMeasuring}
+          title="Measure distances in nautical miles and kilometres (M): click the start, then the end; Esc closes"
+        >
+          Measure
         </button>
         <label title="Roads and railways (from dcsm terrain read)">
           <input
@@ -1613,6 +1637,7 @@ export function App() {
           los={losOpen ? losView : null}
           threats={threatsOpen ? threats : null}
           onThreatCount={setThreatCount}
+          measuring={measuring}
           losPick={losPick}
           onLosPick={(e, n) => losAt(e, n)}
           showContours={showContours}

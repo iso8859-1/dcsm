@@ -290,6 +290,14 @@ Hills come from the map's heights on a 100 m grid, so very narrow ridges are
 smoothed out. DCS itself treats
 the earth as flat for line of sight, which is the default here too.
 
+## Measuring distances
+
+**Measure** (toolbar) or the M key: click the start, then the end. The line
+shows the distance in nautical miles and kilometres, over the ground, without
+height. On a unit or waypoint it starts or ends exactly there. The next click
+starts a new line; dragging still moves the map. Esc or M closes the tool. It
+works in the 3D view too.
+
 ## Threat ranges
 
 **Threats** (toolbar) draws how far air defences and ships reach: the maximum
@@ -326,4 +334,5 @@ the threat guide's `ranges.py`; make it again after a DCS update.
 | Shift+drag first unit | Move the group with its whole route |
 | Ctrl+drag first unit | Move the first unit alone |
 | W A S D, arrow keys, Q, E (3D view) | Fly (Shift: fast) |
+| M | Measure distances, on or off |
 | Mouse wheel while placing a template | Turn it (Shift: 5° steps) |

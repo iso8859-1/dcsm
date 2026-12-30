@@ -100,6 +100,20 @@ function placeLabels(candidates: Label[], zoom: number): Label[] {
   return placed;
 }
 
+/// A distance being measured: `done` once its end is set.
+interface Measure {
+  from: [number, number];
+  to: [number, number];
+  done: boolean;
+}
+
+/// "5.40 nm · 10.0 km", below a kilometre or mile to three places.
+function distanceText({ from, to }: Measure): string {
+  const metres = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  const text = (v: number) => v.toFixed(v < 1 ? 3 : v < 10 ? 2 : v < 1000 ? 1 : 0);
+  return `${text(metres / 1852)} nm · ${text(metres / 1000)} km`;
+}
+
 interface UnitPoint {
   group: Group;
   unit: Unit;
@@ -256,6 +270,8 @@ export function MapView(props: {
   /// Threat ranges to show around the units, if any.
   threats: ThreatSettings | null;
   onThreatCount: (n: number) => void;
+  /// Measuring distances: clicks set the ends.
+  measuring: boolean;
   /// Picking the line of sight point: the next click.
   losPick: boolean;
   onLosPick: (east: number, north: number) => void;
@@ -306,6 +322,11 @@ export function MapView(props: {
   const [hoverDraggable, setHoverDraggable] = useState(false);
   // The pointer on the map, for the template preview.
   const [pointer, setPointer] = useState<[number, number] | null>(null);
+  // Measuring distances: a click starts one, the next ends it.
+  const [measure, setMeasure] = useState<Measure | null>(null);
+  const { measuring } = props;
+  const measures = useMemo(() => (measure ? [measure] : []), [measure]);
+  useEffect(() => setMeasure(null), [theatre, measuring]);
   // A drawing being dragged, whole or by a handle.
   const [drawDrag, setDrawDrag] = useState<DrawDrag | null>(null);
   const drawDragRef = useRef<DrawDrag | null>(null);
@@ -1084,6 +1105,51 @@ export function MapView(props: {
         pickable: false,
       }),
     ...drawn.above,
+    ...[true, false].map(
+      (under) =>
+        new PathLayer<Measure>({
+          id: under ? "measure-under" : "measure",
+          data: measures,
+          ...lines,
+          getPath: (d) => drape([d.from, d.to]),
+          getWidth: under ? 5 : 2,
+          widthUnits: "pixels",
+          capRounded: true,
+          getColor: under ? [255, 255, 255, 220] : [150, 20, 170],
+          updateTriggers: { getPath: heights },
+        }),
+    ),
+    new ScatterplotLayer<[number, number]>({
+      id: "measure-ends",
+      data: measure ? [measure.from, measure.to] : [],
+      ...marks,
+      getPosition: (d) => pos(d[0], d[1]),
+      getRadius: 4,
+      radiusUnits: "pixels",
+      getFillColor: [150, 20, 170],
+      stroked: true,
+      getLineColor: [255, 255, 255],
+      lineWidthUnits: "pixels",
+      getLineWidth: 1.5,
+      updateTriggers: { getPosition: heights },
+    }),
+    new TextLayer<Measure>({
+      id: "measure-text",
+      data: measures,
+      ...texts,
+      getPosition: (d) => pos(d.to[0], d.to[1]),
+      getText: distanceText,
+      characterSet: "auto",
+      getSize: 14,
+      getColor: [255, 255, 255],
+      getPixelOffset: [0, -22],
+      fontWeight: 700,
+      background: true,
+      getBackgroundColor: [110, 15, 125, 235],
+      backgroundPadding: [6, 3],
+      fontFamily: "Segoe UI, system-ui, sans-serif",
+      updateTriggers: { getPosition: heights },
+    }),
   ];
 
   /// What is under the pointer, by layer.
@@ -1133,12 +1199,20 @@ export function MapView(props: {
     return v3d.hidden([e, n, z], info.x, info.y) ? { ...next, object: undefined, layer: null } : next;
   };
 
+  /// Where to measure from or to: exactly at a unit or waypoint, if on one.
+  const measurePoint = (info: PickingInfo): [number, number] => {
+    const p = picked(info);
+    if (p?.kind === "unit") return [p.u.unit.east, p.u.unit.north];
+    if (p?.kind === "waypoint") return [p.w.point.east, p.w.point.north];
+    return [info.coordinate![0], info.coordinate![1]];
+  };
+
   const isSelectedDrawing = (at: api.DrawingAt) =>
     props.selectedDrawing?.layer === at.layer && props.selectedDrawing.index === at.index;
 
   const draggable = (info: PickingInfo) => {
     const p = picked(info);
-    if (!p || props.drawTool) return false;
+    if (!p || props.drawTool || measuring) return false;
     if (p.kind === "drawHandle") return true;
     if (p.kind === "drawing") return isSelectedDrawing(p.at);
     if (p.kind === "unit") return !p.u.group.locked || parkedUnit(p.u.group, p.u.unit);
@@ -1149,7 +1223,7 @@ export function MapView(props: {
 
   const tooltip = (raw: PickingInfo) => {
     const info = real(raw);
-    if (dragRef.current || drawDragRef.current || props.drawTool) return null;
+    if (dragRef.current || drawDragRef.current || props.drawTool || measuring) return null;
     if (info.layer?.id === "map-objects" && info.object) {
       const o = info.object as api.MapObject;
       return `${isBridge(o.type) ? "Bridge: " : ""}${o.type}\nMap object ${o.id} · ${o.life} hit points`;
@@ -1244,12 +1318,13 @@ export function MapView(props: {
       layers={layers}
       getTooltip={tooltip}
       getCursor={({ isDragging }) =>
-        props.drawTool ? "crosshair" : drag || drawDrag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing || props.losPick || standPick ? "crosshair" : "default"
+        props.drawTool || measuring ? "crosshair" : drag || drawDrag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing || props.losPick || standPick ? "crosshair" : "default"
       }
       onHover={(raw) => {
         const info = real(raw);
         setHoverDraggable(draggable(info));
         if (props.ghost || props.drawTool) setPointer(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
+        if (measure && !measure.done && info.coordinate) setMeasure({ ...measure, to: [info.coordinate[0], info.coordinate[1]] });
         props.onHover(info.coordinate ? [info.coordinate[0], info.coordinate[1]] : null);
       }}
       onClick={(raw, event) => {
@@ -1259,6 +1334,11 @@ export function MapView(props: {
           setStandPick(false);
           if (info.coordinate) props.onStand(info.coordinate[0], info.coordinate[1], settings3d.eye);
           return;
+        }
+        if (measuring) {
+          if (!info.coordinate) return;
+          const at = measurePoint(info);
+          return setMeasure(measure && !measure.done ? { ...measure, to: at, done: true } : { from: at, to: at, done: false });
         }
         if (props.drawTool) {
           if (!info.coordinate || DRAG_TOOLS.includes(props.drawTool)) return;
@@ -1337,7 +1417,7 @@ export function MapView(props: {
           return;
         }
         const p = picked(info);
-        if (!p || !info.coordinate) return;
+        if (!p || !info.coordinate || measuring) return;
         const start: [number, number] = [info.coordinate[0], info.coordinate[1]];
         if (p.kind === "drawHandle" || p.kind === "drawing") {
           const at = props.selectedDrawing;
