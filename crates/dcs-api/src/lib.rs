@@ -17,6 +17,7 @@ pub mod git;
 pub mod options;
 pub mod render;
 pub mod view3d;
+pub mod zones;
 
 pub use dcs_repo::triggers;
 pub use drawings::{
@@ -28,6 +29,7 @@ pub use exports::{
 };
 
 pub use view3d::{View3d, open_3d};
+pub use zones::{ZoneOp, ZoneValues, ZonesView, edit_zones, mission_zones};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -397,6 +399,7 @@ pub struct WaypointView {
 
 #[derive(Serialize, Debug)]
 pub struct UnitView {
+    pub id: i64,
     pub name: String,
     #[serde(rename = "type")]
     pub type_name: String,
@@ -530,6 +533,7 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
             .units
             .iter()
             .map(|u| UnitView {
+                id: u.unit_id,
                 name: u.name.clone(),
                 type_name: u.type_name.clone(),
                 east: u.y,

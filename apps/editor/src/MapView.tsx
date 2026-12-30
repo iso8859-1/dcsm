@@ -21,6 +21,7 @@ import type { LosParams, Overlay } from "./los";
 import { DOME, Glass, THREAT_COLORS, domesOf, ring, threatsOf, type Threat, type ThreatSettings } from "./threats";
 import { DRAG_TOOLS, POINT_TOOLS, dragged, make, type Handle, type Point, type Tool, type Values } from "./drawings";
 import { useDrawingLayers, type DrawingItem } from "./drawingLayers";
+import { isZone } from "./zones";
 import { View3dPanel } from "./View3dPanel";
 import { OnGround, SKY } from "./groundLayer";
 import { BOX, MATERIAL, thingText } from "./things3d";
@@ -32,6 +33,7 @@ export type ViewState = OrthographicViewState & { target: [number, number, numbe
 const VIEW = new OrthographicView({ id: "map", flipY: false, controller: true });
 
 /// In the 3D view: markers and texts, lines, and flat shapes on the ground.
+const NO_POINTS: Point[] = [];
 const MARKS = [new OnGround({ closer: 0.03, marker: true })];
 const LINES = [new OnGround({ closer: 0.01, marker: false })];
 const GLASS = [new Glass()];
@@ -287,6 +289,13 @@ export function MapView(props: {
   selectedVertex: number | null;
   onSelectDrawing: (at: api.DrawingAt | null, vertex: number | null) => void;
   onEditDrawing: (at: api.DrawingAt, values: Values) => Promise<unknown>;
+  /// The trigger zones as a layer of drawings, if shown; a zone is selected
+  /// and changed as a drawing of that layer.
+  zones: api.DrawingsView | null;
+  /// The Zones tab is open.
+  zonesActive: boolean;
+  /// The new drawing gets exactly this many corners.
+  drawCorners: number | null;
   /// Drawing something new, looking like `drawLook`.
   drawTool: Tool | null;
   drawLook: Values;
@@ -339,6 +348,7 @@ export function MapView(props: {
   };
   useEffect(() => updateDraft([]), [props.drawTool]);
   const finishDraft = (points: Point[]) => {
+    if (props.drawCorners && props.drawTool === "polygon" && points.length !== props.drawCorners) return;
     const o = props.drawTool && make(props.drawTool, points, props.drawLook);
     updateDraft([]);
     if (o) props.onDraw(o);
@@ -545,8 +555,12 @@ export function MapView(props: {
       bold: false,
       z: () => unitZ(g, g.units[0]),
     });
+    const zoneLabels = (props.zones?.layers[0].objects ?? [])
+      .filter((o) => o.visible)
+      .map((o): Label => ({ text: o.name, position: [o.mapY, o.mapX], color: [120, 60, 150], dy: 0, bold: props.zonesActive }));
     const candidates: Label[] = [
       ...(selected && selected.units.length > 0 ? [groupLabel(selected)] : []),
+      ...(props.zonesActive ? zoneLabels : []),
       ...airfields.map((a) => ({
         text: a.name,
         position: [a.east, a.north] as [number, number],
@@ -555,12 +569,13 @@ export function MapView(props: {
         bold: true,
       })),
       ...(zoomStep > -8 ? named.filter((g) => g !== selected).map(groupLabel) : []),
+      ...(props.zonesActive ? [] : zoneLabels),
     ];
     if (is3d) return candidates;
     return placeLabels(candidates, zoomStep);
   // `heights`: the labels' own heights come from it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups, airfields, selected, zoomStep, is3d, heights]);
+  }, [groups, airfields, selected, zoomStep, is3d, heights, props.zones, props.zonesActive]);
   // In 3D: those in view that fit, nearest first, a few times a second.
   const [labels3d, setLabels3d] = useState<Label[]>([]);
   const labelTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -575,16 +590,41 @@ export function MapView(props: {
   }, [is3d, labels, viewState, heights]);
   useEffect(() => () => clearTimeout(labelTimer.current), []);
 
+  const changed = useMemo(
+    () =>
+      drawDrag && {
+        at: drawDrag.at,
+        o: { ...drawDrag.o, ...dragged(drawDrag.o, drawDrag.handle, drawDrag.from, drawDrag.to, drawDrag.snap) },
+      },
+    [drawDrag],
+  );
+  const drawGround = is3d
+    ? {
+        at: (p: Point) => pos(p[0], p[1]) as unknown as [number, number, number],
+        drape: (p: Point[]) => drape(p) as unknown as [number, number, number][],
+        version: heights,
+        lines: LINES,
+        marks: MARKS,
+      }
+    : null;
+  const zonesDrawn = useDrawingLayers({
+    prefix: "zone",
+    fixed: true,
+    drawings: props.zones,
+    changed,
+    draft: null,
+    draftPath: NO_POINTS,
+    selected: props.selectedDrawing,
+    selectedVertex: null,
+    active: props.zonesActive,
+    zoom: zoomStep,
+    centre: [viewState.target[0], viewState.target[1]],
+    ground: drawGround,
+  });
   const drawn = useDrawingLayers({
+    prefix: "draw",
     drawings: props.drawings,
-    changed: useMemo(
-      () =>
-        drawDrag && {
-          at: drawDrag.at,
-          o: { ...drawDrag.o, ...dragged(drawDrag.o, drawDrag.handle, drawDrag.from, drawDrag.to, drawDrag.snap) },
-        },
-      [drawDrag],
-    ),
+    changed,
     draft: useMemo(
       () => (props.drawTool && draftPath.length > 1 ? make(props.drawTool, draftPath, props.drawLook) : null),
       [props.drawTool, draftPath, props.drawLook],
@@ -595,16 +635,9 @@ export function MapView(props: {
     active: props.drawingsActive,
     zoom: zoomStep,
     centre: [viewState.target[0], viewState.target[1]],
-    ground: is3d
-      ? {
-          at: (p) => pos(p[0], p[1]) as unknown as [number, number, number],
-          drape: (p) => drape(p) as unknown as [number, number, number][],
-          version: heights,
-          lines: LINES,
-          marks: MARKS,
-        }
-      : null,
+    ground: drawGround,
   });
+  const selectedItem = zonesDrawn.selected ?? drawn.selected;
 
   const selColor = selected ? sideColor(selected.side) : ([0, 0, 0] as [number, number, number]);
   const selectedUnitIndex = selected ? Math.min(props.selectedUnit, selected.units.length - 1) : 0;
@@ -878,6 +911,7 @@ export function MapView(props: {
         getLineColor: [30, 30, 30],
         lineWidthMinPixels: 1.5,
       }),
+    ...zonesDrawn.below,
     ...drawn.below,
     new ScatterplotLayer<StandPoint>({
       id: "stands",
@@ -1104,6 +1138,7 @@ export function MapView(props: {
         getRadius: 5,
         pickable: false,
       }),
+    ...zonesDrawn.above,
     ...drawn.above,
     ...[true, false].map(
       (under) =>
@@ -1160,8 +1195,8 @@ export function MapView(props: {
     if (id === "waypoints") return { kind: "waypoint" as const, w: info.object as WaypointPoint };
     if (id === "insert-handles") return { kind: "insert" as const, h: info.object as InsertHandle };
     if (id === "stands") return { kind: "stand" as const, s: info.object as StandPoint };
-    if (id === "draw-handles") return { kind: "drawHandle" as const, h: info.object as Handle };
-    if (id?.startsWith("draw-") && (info.object as DrawingItem).at)
+    if (id === "draw-handles" || id === "zone-handles") return { kind: "drawHandle" as const, h: info.object as Handle };
+    if ((id?.startsWith("draw-") || id?.startsWith("zone-")) && (info.object as DrawingItem).at)
       return { kind: "drawing" as const, at: (info.object as DrawingItem).at!, o: (info.object as DrawingItem).o };
     return null;
   };
@@ -1231,7 +1266,7 @@ export function MapView(props: {
     if (is3d && info.layer?.id.startsWith("things-")) return thingText(info.layer.props, info.index);
     const p = picked(info);
     if (!p) return null;
-    if (p.kind === "drawing") return `${p.o.name}\n${isSelectedDrawing(p.at) ? "Drag to move it" : `${p.at.layer} layer: click to select`}`;
+    if (p.kind === "drawing") return `${p.o.name}\n${isSelectedDrawing(p.at) ? "Drag to move it" : isZone(p.at) ? "Trigger zone: click to select" : `${p.at.layer} layer: click to select`}`;
     if (p.kind === "drawHandle")
       return p.h.kind === "rotate" ? "Drag to turn (Shift: 15° steps)" : p.h.kind === "insert" ? "Drag to add a corner here" : null;
     if (p.kind === "unit") {
@@ -1351,6 +1386,7 @@ export function MapView(props: {
             if (pts.length > (props.drawTool === "polygon" ? 2 : 1)) finishDraft(pts);
             return;
           }
+          if (pts.length + 1 === props.drawCorners) return finishDraft([...pts, at]);
           return updateDraft([...pts, at]);
         }
         const p = picked(info);
@@ -1372,7 +1408,7 @@ export function MapView(props: {
           if (props.selectedDrawing && p.h.kind === "vertex") props.onSelectDrawing(props.selectedDrawing, p.h.index);
           return;
         }
-        if (props.drawingsActive && !props.losPick && !props.placing && !props.parkingPick && p?.kind !== "unit") {
+        if ((props.drawingsActive || props.zonesActive) && !props.losPick && !props.placing && !props.parkingPick && p?.kind !== "unit") {
           return props.onSelectDrawing(p?.kind === "drawing" ? p.at : null, null);
         }
         if (props.losPick && info.coordinate) return props.onLosPick(info.coordinate[0], info.coordinate[1]);
@@ -1421,9 +1457,9 @@ export function MapView(props: {
         const start: [number, number] = [info.coordinate[0], info.coordinate[1]];
         if (p.kind === "drawHandle" || p.kind === "drawing") {
           const at = props.selectedDrawing;
-          if (!at || !drawn.selected || (p.kind === "drawing" && !isSelectedDrawing(p.at))) return;
+          if (!at || !selectedItem || (p.kind === "drawing" && !isSelectedDrawing(p.at))) return;
           const handle = p.kind === "drawHandle" ? p.h : null;
-          const d = { at, o: drawn.selected, handle, from: start, to: start, snap: false };
+          const d = { at, o: selectedItem, handle, from: start, to: start, snap: false };
           drawDragRef.current = d;
           setDrawDrag(d);
           return;

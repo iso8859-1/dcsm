@@ -200,7 +200,7 @@ function Applied(props: { type: "color" | "range"; value: string; title: string;
   return <input ref={ref} type={props.type} min={0} max={100} defaultValue={props.value} title={props.title} />;
 }
 
-function ColorRow(props: { label: string; value: string | undefined; onApply: (v: string) => void }) {
+export function ColorRow(props: { label: string; value: string | undefined; onApply: (v: string) => void }) {
   const c = parseColor(props.value);
   const hex = "#" + colorString(c).slice(2, 8);
   return (

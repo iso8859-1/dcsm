@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 export type Side = "blue" | "red" | "neutrals" | string;
 
 export interface Unit {
+  id: number;
   name: string;
   type: string;
   east: number;
@@ -124,7 +125,7 @@ export interface DocState {
   dirty: boolean;
   undo: string | null;
   redo: string | null;
-  /// Changes whenever data/mission.lua does (settings, triggers, drawings).
+  /// Changes whenever data/mission.lua does (settings, triggers, drawings, zones).
   mission: string;
 }
 
@@ -656,6 +657,43 @@ export interface DrawingIcon {
   file: string;
   hint: string;
 }
+/// A trigger zone, in map metres (also one linked to a unit).
+export interface Zone {
+  id: number;
+  name: string;
+  shape: "circle" | "quad";
+  east: number;
+  north: number;
+  radius: number;
+  /// A quad's corners: east, north.
+  points: [number, number][];
+  /// Red, green, blue, opacity: 0 to 1.
+  color: [number, number, number, number];
+  hidden: boolean;
+  properties: { key: string; value: string }[];
+  /// The unit it moves with.
+  link: number | null;
+  link_name: string | null;
+  /// Trigger rules and script files that use it.
+  triggers: string[];
+  scripts: string[];
+}
+export interface ZonesView {
+  zones: Zone[];
+  touched: number[];
+  state: DocState;
+}
+export type ZoneValues = Partial<
+  Pick<Zone, "name" | "shape" | "east" | "north" | "radius" | "points" | "color" | "hidden" | "properties">
+>;
+export type ZoneOp =
+  | { op: "add"; values: ZoneValues }
+  | { op: "set"; id: number; values: ZoneValues }
+  | { op: "link"; id: number; unit: number | null }
+  | { op: "delete"; id: number };
+export const missionZones = () => invoke<ZonesView>("mission_zones");
+export const editZones = (label: string, ops: ZoneOp[]) => invoke<ZonesView>("edit_zones", { label, ops });
+
 export const missionDrawings = () => invoke<DrawingsView>("mission_drawings");
 export const editDrawings = (label: string, ops: DrawingOp[]) => invoke<DrawingsView>("edit_drawings", { label, ops });
 export const drawingIcons = (dcs: string | null) => invoke<DrawingIcon[]>("drawing_icons", { dcs });

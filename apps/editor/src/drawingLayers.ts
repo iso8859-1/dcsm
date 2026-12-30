@@ -30,6 +30,10 @@ export interface OnTheGround {
 const seen = ([r, g, b, a]: Color): Color => [r, g, b, Math.max(a, 1)];
 
 export function useDrawingLayers(props: {
+  /// Starts the layers' ids.
+  prefix: "draw" | "zone";
+  /// No corners are added.
+  fixed?: boolean;
   drawings: DrawingsView | null;
   /// A drawing as it looks while dragged.
   changed: { at: DrawingAt; o: Drawing } | null;
@@ -46,7 +50,7 @@ export function useDrawingLayers(props: {
   /// The 3D view: patterns become plain lines there, and areas outlines.
   ground: OnTheGround | null;
 }): { below: Layer[]; above: Layer[]; selected: Drawing | null } {
-  const { drawings, changed, draft, selected, active, ground } = props;
+  const { drawings, changed, draft, selected, active, ground, prefix, fixed } = props;
   const at = ground?.at ?? ((p: Point) => p);
   const drape = ground?.drape ?? ((p: Point[]) => p);
   const version = ground?.version;
@@ -96,18 +100,18 @@ export function useDrawingLayers(props: {
   }, [shapes, mpp, qx, qy, vw, vh, !ground]);
 
   const selectedItem = items.find((i) => same(i.at, selected))?.o ?? null;
-  const grips = useMemo(() => (active && selectedItem ? handles(selectedItem, mpp) : []), [active, selectedItem, mpp]);
+  const grips = useMemo(() => (active && selectedItem ? handles(selectedItem, mpp).filter((h) => !fixed || h.kind !== "insert") : []), [active, selectedItem, mpp, fixed]);
 
   const below: Layer[] = [
     new SolidPolygonLayer<Shape>({
-      id: "draw-fills",
+      id: `${prefix}-fills`,
       data: ground ? [] : fills,
       getPolygon: (d) => d.path,
       getFillColor: (d) => parseColor(d.o.fillColorString),
       pickable: active,
     }),
     new PathLayer<Shape>({
-      id: "draw-lines",
+      id: `${prefix}-lines`,
       data: solid,
       ...line,
       getPath: (d) => drape(d.path),
@@ -118,7 +122,7 @@ export function useDrawingLayers(props: {
       jointRounded: true,
     }),
     new PathLayer<Stroke>({
-      id: "draw-patterns",
+      id: `${prefix}-patterns`,
       data: patterned,
       getPath: (d) => d.path,
       getColor: (d) => d.color,
@@ -127,7 +131,7 @@ export function useDrawingLayers(props: {
     }),
     // Unseen and wider, to click thin lines.
     new PathLayer<Shape>({
-      id: "draw-hits",
+      id: `${prefix}-hits`,
       data: active ? shapes : [],
       ...line,
       getPath: (d) => drape(d.path),
@@ -138,7 +142,7 @@ export function useDrawingLayers(props: {
       pickable: true,
     }),
     new IconLayer<DrawingItem>({
-      id: "draw-icons",
+      id: `${prefix}-icons`,
       data: icons.filter(({ o }) => urls[`${o.file}|${o.colorString}`]),
       ...mark,
       getPosition: ({ o }) => at([o.mapY, o.mapX]),
@@ -149,7 +153,7 @@ export function useDrawingLayers(props: {
       pickable: active,
     }),
     new TextLayer<DrawingItem>({
-      id: "draw-texts",
+      id: `${prefix}-texts`,
       data: texts,
       ...mark,
       getPosition: ({ o }) => at([o.mapY, o.mapX]),
@@ -176,7 +180,7 @@ export function useDrawingLayers(props: {
   const above: Layer[] = [
     // The corners so far, while there is no shape yet.
     new PathLayer<Point[]>({
-      id: "draw-draft",
+      id: `${prefix}-draft`,
       data: props.draftPath.length > 1 ? [props.draftPath] : [],
       ...line,
       getPath: (d) => drape(d),
@@ -186,7 +190,7 @@ export function useDrawingLayers(props: {
       widthUnits: "pixels",
     }),
     new ScatterplotLayer<Handle>({
-      id: "draw-handles",
+      id: `${prefix}-handles`,
       data: grips,
       ...mark,
       billboard: !!ground,

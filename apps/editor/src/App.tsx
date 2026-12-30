@@ -20,6 +20,8 @@ import { PropertiesPanel, type Units } from "./PropertiesPanel";
 import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
 import { DCS_FOLDER } from "./drawingFiles";
 import { DrawingProperties, DrawingsPanel } from "./DrawingsPanel";
+import { ZONES, ZONE_LOOK, isZone, newZone, zoneDrawing, zoneLayer, zoneValues } from "./zones";
+import { ZoneProperties, ZonesPanel, type ZoneTool } from "./ZonesPanel";
 import { DEFAULT_LOOK, extent, look, primitiveOf, withoutVertex, type Tool, type Values } from "./drawings";
 import { NewGroupForm, type NewGroupSpec } from "./NewGroupForm";
 import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef } from "./MapView";
@@ -121,7 +123,7 @@ export function App() {
   const [mission, setMission] = useState<Mission | null>(null);
   const [terrain, setTerrain] = useState<TerrainInfo | null>(null);
   const [sidebar, setSidebar] = useState(sidebarWidth);
-  const [tab, setTab] = useState<"groups" | "mission" | "triggers" | "templates" | "drawings" | "scripts" | "changes">("groups");
+  const [tab, setTab] = useState<"groups" | "mission" | "triggers" | "templates" | "drawings" | "zones" | "scripts" | "changes">("groups");
   // Choosing parking on the map for the selected group.
   const [parkingPick, setParkingPick] = useState(false);
   // Placing a new group: the next click on the map.
@@ -791,11 +793,80 @@ export function App() {
   const showDrawing = (at: api.DrawingAt) => {
     selectDrawing(at, null);
     const o = drawings?.layers.find((l) => l.name === at.layer)?.objects[at.index];
-    if (!o) return;
+    if (o) centreOn(o);
+  };
+  const centreOn = (o: api.Drawing) => {
     const { centre, size } = extent(o);
     // Zoomed in only if it would be tiny.
     const fits = Math.log2(Math.min(window.innerWidth, window.innerHeight) / 3 / Math.max(size, 1000));
     setViewState((v) => ({ target: [...centre, 0], zoom: Math.max(v.zoom, Math.min(fits, -5)) }));
+  };
+
+  // Trigger zones: read again like the drawings; those linked to units also
+  // when groups change.
+  const [zones, setZones] = useState<api.ZonesView | null>(null);
+  const [zonesError, setZonesError] = useState<string | null>(null);
+  const [showZones, setShowZones] = useState(() => localStorage.getItem("dcsm.zones") !== "0");
+  const [zoneChoice, setZoneChoice] = useState<number | null>(null);
+  const [zoneTool, setZoneTool] = useState<ZoneTool | null>(null);
+  const linkedZones = zones?.zones.some((z) => z.link != null) ? mission?.groups : null;
+  useEffect(() => {
+    if (!doc) return setZones(null);
+    let live = true;
+    api.missionZones().then(
+      (z) => {
+        if (!live) return;
+        setZones(z);
+        setZonesError(null);
+      },
+      (e) => live && (setZones(null), setZonesError(String(e))),
+    );
+    return () => {
+      live = false;
+    };
+  }, [doc?.path, doc?.mission, linkedZones]);
+  const selectedZone = zones?.zones.find((z) => z.id === zoneChoice) ?? null;
+  const zoneMap = useMemo(() => zones && zoneLayer(zones.zones, zones.state, zoneChoice), [zones, zoneChoice]);
+  const zoneAt = useMemo<api.DrawingAt | null>(
+    () => (selectedZone && zoneMap ? { layer: ZONES, index: zoneMap.order.indexOf(selectedZone), name: selectedZone.name } : null),
+    [selectedZone, zoneMap],
+  );
+  const selectZone = (id: number | null) => {
+    setZoneChoice(id);
+    if (id == null) return;
+    setSelectedFile(null);
+    setSelectedWaypoint(null);
+  };
+  useEffect(() => {
+    if (selectedFile) setZoneChoice(null);
+  }, [selectedFile]);
+  useEffect(() => {
+    if (tab === "zones") return;
+    setZoneChoice(null);
+    setZoneTool(null);
+  }, [tab]);
+  const editZones = useCallback(async (label: string, ops: api.ZoneOp[]) => {
+    try {
+      const z = await api.editZones(label, ops);
+      setZones(z);
+      setDoc(z.state);
+      setError(null);
+      if (ops[0].op === "add") setZoneChoice(z.touched[0] ?? null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+  const pickZoneTool = (t: ZoneTool | null) => {
+    if (t) {
+      setPlacing(null);
+      setTemplatePlacing(null);
+      setParkingPick(false);
+      setLosPick(false);
+      setZoneChoice(null);
+      setSelectedFile(null);
+      if (!showZones) setShowZones(true);
+    }
+    setZoneTool(t);
   };
 
   const deleteWaypoint = useCallback(() => {
@@ -1003,11 +1074,12 @@ export function App() {
 
   // Measuring distances: not together with other uses of a click on the map.
   const [measuring, setMeasuring] = useState(false);
-  const picking = !!(placing || templatePlacing || parkingPick || losPick || drawTool);
+  const picking = !!(placing || templatePlacing || parkingPick || losPick || drawTool || zoneTool);
   useEffect(() => {
     if (picking) setMeasuring(false);
   }, [picking]);
   const toggleMeasuring = useCallback(() => {
+    setZoneTool(null);
     setDrawTool(null);
     setPlacing(null);
     setTemplatePlacing(null);
@@ -1022,8 +1094,9 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Esc cancels picking on the map even from a list or field.
-      if (e.key === "Escape" && (placing || templatePlacing || parkingPick || losPick || drawTool)) {
+      if (e.key === "Escape" && (placing || templatePlacing || parkingPick || losPick || drawTool || zoneTool)) {
         setDrawTool(null);
+        setZoneTool(null);
         setPlacing(null);
         setTemplatePlacing(null);
         setParkingPick(false);
@@ -1044,6 +1117,7 @@ export function App() {
           setDrawingChoice({ at, vertex: null });
           return void editDrawings(`Remove a corner of ${o.name}`, [{ op: "set", at, values }]);
         }
+        if (selectedZone) return void editZones(`Delete ${selectedZone.name}`, [{ op: "delete", id: selectedZone.id }]);
         if (selectedWaypoint && selectedWaypoint.file === selectedFile) return deleteWaypoint();
         const g = selectedGroup;
         if (!g) return;
@@ -1065,6 +1139,7 @@ export function App() {
         setParkingPick(false);
         setPlacing(null);
         setSelectedWaypoint(null);
+        setZoneChoice(null);
         setDrawingChoice((c) => (c?.vertex != null ? { ...c, vertex: null } : null));
         return;
       }
@@ -1078,7 +1153,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick, losPick, drawTool, selectedDrawing, drawingChoice, editDrawings, measuring, toggleMeasuring]);
+  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick, losPick, drawTool, selectedDrawing, drawingChoice, editDrawings, measuring, toggleMeasuring, zoneTool, selectedZone, editZones]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -1353,6 +1428,9 @@ export function App() {
           <button className={tab === "drawings" ? "active" : undefined} onClick={() => setTab("drawings")}>
             Drawings
           </button>
+          <button className={tab === "zones" ? "active" : undefined} onClick={() => setTab("zones")}>
+            Zones
+          </button>
           <button className={tab === "scripts" ? "active" : undefined} onClick={() => setTab("scripts")}>
             Scripts
           </button>
@@ -1396,6 +1474,23 @@ export function App() {
               localStorage.setItem("dcsm.drawings", on ? "1" : "0");
             }}
             edit={editDrawings}
+          />
+        ) : tab === "zones" ? (
+          <ZonesPanel
+            zones={zones}
+            error={zonesError}
+            selected={zoneChoice}
+            onShow={(z) => {
+              selectZone(z.id);
+              centreOn(zoneDrawing(z));
+            }}
+            tool={zoneTool}
+            onTool={pickZoneTool}
+            shown={showZones}
+            onShown={(on) => {
+              setShowZones(on);
+              localStorage.setItem("dcsm.zones", on ? "1" : "0");
+            }}
           />
         ) : tab === "scripts" ? (
           <ScriptsPanel
@@ -1621,13 +1716,28 @@ export function App() {
           ghost={templatePlacing ? { groups: templatePlacing.groups, side: templatePlacing.side, turn: templateTurn } : null}
           drawings={showDrawings && mission?.theatre === theatre ? drawings : null}
           drawingsActive={tab === "drawings"}
-          selectedDrawing={selectedDrawing?.at ?? null}
+          zones={showZones && mission?.theatre === theatre ? (zoneMap?.view ?? null) : null}
+          zonesActive={tab === "zones"}
+          selectedDrawing={zoneAt ?? selectedDrawing?.at ?? null}
           selectedVertex={drawingChoice?.vertex ?? null}
-          onSelectDrawing={selectDrawing}
-          onEditDrawing={(at, values) => editDrawings(`Change ${at.name}`, [{ op: "set", at, values }])}
-          drawTool={mission?.theatre === theatre ? drawTool : null}
-          drawLook={drawLook}
+          onSelectDrawing={(at, vertex) => {
+            if (tab === "zones") selectZone(at && isZone(at) ? (zoneMap?.order[at.index]?.id ?? null) : null);
+            else selectDrawing(at, vertex);
+          }}
+          onEditDrawing={(at, values) => {
+            const z = isZone(at) ? zoneMap?.order[at.index] : null;
+            return z
+              ? editZones(`Change ${z.name}`, [{ op: "set", id: z.id, values: zoneValues(zoneDrawing(z), values) }])
+              : editDrawings(`Change ${at.name}`, [{ op: "set", at, values }]);
+          }}
+          drawTool={mission?.theatre === theatre ? (zoneTool ?? drawTool) : null}
+          drawCorners={zoneTool ? 4 : null}
+          drawLook={zoneTool ? ZONE_LOOK : drawLook}
           onDraw={(object) => {
+            if (zoneTool) {
+              setZoneTool(null);
+              return void editZones("New zone", [{ op: "add", values: newZone(object) }]);
+            }
             setDrawTool(null);
             editDrawings("New drawing", [{ op: "add", layer: drawLayer, object }]);
           }}
@@ -1684,7 +1794,7 @@ export function App() {
           </div>
         )}
       </main>
-      {(selectedGroup || selectedDrawing) && (
+      {(selectedGroup || selectedDrawing || selectedZone) && (
         <Splitter
           side="right"
           min={PROPS_MIN}
@@ -1693,6 +1803,11 @@ export function App() {
           onResize={setPropsWidth}
           onDone={(w) => localStorage.setItem(PROPS_WIDTH, String(w))}
         />
+      )}
+      {selectedZone && !selectedGroup && (
+        <section className="props-panel" style={{ width: propsWidth }}>
+          <ZoneProperties zone={selectedZone} groups={mission?.groups ?? []} edit={editZones} onError={setError} />
+        </section>
       )}
       {selectedDrawing && !selectedGroup && (
         <section className="props-panel" style={{ width: propsWidth }}>

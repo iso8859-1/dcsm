@@ -368,3 +368,10 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
 .exports p, .exports li { overflow-wrap: anywhere; }
 .exports ol { margin: 0; padding-left: 20px; }
 .exports li { margin-bottom: 8px; }
+
+.draw-tools.two { grid-template-columns: repeat(2, 1fr); }
+.zone-props select { flex: 1; min-width: 0; }
+.zone-property { display: flex; gap: 4px; margin: 4px 0; }
+.zone-property .field { flex: 1; min-width: 0; }
+.zone-property button { flex: none; }
+.zone-users { margin: 4px 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }

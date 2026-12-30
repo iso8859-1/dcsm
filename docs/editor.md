@@ -250,6 +250,27 @@ order in the list decides alone. The icons and the font come from your DCS
 install. Triggers refer to a drawing by its name: after renaming one, choose
 it again in its triggers.
 
+## The Zones tab
+
+The mission's trigger zones: areas that triggers and scripts refer to.
+They are shown on all tabs, in the 3D view as outlines ("Show zones on the
+map" turns that off), and can be clicked and changed on this one. Players do
+not see them; draw the area too if they should.
+
+- **New**: Circle: drag from the centre outwards. Four corners: click the
+  corners in order around the area. Esc cancels.
+- **Change**: click a zone on the map or in the list, then drag it, or a
+  white handle for the radius or a corner. DCS allows no zone whose sides
+  cross. Exact values, colour and hidden (in the mission editor) are in the
+  panel on the right.
+- **Moves with**: links the zone to a unit; it keeps its place relative to
+  the unit, in the mission too. If the unit is deleted, the zone stays where
+  it is.
+- **Properties**: names and values that scripts can read.
+- **Used by**: the triggers that use the zone, and the script files with its
+  name in quotes. A zone that triggers use cannot be deleted. Triggers keep
+  working after renaming it; scripts look for the name.
+
 ## The Scripts tab
 
 Script files, the frameworks (MOOSE, MIST, CTLD, CSAR, Skynet) and the

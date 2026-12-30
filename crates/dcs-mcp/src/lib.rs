@@ -9,6 +9,7 @@
 
 mod drawings;
 mod tools;
+mod zones;
 
 use std::io::{BufRead, Write};
 use std::panic::AssertUnwindSafe;
@@ -29,7 +30,7 @@ in git, one file per group) or .miz files, with the operations of the dcsm \
 mission editor.
 
 Workflow: open_mission (a repository folder or a .miz) or new_mission, look around \
-(mission_summary, get_group, airbases, unit_types, list_drawings, list_triggers, \
+(mission_summary, get_group, airbases, unit_types, list_drawings, list_zones, list_triggers, \
 get_settings, list_scripts), edit, then save. Edits stay in memory until \
 save; every edit can be undone (undo/redo). A mission opened from a .miz \
 must be saved to a folder (save with `to`), which becomes its repository. \
@@ -384,6 +385,85 @@ mod tests {
         assert!(set(json!({ "remove": true })).0);
         let (_, group) = call(&s, "get_group", json!({ "group": "Alpha" }));
         assert!(!group.contains("Weapon hold"), "{group}");
+    }
+
+    #[test]
+    fn trigger_zones() {
+        let top = std::env::temp_dir().join(format!("dcsm-mcp-zone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let theatre = top.join("cache/Caucasus");
+        std::fs::create_dir_all(&theatre).unwrap();
+        std::fs::write(
+            theatre.join("airbases.lua"),
+            "airbases = { { id = 5, category = 0, name = \"A\", x = 1, y = 0, z = 2 } }\n",
+        )
+        .unwrap();
+        let s = Server::new(Arc::new(AppState::new(Some(top.join("cache")))));
+        let (ok, text) = call(
+            &s,
+            "new_mission",
+            json!({ "name": "Z", "folder": top, "map": "Caucasus" }),
+        );
+        assert!(ok, "{text}");
+        let run = |tool: &str, args: Value| {
+            let (ok, text) = call(&s, tool, args);
+            assert!(ok, "{tool}: {text}");
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let v = run(
+            "add_zones",
+            json!({ "zones": [
+                { "name": "LZ", "east": 10, "north": 20, "radius": 500, "color": "#ff000040", "properties": { "side": "red" } },
+                { "name": "ADIZ", "points": [{ "east": 0, "north": 0 }, { "east": 100, "north": 0 },
+                                             { "east": 100, "north": 100 }, { "east": 0, "north": 100 }] },
+            ] }),
+        );
+        assert_eq!(v["zones"][0]["color"], "#ff000040");
+        assert_eq!(v["zones"][1]["east"], 50);
+        run(
+            "update_zone",
+            json!({ "zone": "ADIZ", "name": "Border", "east": 150, "north": 50 }),
+        );
+        let z = run("list_zones", json!({ "name": "Border" }));
+        assert_eq!(z["points"][0], json!({ "east": 100, "north": 0 }));
+        for (tool, args, why) in [
+            (
+                "add_zones",
+                json!({ "zones": [{ "radius": 5 }] }),
+                "position",
+            ),
+            (
+                "update_zone",
+                json!({ "zone": "LZ", "unit": "X" }),
+                "no unit",
+            ),
+            ("delete_zones", json!({ "names": ["ADIZ"] }), "no zone ADIZ"),
+        ] {
+            let (ok, text) = call(&s, tool, args);
+            assert!(!ok && text.contains(why), "{text}");
+        }
+        // Not while a trigger uses it.
+        let id = z["id"].clone();
+        run(
+            "add_trigger",
+            json!({ "rule": { "comment": "Violated", "predicate": "triggerOnce", "eventlist": "",
+                "rules": [{ "predicate": "c_part_of_coalition_in_zone", "coalitionlist": "blue", "unitType": "AIRPLANE", "zone": id }],
+                "actions": [] } }),
+        );
+        let z = run("list_zones", json!({ "name": "Border" }));
+        assert_eq!(z["triggers"], json!(["Violated"]));
+        let (ok, text) = call(&s, "delete_zones", json!({ "names": ["Border"] }));
+        assert!(!ok && text.contains("Violated"), "{text}");
+        run("delete_zones", json!({ "names": ["LZ"] }));
+        run("undo", json!({}));
+        assert_eq!(
+            run("list_zones", json!({}))["zones"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

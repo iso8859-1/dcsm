@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::drawings;
+use crate::{drawings, zones};
 use dcs_api::{self as api, AirbaseView, AppState, GroupView, SizeView, StandView, doc};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -659,6 +659,54 @@ pub fn all() -> Vec<Tool> {
             "The icons for drawings of kind icon, from the DCS install: [file, meaning].",
             vec![opt(s("dcs", "The DCS folder, if dcsm does not find it"))],
             drawings::icons,
+        ),
+        // Trigger zones.
+        read(
+            "list_zones",
+            "The mission's trigger zones (areas triggers and scripts refer to): circles and \
+             four-cornered areas, with the triggers that use them. With `name`, one zone, also \
+             with the scripts that name it.",
+            vec![opt(s("name", "One zone in full"))],
+            zones::list,
+        ),
+        tool(
+            "add_zones",
+            "Adds trigger zones, all in one edit: a circle (position and radius) or an area with \
+             four corners (points). Players do not see zones: use add_drawings for that.",
+            vec![raw(
+                "zones",
+                json!({
+                    "type": "array",
+                    "description": "The new zones",
+                    "items": { "type": "object", "properties": zones::fields() }
+                }),
+            )],
+            zones::add,
+        ),
+        tool(
+            "update_zone",
+            "Changes a trigger zone: only the fields given. Triggers keep working after a new \
+             name; scripts look for the name.",
+            {
+                let mut p = vec![s("zone", "Its name now")];
+                // Names live as long as the program; the tools are made once or twice.
+                p.extend(zones::fields().into_iter().map(|(k, schema)| Param {
+                    name: k.leak(),
+                    schema,
+                    required: false,
+                }));
+                p
+            },
+            zones::update,
+        ),
+        tool(
+            "delete_zones",
+            "Deletes trigger zones by name; not those a trigger uses.",
+            vec![raw(
+                "names",
+                json!({ "type": "array", "items": { "type": "string" }, "description": "Their names" }),
+            )],
+            zones::delete,
         ),
         // Triggers.
         read(

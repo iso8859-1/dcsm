@@ -97,6 +97,8 @@ commands! {
     fn mission_triggers() -> R<TriggersView>;
     fn mission_drawings() -> R<api::DrawingsView>;
     fn edit_drawings(label: String, ops: Vec<api::DrawingOp>) -> R<api::DrawingsView>;
+    fn mission_zones() -> R<api::ZonesView>;
+    fn edit_zones(label: String, ops: Vec<api::ZoneOp>) -> R<api::ZonesView>;
     fn drawing_icons(dcs: Option<String>) -> R<Vec<api::IconView>>;
     fn set_triggers(label: String, rules: Vec<RuleEditArg>) -> R<TriggersView>;
     fn templates() -> TemplatesView;
@@ -324,6 +326,8 @@ pub fn run() {
             mission_triggers,
             mission_drawings,
             edit_drawings,
+            mission_zones,
+            edit_zones,
             drawing_icons,
             drawing_file,
             set_triggers,

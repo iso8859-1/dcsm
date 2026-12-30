@@ -204,8 +204,9 @@ impl Document {
     /// Repository files to rewrite after `changes` (already applied to the
     /// groups), as the DCS editor would on saving:
     /// - a warehouse for each ship unit (`data/warehouses.lua`);
-    /// - `requiredModules` (`data/mission.lua`) when unit types changed and
-    ///   the catalog knows the modules.
+    /// - trigger zones linked to units that turned or are gone, and
+    ///   `requiredModules` when unit types changed and the catalog knows the
+    ///   modules (`data/mission.lua`).
     fn derived(&self, changes: &[Change]) -> Vec<(String, String)> {
         let mut out = Vec::new();
         // Ship units added and removed.
@@ -234,18 +235,45 @@ impl Document {
                 Err(e) => eprintln!("warehouses not updated: {e}"),
             }
         }
+        let units = |of: fn(&Change) -> &Option<RepoGroup>| -> HashMap<i64, &Unit> {
+            let groups = changes.iter().filter_map(|c| of(c).as_ref());
+            groups
+                .flat_map(|g| g.group.units.iter().map(|u| (u.unit_id, u)))
+                .collect()
+        };
+        let (before, after) = (units(|c| &c.0), units(|c| &c.1));
+        let mut moved = crate::zones::UnitChanges::default();
+        for (id, b) in &before {
+            match after.get(id) {
+                None => {
+                    moved.gone.insert(*id, (b.x, b.y));
+                }
+                Some(a) if a.heading != b.heading => {
+                    moved.turned.insert(*id, a.heading.unwrap_or(0.0));
+                }
+                Some(_) => {}
+            }
+        }
+        let zones = crate::zones::follow_units(&self.repo, &moved).unwrap_or_else(|e| {
+            eprintln!("trigger zones not updated: {e}");
+            None
+        });
         let types = |g: &Option<RepoGroup>| -> Vec<String> {
             let mut t: Vec<String> = g.iter().flat_map(|g| group_types(&g.group)).collect();
             t.sort();
             t
         };
         if changes.iter().any(|(b, a)| types(b) != types(a)) {
-            match self.with_required_modules() {
-                Ok(Some(text)) => out.push((MISSION.to_owned(), text)),
+            match self.with_required_modules(zones.as_deref()) {
+                Ok(Some(text)) => {
+                    out.push((MISSION.to_owned(), text));
+                    return out;
+                }
                 Ok(None) => {}
                 Err(e) => eprintln!("requiredModules not updated: {e}"),
             }
         }
+        out.extend(zones.map(|text| (MISSION.to_owned(), text)));
         out
     }
 
@@ -289,11 +317,15 @@ impl Document {
     /// `data/mission.lua` with `requiredModules` for the unit types of the
     /// mission (`None` if unchanged or the catalog cannot tell). Modules of
     /// types the catalog does not know (statics, mods not installed) stay.
-    fn with_required_modules(&self) -> Result<Option<String>, String> {
+    /// `text`: the file, if it has just been changed.
+    fn with_required_modules(&self, text: Option<&str>) -> Result<Option<String>, String> {
         let Some(catalog) = self.catalog.as_ref().filter(|c| c.origins) else {
             return Ok(None);
         };
-        let text = self.repo.text(MISSION).map_err(|e| e.to_string())?;
+        let text = match text {
+            Some(t) => t,
+            None => self.repo.text(MISSION).map_err(|e| e.to_string())?,
+        };
         let mut chunk = dcs_lua::parse_chunk(text).map_err(|e| e.to_string())?;
         let mission = chunk
             .iter_mut()
@@ -3274,10 +3306,26 @@ mod tests {
             w.contains(&format!("[{id}] = {{\n            coalition = \"blue\"")),
             "{w}"
         );
-        // Deleting it removes the warehouse again.
+        // A trigger zone moves with it.
+        doc.edit_files("Zone".to_owned(), |repo| {
+            let zones =
+                format!("z = {{ {{ zoneId = 1, type = 0, linkUnit = {id}, x = 10, y = 20 }} }}");
+            let zones = dcs_lua::parse_chunk(&zones).unwrap().remove(0).1;
+            dcs_repo::settings::set(repo, &["triggers", "zones"], Some(zones)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let linked = doc.repo.text(MISSION).unwrap().to_owned();
+        // Deleting it removes the warehouse again; the zone stays there.
         doc.delete_group(&g.path).unwrap();
         assert_eq!(doc.repo.text(WAREHOUSES).unwrap(), warehouses);
+        let m = doc.repo.text(MISSION).unwrap();
+        assert!(
+            !m.contains("linkUnit") && m.contains("x = -318639.24"),
+            "{m}"
+        );
         doc.undo();
+        assert_eq!(doc.repo.text(MISSION).unwrap(), linked);
         assert!(
             doc.repo
                 .text(WAREHOUSES)
