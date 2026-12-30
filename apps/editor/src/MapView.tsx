@@ -836,7 +836,7 @@ export function MapView(props: {
         mesh: DOME as never,
         getPosition: (d) => pos(d.east, d.north),
         getScale: (d) => [d.radius, d.radius, d.height * stretch],
-        getColor: (d) => [...THREAT_COLORS[d.kind], d.kind === "detect" ? 95 : 120],
+        getColor: (d) => [...THREAT_COLORS[d.side][d.kind], d.kind === "detect" ? 95 : 120],
         extensions: GLASS,
         // From inside as well.
         parameters: { cullMode: "none", depthWriteEnabled: false },
@@ -850,7 +850,7 @@ export function MapView(props: {
           getPath: (d) => ring(d).map((p) => pos(p[0], p[1])),
           getWidth: 2,
           widthUnits: "pixels",
-          getColor: (d) => [...THREAT_COLORS[d.kind], 230],
+          getColor: (d) => [...THREAT_COLORS[d.side][d.kind], 230],
           updateTriggers: { getPath: heights },
         })
       : new ScatterplotLayer<Threat>({
@@ -859,9 +859,9 @@ export function MapView(props: {
           getPosition: (d) => [d.east, d.north],
           getRadius: (d) => d.radius,
           radiusUnits: "common",
-          getFillColor: (d) => [...THREAT_COLORS[d.kind], d.kind === "detect" ? 4 : 10],
+          getFillColor: (d) => [...THREAT_COLORS[d.side][d.kind], d.kind === "detect" ? 4 : 10],
           stroked: true,
-          getLineColor: (d) => [...THREAT_COLORS[d.kind], 230],
+          getLineColor: (d) => [...THREAT_COLORS[d.side][d.kind], 230],
           lineWidthUnits: "pixels",
           getLineWidth: 1.75,
         }),

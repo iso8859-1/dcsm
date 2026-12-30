@@ -322,8 +322,9 @@ works in the 3D view too.
 ## Threat ranges
 
 **Threats** (toolbar) draws how far air defences and ships reach: the maximum
-engagement range in red, the detection range in yellow, for red, blue or both
-sides. The slider shows the ranges at a percentage, as real shots come from
+engagement range and the detection range, for red, blue or both sides. The red
+side's are red (engagement) and yellow (detection), the blue side's blue and
+light green. The slider shows the ranges at a percentage, as real shots come from
 closer than the maximum. The editor remembers the choice.
 
 In the [3D view](#the-3d-view) they are domes, as high as the ceiling of the

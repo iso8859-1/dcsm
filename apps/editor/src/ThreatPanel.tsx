@@ -16,7 +16,11 @@ export function ThreatPanel(props: {
       <input type="checkbox" checked={s[key]} onChange={(e) => props.onChange({ [key]: e.target.checked })} /> {label}
     </label>
   );
-  const dot = (kind: keyof typeof THREAT_COLORS) => <i style={{ background: `rgb(${THREAT_COLORS[kind].join()})` }} />;
+  /// The colours of a range, for the sides shown.
+  const dots = (kind: "detect" | "engage") =>
+    (["red", "blue"] as const)
+      .filter((side) => s[side])
+      .map((side) => <i key={side} title={`${side} side`} style={{ background: `rgb(${THREAT_COLORS[side][kind].join()})` }} />);
   const none = !s.red && !s.blue ? "Choose a side." : !s.detect && !s.engage ? "Choose a range." : null;
   return (
     <div className={`los-panel threat-panel${props.beside ? " beside" : ""}`}>
@@ -36,11 +40,11 @@ export function ThreatPanel(props: {
         <span className="threat-kinds">
           <span>
             {box("engage", "Max. engagement", "How far missiles and guns reach at most")}
-            {dot("engage")}
+            {dots("engage")}
           </span>
           <span>
             {box("detect", "Detection", "How far radars and crews find targets")}
-            {dot("detect")}
+            {dots("detect")}
           </span>
         </span>
       </div>

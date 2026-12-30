@@ -35,9 +35,13 @@ export function loadThreats(): ThreatSettings {
 }
 export const saveThreats = (s: ThreatSettings) => localStorage.setItem(KEY, JSON.stringify(s));
 
-export const THREAT_COLORS = { detect: [240, 200, 0], engage: [225, 30, 30] } as const;
+export const THREAT_COLORS = {
+  red: { detect: [240, 200, 0], engage: [225, 30, 30] },
+  blue: { detect: [130, 235, 130], engage: [40, 110, 255] },
+} as const;
 
 export interface Threat {
+  side: "red" | "blue";
   kind: "detect" | "engage";
   east: number;
   north: number;
@@ -56,7 +60,8 @@ export function threatsOf(groups: Group[], s: ThreatSettings): Threat[] {
   const out: Threat[] = [];
   const scale = s.percent / 100;
   for (const g of groups) {
-    if (!(g.side === "red" ? s.red : g.side === "blue" && s.blue)) continue;
+    const side = g.side;
+    if ((side !== "red" && side !== "blue") || !s[side]) continue;
     // Statics neither look nor shoot.
     if (g.category !== "vehicle" && g.category !== "ship") continue;
     const own: Threat[] = [];
@@ -68,7 +73,7 @@ export function threatsOf(groups: Group[], s: ThreatSettings): Threat[] {
         const radius = range * scale;
         if (own.some((o) => o.kind === kind && o.radius === radius && Math.hypot(o.east - u.east, o.north - u.north) < range / 10)) return;
         // Straight up it reaches no farther than to the side.
-        own.push({ kind, east: u.east, north: u.north, radius, height: Math.min(radius, ceiling) });
+        own.push({ side, kind, east: u.east, north: u.north, radius, height: Math.min(radius, ceiling) });
       };
       if (s.detect) add("detect", r.detect, r.seen);
       if (s.engage) add("engage", r.threat, r.top);
@@ -121,13 +126,13 @@ export class Glass extends LayerExtension {
   }
 }
 
-/// The domes to draw: of several about as large at about the same place, only
+/// The domes to draw: of several of a side about as large at about the same place, only
 /// the largest.
 export function domesOf(threats: Threat[]): Threat[] {
   const out: Threat[] = [];
   for (const t of threats) {
     const same = (o: Threat) =>
-      o.kind === t.kind && t.radius > o.radius * 0.8 && Math.hypot(o.east - t.east, o.north - t.north) < o.radius * 0.3;
+      o.side === t.side && o.kind === t.kind && t.radius > o.radius * 0.8 && Math.hypot(o.east - t.east, o.north - t.north) < o.radius * 0.3;
     if (!out.some(same)) out.push(t);
   }
   return out;
