@@ -873,7 +873,9 @@ pub fn all() -> Vec<Tool> {
             "Mission settings as stored: date, start_time (seconds after midnight), weather \
              (DCS units: m/s, mmHg, metres), forced_options, bullseye per side (x north, y east), \
              texts (sortie, descriptionText, descriptionBlueTask, descriptionRedTask, \
-             descriptionNeutralsTask), coalitions.",
+             descriptionNeutralsTask), coalitions, ground_control (multiplayer places without an \
+             aircraft: artillery_commander = tactical commander, instructor = game master, \
+             forward_observer, observer; per side).",
             vec![],
             get_settings,
         ),
@@ -881,7 +883,9 @@ pub fn all() -> Vec<Tool> {
             "set_settings",
             "Changes mission settings as one undoable edit: each change sets a value by its path \
              from the mission table (e.g. [\"weather\",\"wind\",\"atGround\",\"speed\"], \
-             [\"start_time\"], [\"date\",\"Month\"]); null removes it. Texts by field name.",
+             [\"start_time\"], [\"date\",\"Month\"], places for commanders: \
+             [\"groundControl\",\"roles\",\"artillery_commander\",\"blue\"] 0 to 100, \
+             [\"groundControl\",\"isPilotControlVehicles\"] true or false); null removes it. Texts by field name.",
             vec![
                 opt(raw(
                     "changes",

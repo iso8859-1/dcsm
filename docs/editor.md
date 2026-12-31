@@ -302,6 +302,12 @@ at three heights, turbulence, clouds with DCS's presets, visibility, fog,
 dust, halo), the options the mission enforces on players, and the
 bullseyes. Coalitions are shown but cannot be changed yet.
 
+**Commander slots** are the places in multiplayer without an aircraft: how
+many tactical commanders, game masters, forward observers and observers each
+side has (0 to 100), and whether pilots can control vehicles too. A lock shows
+places that need a password; it can be removed here, but only the DCS mission
+editor can set one.
+
 ## The Triggers tab
 
 The trigger rules, as in the DCS editor: each rule has a type (once,

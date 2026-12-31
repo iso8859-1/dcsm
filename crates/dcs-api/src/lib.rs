@@ -2128,6 +2128,88 @@ fn json_to_lua(v: &serde_json::Value) -> Value {
     }
 }
 
+/// Multiplayer places without an aircraft (Combined Arms), by DCS's names:
+/// tactical commander, game master, forward observer, observer.
+pub const ROLES: [&str; 4] = [
+    "artillery_commander",
+    "instructor",
+    "forward_observer",
+    "observer",
+];
+const SIDES: [&str; 3] = ["blue", "red", "neutrals"];
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct GroundControl {
+    /// Pilots can also control ground vehicles.
+    pub is_pilot_control_vehicles: bool,
+    /// Number of places by role and side.
+    pub roles: HashMap<&'static str, HashMap<&'static str, i64>>,
+    /// The sides whose places need a password, by role. The passwords
+    /// themselves are stored as hashes and not shown.
+    pub locked: HashMap<&'static str, Vec<&'static str>>,
+}
+
+fn ground_control(m: &Table) -> GroundControl {
+    let g = m.get("groundControl").and_then(Value::as_table);
+    let at = |part: &str, role: &str, side: &str| -> Option<Value> {
+        let t = g?.get(part)?.as_table()?.get(role)?.as_table()?;
+        t.get(side).cloned()
+    };
+    let places = |r| {
+        let n = |s| at("roles", r, s).and_then(|v| v.as_i64()).unwrap_or(0);
+        SIDES.map(|s| (s, n(s))).into()
+    };
+    let locked = |r| {
+        let has = |s: &&str| at("passwords", r, s).is_some();
+        SIDES.into_iter().filter(has).collect()
+    };
+    GroundControl {
+        is_pilot_control_vehicles: g.is_some_and(|g| flag(g, "isPilotControlVehicles")),
+        roles: ROLES.map(|r| (r, places(r))).into(),
+        locked: ROLES.map(|r| (r, locked(r))).into(),
+    }
+}
+
+/// Whether a change below `groundControl` is one DCS's editor could make.
+fn check_ground_control(path: &[&str], value: Option<&Value>) -> Result<(), String> {
+    let known = |r: &str, s: &str| ROLES.contains(&r) && SIDES.contains(&s);
+    match (path, value) {
+        ([_, "isPilotControlVehicles"], Some(Value::Bool(_))) => Ok(()),
+        ([_, "roles", r, s], Some(Value::Int(0..=100))) if known(r, s) => Ok(()),
+        ([_, "passwords", r, s], None) if known(r, s) => Ok(()),
+        ([_, "passwords", ..], Some(_)) => {
+            Err("passwords can only be removed here: set them in the DCS mission editor".to_owned())
+        }
+        _ => Err(format!(
+            "groundControl: set isPilotControlVehicles to true or false, or roles.<role>.<side> \
+             to 0 to 100 places (roles: {}; sides: {})",
+            ROLES.join(", "),
+            SIDES.join(", ")
+        )),
+    }
+}
+
+/// Puts the missing parts of `groundControl` in: DCS writes them all.
+fn complete_ground_control(repo: &mut dcs_repo::RepoFiles) -> Result<(), String> {
+    use dcs_repo::settings::{get, set};
+    let mut add = |path: &[&str], v: Value| -> Result<(), String> {
+        match get(repo, path).map_err(|e| e.to_string())? {
+            Some(_) => Ok(()),
+            None => set(repo, path, Some(v)).map_err(|e| e.to_string()),
+        }
+    };
+    let top = "groundControl";
+    add(&[top, "isPilotControlVehicles"], Value::Bool(false))?;
+    for r in ROLES {
+        add(&[top, "passwords", r], Value::Table(Table::new()))?;
+        for s in SIDES {
+            add(&[top, "roles", r, s], Value::Int(0))?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
@@ -2139,6 +2221,7 @@ pub struct SettingsView {
     pub forced_options: serde_json::Value,
     /// Per side: `{ x, y }` (x north, y east).
     pub bullseye: serde_json::Value,
+    pub ground_control: GroundControl,
     /// Texts from the dictionary, by field.
     pub texts: HashMap<String, String>,
     /// Country names per side.
@@ -2193,6 +2276,7 @@ fn settings_view(doc: &Document, catalog: &catalog::Catalog) -> Result<SettingsV
         weather: json("weather"),
         forced_options: json("forcedOptions"),
         bullseye: serde_json::Value::Object(bullseye),
+        ground_control: ground_control(&m),
         texts,
         coalitions,
         version: json("version"),
@@ -2222,7 +2306,8 @@ pub fn set_mission_settings(
     changes: Vec<SettingChange>,
     texts: Option<HashMap<String, String>>,
 ) -> Result<SettingsView, String> {
-    const ALLOWED: [&str; 6] = [
+    const ALLOWED: [&str; 7] = [
+        "groundControl",
         "date",
         "start_time",
         "weather",
@@ -2245,7 +2330,14 @@ pub fn set_mission_settings(
                     .as_ref()
                     .map(json_to_lua)
                     .filter(|v| *v != Value::Nil);
+                let places = path[0] == "groundControl";
+                if places {
+                    check_ground_control(&path, value.as_ref())?;
+                }
                 dcs_repo::settings::set(repo, &path, value).map_err(|e| e.to_string())?;
+                if places {
+                    complete_ground_control(repo)?;
+                }
             }
             for (field, text) in texts.iter().flatten() {
                 dcs_repo::settings::set_text(repo, field, text).map_err(|e| e.to_string())?;
@@ -3342,6 +3434,39 @@ mod tests {
         assert!(s.repo && s.log.is_empty() && !s.changes.is_empty());
         assert!(new("My Mission", "Test").unwrap_err().contains("exists"));
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn commander_slots() {
+        let mut repo = dcs_repo::RepoFiles::default();
+        let file = "data/mission.lua";
+        repo.insert(
+            file,
+            "mission = {\n    groundControl = {\n        passwords = { instructor = { blue = \"x:y\" } },\n        roles = { instructor = { blue = 2 } },\n    },\n}\n",
+        );
+        let look =
+            |r: &dcs_repo::RepoFiles| ground_control(&dcs_repo::settings::mission(r).unwrap());
+        let g = look(&repo);
+        assert_eq!(
+            (g.roles["instructor"]["blue"], g.roles["observer"]["red"]),
+            (2, 0)
+        );
+        assert_eq!(g.locked["instructor"], ["blue"]);
+        complete_ground_control(&mut repo).unwrap();
+        let g = look(&repo);
+        assert_eq!(g.roles["instructor"]["blue"], 2, "what is there stays");
+        assert_eq!(g.locked["instructor"], ["blue"]);
+        assert_eq!(repo.text(file).unwrap().matches("neutrals = 0").count(), 4);
+
+        let ok = |p: &[&str], v: Option<Value>| check_ground_control(p, v.as_ref()).is_ok();
+        let roles = |r, s, n| ok(&["groundControl", "roles", r, s], Some(Value::Int(n)));
+        assert!(roles("artillery_commander", "red", 3) && roles("instructor", "neutrals", 0));
+        assert!(!roles("instructor", "blue", 101) && !roles("instructor", "blue", -1));
+        assert!(!roles("commander", "blue", 1) && !roles("instructor", "green", 1));
+        let password = ["groundControl", "passwords", "instructor", "blue"];
+        assert!(ok(&password, None));
+        assert!(!ok(&password, Some(Value::Str("secret".into()))));
+        assert!(!ok(&["groundControl"], None), "not all at once");
     }
 
     #[test]

@@ -823,6 +823,13 @@ export interface SettingsView {
   weather: Record<string, any> | null;
   forcedOptions: Record<string, any> | null;
   bullseye: Record<string, { x: number; y: number }>;
+  /// Multiplayer places without an aircraft, by DCS's role names and side.
+  groundControl: {
+    isPilotControlVehicles: boolean;
+    roles: Record<string, Record<string, number>>;
+    /// Sides whose places need a password.
+    locked: Record<string, string[]>;
+  };
   /// sortie, descriptionText, descriptionBlueTask, ...
   texts: Record<string, string>;
   coalitions: Record<string, string[]>;

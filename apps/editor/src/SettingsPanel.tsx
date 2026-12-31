@@ -1,6 +1,6 @@
 // The Mission tab: name and briefing texts, date and time, weather,
 // enforced options, bullseyes and coalitions, as in the DCS editor.
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import * as api from "./api";
 import type { DocState, SettingChange, SettingsView } from "./api";
 import { Field, Row } from "./PropertiesPanel";
@@ -64,6 +64,14 @@ const HALO_KIND: [string, string][] = [
   ["BasicSundogsTangents", "22° halo, sundogs and tangent arcs"],
   ["SundogsArcs", "Parhelia, arcs, subsun, subparhelia"],
   ["Tangents", "Circumscribed halo"],
+];
+
+/// Multiplayer places without an aircraft.
+const ROLES: [string, string, string][] = [
+  ["artillery_commander", "Tactical commander", "Commands the ground units of its side"],
+  ["instructor", "Game master", "Runs the mission as a whole"],
+  ["forward_observer", "Forward observer", "JTAC"],
+  ["observer", "Observer", "Only watches"],
 ];
 
 const PRECIPITATION = ["None", "Rain", "Thunderstorm", "Snow", "Snowstorm"];
@@ -191,6 +199,8 @@ export function SettingsPanel(props: {
 }) {
   const { doc } = props;
   const [view, setView] = useState<SettingsView | null>(null);
+  // Counts refused numbers of slots: their fields go back to what is set.
+  const [refused, setRefused] = useState(0);
 
   // Again after every edit, undo and save.
   useEffect(() => {
@@ -528,6 +538,63 @@ export function SettingsPanel(props: {
             </div>
           );
         })}
+      </Section>
+
+      <Section title="Commander slots">
+        <p className="note">
+          Places in multiplayer without an aircraft. Commanding units needs the Combined Arms module.
+        </p>
+        <div className="slots">
+          <span />
+          <strong>Blue</strong>
+          <strong>Red</strong>
+          <strong>Neutral</strong>
+          {ROLES.map(([role, label, title]) => (
+            <Fragment key={role}>
+              <span className="label" title={title}>
+                {label}
+              </span>
+              {["blue", "red", "neutrals"].map((s) => (
+                <span key={s}>
+                  <Field
+                    key={refused}
+                    number
+                    value={String(view.groundControl.roles[role]?.[s] ?? 0)}
+                    onApply={(t) => {
+                      let ok = false;
+                      number(
+                        t,
+                        (n) => {
+                          ok = true;
+                          set(`${label} slots ${s}`, ["groundControl", "roles", role, s], Math.round(n));
+                        },
+                        0,
+                        100,
+                      );
+                      if (!ok) setRefused((k) => k + 1);
+                    }}
+                  />
+                  {view.groundControl.locked[role]?.includes(s) && (
+                    <button
+                      title="These places need a password, set in the DCS editor. Click to remove it."
+                      onClick={() => set(`Remove ${label} password ${s}`, ["groundControl", "passwords", role, s], null)}
+                    >
+                      🔒
+                    </button>
+                  )}
+                </span>
+              ))}
+            </Fragment>
+          ))}
+        </div>
+        <div className="row option-row">
+          <input
+            type="checkbox"
+            checked={view.groundControl.isPilotControlVehicles}
+            onChange={(e) => set("Pilots control vehicles", ["groundControl", "isPilotControlVehicles"], e.target.checked)}
+          />
+          <span className="label wide">Pilots can control vehicles</span>
+        </div>
       </Section>
 
       <Section title="Bullseyes">
