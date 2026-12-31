@@ -16,6 +16,102 @@ export interface Unit {
   /// Parking spot number and stand name, when parked.
   parking: number | null;
   parking_id: string | null;
+  /// Aircraft only.
+  payload: Payload | null;
+}
+
+/// Fuel, countermeasures and weapons of an aircraft.
+export interface Payload {
+  /// Internal, kg.
+  fuel: number | null;
+  chaff: number | null;
+  flare: number | null;
+  /// Percent.
+  gun: number | null;
+  /// From 1.
+  ammo_type: number | null;
+  /// DCS's weapon id per pylon number.
+  pylons: Record<string, string>;
+}
+
+/// What to change of a payload; unset fields stay.
+export interface PayloadChange {
+  /// Everything as this unit of the group has it.
+  copy_from?: number;
+  clear?: boolean;
+  /// Name of a ready-made loadout: replaces all pylons.
+  preset?: string;
+  /// Null empties a pylon.
+  pylons?: Record<string, string | null>;
+  fuel?: number;
+  chaff?: number;
+  flare?: number;
+  gun?: number;
+  ammo_type?: number;
+}
+
+/// A weapon, pod or tank on its pylon.
+export interface Store {
+  id: string;
+  name: string;
+  category: string;
+  /// kg.
+  weight: number;
+  fuel: number;
+  /// Takes the pylon itself off.
+  clean: boolean;
+}
+
+/// What an aircraft type can carry.
+export interface LoadoutOptions {
+  /// DCS's list has the type; else only `presets` are known.
+  known: boolean;
+  data: {
+    empty_weight: number | null;
+    max_weight: number | null;
+    max_fuel: number | null;
+    gun: boolean;
+    ammo_types: string[];
+    charges: number | null;
+    chaff: { size: number; step: number } | null;
+    flare: { size: number; step: number } | null;
+  } | null;
+  pylons: { number: number; name: string; stores: string[] }[];
+  stores: Record<string, Store>;
+  presets: { name: string; own: boolean; tasks: string[]; pylons: Record<string, string> }[];
+}
+
+/// kg.
+export interface LoadoutWeight {
+  total: number;
+  max: number | null;
+  stores: number;
+  fuel: number;
+}
+
+export type OrbitPattern = "Circle" | "Race-Track" | "Anchored";
+
+export interface Orbit {
+  pattern: OrbitPattern;
+  /// Metres above sea level and metres per second; null: the waypoint's.
+  altitude: number | null;
+  speed: number | null;
+  /// Seconds; null: no limit.
+  duration: number | null;
+  /// Anchored only: degrees, metres.
+  hot_leg: number | null;
+  leg_length: number | null;
+  width: number | null;
+  clockwise: boolean | null;
+}
+
+/// An orbit as a waypoint has it.
+export interface OrbitView extends Orbit {
+  flown_altitude: number | null;
+  flown_speed: number | null;
+  enabled: boolean;
+  /// Has conditions other than the duration.
+  conditional: boolean;
 }
 
 export interface Waypoint {
@@ -32,7 +128,8 @@ export interface Waypoint {
   action: string | null;
   /// ROE, alarm state, formation, ... set here.
   options: WaypointOption[];
-  /// Names of its other tasks, e.g. Orbit (changed in the DCS editor).
+  orbit: OrbitView | null;
+  /// Names of its other tasks, e.g. Bombing (changed in the DCS editor).
   other_tasks: string[];
 }
 
@@ -337,6 +434,15 @@ export const setWaypointOption = (
   value: OptionValue | null,
   entry: number | null,
 ) => invoke<EditResult>("set_waypoint_option", { file, index, key, value, entry });
+export const setOrbit = (file: string, index: number, orbit: Orbit | null) =>
+  invoke<EditResult>("set_orbit", { file, index, orbit });
+export const loadoutOptions = (typeName: string) => invoke<LoadoutOptions>("loadout_options", { typeName });
+/// Null if DCS's list lacks the type.
+export const loadoutWeight = (file: string, index: number) =>
+  invoke<LoadoutWeight | null>("loadout_weight", { file, index });
+/// `units`: indices in the group; none: all.
+export const setPayload = (file: string, units: number[], change: PayloadChange) =>
+  invoke<EditResult>("set_payload", { file, units, change });
 export const setStart = (file: string, start: Start) => invoke<EditResult>("set_start", { file, start });
 export const setParking = (file: string, airbase: number, stands: StandParam[]) =>
   invoke<EditResult>("set_parking", { file, airbase, stands });

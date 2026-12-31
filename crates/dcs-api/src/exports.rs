@@ -154,6 +154,21 @@ mod tests {
         assert!(said.len() == 1 && said[0].starts_with("imported units.lua"));
         assert_eq!(state.catalog().unwrap().countries.len(), 1);
         assert_eq!(status().waiting, 0);
+
+        // So is what aircraft carry.
+        assert!(!state.weapons().unwrap().options("F-16C_50").known);
+        std::fs::write(
+            saved.join("dcsm-terrain/weapons.lua"),
+            "-- a note\nweapons = { types = { [\"F-16C_50\"] = { data = {}, pylons = {} } } }",
+        )
+        .unwrap();
+        assert_eq!(status().waiting, 1);
+        let said = import_exports(&state, at()).unwrap();
+        assert_eq!(
+            said,
+            ["imported weapons.lua: 0 weapons for 1 aircraft types"]
+        );
+        assert!(state.weapons().unwrap().options("F-16C_50").known);
         std::fs::remove_dir_all(&top).unwrap();
     }
 }

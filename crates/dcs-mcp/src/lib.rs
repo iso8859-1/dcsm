@@ -45,7 +45,8 @@ metres per second. Groups are named by their name or their repository file \
 counted from 0; waypoint 0 is where the group starts.
 
 Unit types are DCS type names (e.g. `F-16C_50`, `SA-11 Buk LN 9A310M1`): \
-find them with unit_types. A country only fields the types DCS gives it.";
+find them with unit_types. A country only fields the types DCS gives it. \
+New aircraft carry no weapons: loadout_options and set_loadout.";
 
 /// Instead of the workflow above, when the server runs inside the editor.
 pub const LIVE_INSTRUCTIONS: &str = "\
@@ -385,6 +386,81 @@ mod tests {
         assert!(set(json!({ "remove": true })).0);
         let (_, group) = call(&s, "get_group", json!({ "group": "Alpha" }));
         assert!(!group.contains("Weapon hold"), "{group}");
+    }
+
+    #[test]
+    fn orbits_and_loadouts() {
+        let top = std::env::temp_dir().join(format!("dcsm-mcp-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("cache")).unwrap();
+        std::fs::write(
+            top.join("cache/weapons.lua"),
+            r#"weapons = { types = { ["X-Test"] = { data = { empty = 9000, max = 9100, fuel = 3000 },
+                 pylons = { { number = 1, stores = { { id = "{A}" }, { id = "{B}" } } } } } },
+               stores = { ["{A}"] = { name = "AIM-1", weight = 90 }, ["{B}"] = { name = "Bomb", weight = 500 } } }"#,
+        )
+        .unwrap();
+        let mut m = dcs_miz::Miz::new();
+        let mission = r#"mission = { theatre = "Caucasus", coalition = { blue = { country = { {
+            id = 2, name = "USA", plane = { group = { { name = "Tanker", groupId = 1, x = 0, y = 0,
+              units = { { name = "T1", unitId = 1, type = "X-Test", x = 0, y = 0, skill = "High",
+                payload = { fuel = 1000, chaff = 0, flare = 0, gun = 0, pylons = {} } } },
+              route = { points = { { x = 0, y = 0, alt = 6000, speed = 200, type = "Turning Point",
+                action = "Turning Point" } } } } } } } } } } }"#;
+        m.set_lua("mission", &dcs_lua::parse_chunk(mission).unwrap());
+        let path = top.join("m.miz");
+        m.save(&path).unwrap();
+        let s = Server::new(Arc::new(AppState::new(Some(top.join("cache")))));
+        assert!(call(&s, "open_mission", json!({ "path": path })).0);
+
+        let orbit = |args: Value| {
+            let mut a = json!({ "group": "Tanker", "index": 0 });
+            let more = args.as_object().unwrap().clone();
+            a.as_object_mut().unwrap().extend(more);
+            call(&s, "set_orbit", a)
+        };
+        let (ok, text) = orbit(json!({ "pattern": "Race-Track" }));
+        assert!(!ok && text.contains("next waypoint"), "{text}");
+        assert!(orbit(json!({ "pattern": "Anchored", "hot_leg": 90, "duration": 600 })).0);
+        // What is not given stays.
+        let (ok, text) = orbit(json!({ "altitude": 5000, "duration": 0 }));
+        assert!(ok, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let o = &v["group"]["route"][0]["orbit"];
+        assert_eq!(
+            (&o["pattern"], &o["altitude"]),
+            (&json!("Anchored"), &json!(5000))
+        );
+        assert!(
+            o["duration"].is_null() && o["flown_speed"] == json!(200),
+            "{o}"
+        );
+        assert!(orbit(json!({ "remove": true })).0);
+        assert!(!orbit(json!({ "remove": true })).0);
+
+        let (ok, text) = call(
+            &s,
+            "loadout_options",
+            json!({ "type": "X-Test", "search": "aim" }),
+        );
+        assert!(
+            ok && text.contains("AIM-1") && !text.contains("Bomb"),
+            "{text}"
+        );
+        let set = |v: Value| call(&s, "set_loadout", json!({ "group": "Tanker", "pylons": v }));
+        let (ok, text) = set(json!({ "1": "aim-1" }));
+        assert!(ok, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["group"]["units"][0]["payload"]["pylons"]["1"],
+            json!("{A}")
+        );
+        assert_eq!(v["weight"]["total"], json!(10_090));
+        assert!(!set(json!({ "1": "AIM-9" })).0);
+        assert!(!set(json!({ "2": "{A}" })).0);
+        let (ok, text) = set(json!({ "1": null }));
+        assert!(ok && !text.contains("{A}"), "{text}");
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

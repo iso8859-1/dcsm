@@ -40,7 +40,7 @@ For these, DCS has to run an export mission:
 
 | Data | Mission | Without it |
 |---|---|---|
-| **Unit types, countries and aircraft sizes** (once for all maps; again after installing mods or when DCS adds units) | any one, with the hook (below) | no units to choose for new groups; parking spots are not checked for size |
+| **Unit types, countries, aircraft sizes and what aircraft can carry** (once for all maps; again after installing mods or when DCS adds units) | any one, with the hook (below) | no units to choose for new groups; parking spots are not checked for size; only ready-made loadouts |
 | **Helipads without a radio** (most of them: 144 in Syria, 109 in Cold War Germany) and DCS's own airfield names | the overview | these helipads are missing: no parking there, not in lists |
 | Latitude and longitude | `--geo` | an LLM can only use map metres |
 | Water at 10 m along rivers and shores; a few vehicles and shelters on airfields | `--everything` | coarser shores |

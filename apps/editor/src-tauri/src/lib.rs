@@ -56,6 +56,14 @@ commands! {
         value: Option<api::options::OptionValue>,
         entry: Option<usize>,
     ) -> R<EditResult>;
+    fn set_orbit(file: String, index: usize, orbit: Option<api::orbit::Orbit>) -> R<EditResult>;
+    fn loadout_options(type_name: String) -> R<api::loadout::LoadoutOptions>;
+    fn loadout_weight(file: String, index: usize) -> R<Option<api::loadout::Weight>>;
+    fn set_payload(
+        file: String,
+        units: Vec<usize>,
+        change: api::loadout::PayloadChange,
+    ) -> R<EditResult>;
     fn set_start(file: String, start: doc::Start) -> R<EditResult>;
     fn mission_countries() -> R<Vec<CountryView>>;
     fn unit_types(country: String, category: String) -> R<Vec<catalog::TypeInfo>>;
@@ -312,6 +320,10 @@ pub fn run() {
             set_waypoint_props,
             waypoint_options,
             set_waypoint_option,
+            set_orbit,
+            loadout_options,
+            loadout_weight,
+            set_payload,
             set_start,
             set_parking,
             build_miz,

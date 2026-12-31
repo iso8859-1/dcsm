@@ -35,6 +35,8 @@ pub(crate) const AIRFIELDS: &str = "airfields.lua";
 const AIRCRAFT: &str = "aircraft.lua";
 /// Unit types and countries from DCS, the same for all maps: `<root>/units.lua`.
 const UNITS: &str = "units.lua";
+/// What the pylons of aircraft take, the same for all maps.
+const WEAPONS: &str = "weapons.lua";
 
 /// The default cache folder: `%LOCALAPPDATA%\dcsm\terrain` on Windows,
 /// `$XDG_CACHE_HOME/dcsm/terrain` or `~/.cache/dcsm/terrain` elsewhere.
@@ -451,13 +453,30 @@ impl Cache {
 
     /// Unit types and countries; empty without data.
     pub fn units(&self) -> Result<Table> {
-        let path = self.root.join(UNITS);
+        self.shared(UNITS, "units")
+    }
+
+    /// Stores what the pylons of aircraft take (`{ types = {...}, stores =
+    /// {...}, tasks = {...} }`), as the hook wrote it.
+    pub fn store_weapons(&self, text: &str) -> Result<()> {
+        std::fs::create_dir_all(&self.root)?;
+        crate::write_file(&self.root.join(WEAPONS), text.as_bytes())?;
+        Ok(())
+    }
+
+    /// What the pylons of aircraft take; empty without data.
+    pub fn weapons(&self) -> Result<Table> {
+        self.shared(WEAPONS, "weapons")
+    }
+
+    fn shared(&self, file: &str, name: &str) -> Result<Table> {
+        let path = self.root.join(file);
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Table::new()),
             Err(e) => return Err(e.into()),
         };
-        parse_named(&text, "units").map_err(|e| invalid(format!("{}: {e}", path.display())))
+        parse_named(&text, name).map_err(|e| invalid(format!("{}: {e}", path.display())))
     }
 }
 

@@ -62,8 +62,8 @@ as for any git conflict (VS Code shows both sides), then commit.
 
 ## Going back and forth with the DCS mission editor
 
-Some things are done best in the DCS mission editor (loadouts, tasks,
-zones, drawings). That works:
+Some things are done best in the DCS mission editor (AI tasks,
+fuzes and laser codes). That works:
 
 1. In the editor, **Build .miz**.
 2. Open that `.miz` in the DCS mission editor, change it, save it.

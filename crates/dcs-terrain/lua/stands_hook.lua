@@ -15,6 +15,8 @@
 -- the unit types (display names, the countries that have them, defaults for
 -- new aircraft) and countries to
 --   Saved Games\DCS\dcsm-terrain\units.lua
+-- and what the pylons of all aircraft can carry, with names and weights, to
+--   Saved Games\DCS\dcsm-terrain\weapons.lua
 -- Everything runs protected; problems go to dcs.log.
 
 local MARKER = 'dcsm terrain export'
@@ -49,7 +51,7 @@ end
 local function unit_db(report)
     local candidates = {}
     local ok, m = pcall(require, 'me_db_api')
-    report[#report + 1] = 'require me_db_api: ' .. (ok and type(m) or tostring(m))
+    report[#report + 1] = 'require me_db_api: ' .. (ok and type(m) or tostring(m):match('[^\r\n]*'))
     if ok and type(m) == 'table' then
         candidates[#candidates + 1] = m.db
         candidates[#candidates + 1] = m
@@ -291,6 +293,136 @@ local function export_units(dir)
     log_info('unit types: ' .. table.concat(report, '; '))
 end
 
+-- What each pylon of each aircraft takes, from the unit database and the list
+-- of weapons (`db.Weapons.Categories`), as the mission editor's loadout panel
+-- reads them (me_loadoututils.lua).
+local function export_weapons(dir)
+    local report = {}
+    local db = unit_db(report)
+    local lines = {}
+    local function line(s) lines[#lines + 1] = s end
+
+    -- Rules of a pylon: stations that must or must not carry something else.
+    local function rules(list)
+        if type(list) ~= 'table' then return nil end
+        local out = {}
+        for _, r in ipairs(list) do
+            if type(r) == 'table' and tonumber(r.station) then
+                local stores
+                if type(r.loadout) == 'table' then
+                    stores = {}
+                    for _, c in ipairs(r.loadout) do
+                        if type(c) == 'string' then stores[#stores + 1] = c end
+                    end
+                end
+                out[#out + 1] = { station = tonumber(r.station), loadout = stores }
+            end
+        end
+        return out[1] and out or nil
+    end
+
+    line('weapons = {')
+    line('types = {')
+    local count, used = 0, {}
+    local function add(list)
+        for _, u in ipairs(list or {}) do
+            if type(u) == 'table' and type(u.type) == 'string' then
+                count = count + 1
+                local pc = type(u.passivCounterm) == 'table' and u.passivCounterm or {}
+                local function charge(t)
+                    if type(t) ~= 'table' then return nil end
+                    return { size = tonumber(t.chargeSz), step = tonumber(t.increment) }
+                end
+                local ammo = {}
+                for _, a in ipairs(type(u.ammo_type) == 'table' and u.ammo_type or {}) do
+                    ammo[#ammo + 1] = tostring(a)
+                end
+                local head = {
+                    empty = tonumber(u.EmptyWeight), max = tonumber(u.MaxTakeOffWeight),
+                    fuel = tonumber(u.MaxFuelWeight), ammo = tonumber(u.AmmoWeight),
+                    gun = u.Guns ~= nil, ammo_types = ammo[1] and ammo or nil,
+                    charges = tonumber(pc.SingleChargeTotal),
+                    chaff = charge(pc.chaff), flare = charge(pc.flare),
+                }
+                line(string.format('[%q] = { data = %s, pylons = {', u.type, lit(head)))
+                for i, p in ipairs(type(u.Pylons) == 'table' and u.Pylons or {}) do
+                    local number = tonumber(p.Number) or i
+                    line(string.format('{ number = %d, order = %d, name = %s, mass = %s, stores = {',
+                        number, tonumber(p.Order) or number,
+                        p.DisplayName and string.format('%q', tostring(p.DisplayName)) or 'nil',
+                        lit(tonumber(p.mass) or 0)))
+                    for _, l in ipairs(type(p.Launchers) == 'table' and p.Launchers or {}) do
+                        if type(l) == 'table' and type(l.CLSID) == 'string' and not l.obsolete then
+                            used[l.CLSID] = true
+                            line(lit({
+                                id = l.CLSID, mass = tonumber(l.add_mass),
+                                required = rules(l.required), forbidden = rules(l.forbidden),
+                            }) .. ',')
+                        end
+                    end
+                    line('} },')
+                end
+                line('} },')
+            end
+        end
+    end
+    if db then
+        add(db.Units.Planes and db.Units.Planes.Plane)
+        add(db.Units.Helicopters and db.Units.Helicopters.Helicopter)
+    end
+    line('},')
+
+    -- The weapons themselves: names, categories and weights.
+    line('stores = {')
+    local display = rawget(_G, 'get_weapon_display_name_by_clsid')
+    local categories = db and type(db.Weapons) == 'table' and db.Weapons.Categories
+    local stores = 0
+    for _, c in pairs(type(categories) == 'table' and categories or {}) do
+        for _, l in pairs(type(c) == 'table' and type(c.Launchers) == 'table' and c.Launchers or {}) do
+            if type(l) == 'table' and type(l.CLSID) == 'string' and used[l.CLSID] then
+                used[l.CLSID] = nil
+                stores = stores + 1
+                local name
+                if display then
+                    local ok, n = pcall(display, l.CLSID)
+                    if ok and type(n) == 'string' and n ~= '' then name = n end
+                end
+                name = name or l.displayName or l.DisplayName or l.name
+                local a = type(l.attribute) == 'table' and l.attribute or {}
+                line(string.format('[%q] = %s,', l.CLSID, lit({
+                    name = name and tostring(name) or nil,
+                    category = tostring(c.DisplayName or c.Name or ''),
+                    clean = c.Name == 'CLEAN' or nil,
+                    weight = tonumber(l.Weight), empty = tonumber(l.Weight_Empty),
+                    -- wsType of fuel tanks.
+                    tank = (a[1] == 1 and a[2] == 3 and a[3] == 43) or nil,
+                })))
+            end
+        end
+    end
+    line('},')
+    local missing = 0
+    for _ in pairs(used) do missing = missing + 1 end
+
+    -- Numbers of the main tasks, which ready-made loadouts name.
+    line('tasks = {')
+    for _, t in pairs(db and db.Units.Planes and db.Units.Planes.Tasks or {}) do
+        if type(t) == 'table' and tonumber(t.WorldID) and t.Name then
+            line(string.format('[%d] = %q,', t.WorldID, tostring(t.Name)))
+        end
+    end
+    line('},')
+    line('}')
+    report[#report + 1] = string.format('%d aircraft types, %d weapons, %d without data', count, stores, missing)
+
+    local f = assert(io.open(dir .. 'weapons.lua', 'w'))
+    f:write('-- dcsm terrain: what aircraft can carry, written by the dcsm hook\n')
+    for _, r in ipairs(report) do f:write('-- ', r, '\n') end
+    f:write(table.concat(lines, '\n'), '\n')
+    f:close()
+    log_info('weapons: ' .. table.concat(report, '; '))
+end
+
 local function export()
     local ok, mission = pcall(function() return DCS.getCurrentMission().mission end)
     if not ok or type(mission) ~= 'table' then return end
@@ -333,6 +465,8 @@ local function export()
     if not okA then log_info('aircraft sizes failed: ' .. tostring(errA)) end
     local okU, errU = pcall(export_units, dir)
     if not okU then log_info('unit types failed: ' .. tostring(errU)) end
+    local okW, errW = pcall(export_weapons, dir)
+    if not okW then log_info('weapons failed: ' .. tostring(errW)) end
     local path = dir .. theatre .. '_stands.lua'
     local f = assert(io.open(path, 'w'))
     f:write(table.concat(lines, '\n'), '\n')

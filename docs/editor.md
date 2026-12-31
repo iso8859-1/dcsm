@@ -30,8 +30,8 @@ familiar. Every change can be undone.
 
 ### Changes made in the DCS mission editor
 
-Some things are done best in the DCS mission editor (loadouts, AI tasks,
-zones). Open the `.miz` you built there, change it and save it. When you
+Some things are done best in the DCS mission editor (AI tasks,
+fuzes). Open the `.miz` you built there, change it and save it. When you
 come back to dcsm, it notices: a bar above the map says "training.miz was
 saved in the DCS mission editor". **Import changes** brings them into the
 mission; **Ignore** leaves them out (until the file is saved again).
@@ -171,10 +171,55 @@ On the right, for the selected group:
   it; the group then keeps what an earlier waypoint set. "auto" marks
   options DCS added for the group's main task; changing one makes it yours.
   "if" marks options with start or stop conditions, which only the DCS
-  mission editor can change. The waypoint's other tasks (orbit, attack, ...)
+  mission editor can change. The waypoint's other tasks (attack, escort, ...)
   are listed, but not editable yet.
+- **Orbit** of an aircraft waypoint: see [below](#orbits).
+- **Loadout** of an aircraft: see [below](#loadouts).
 
 Renaming a group does not change triggers or scripts that use its old name.
+
+### Orbits
+
+At a waypoint of an aircraft group, choose under **Orbit**:
+
+- **Circle** at the waypoint,
+- **Race-track** to the next waypoint and back (not at the last one), or
+- **Anchored**: a pattern with its own hot leg bearing, leg length, width
+  (5 to 50 nm) and turn direction.
+
+Altitude and speed are the waypoint's unless you give others; empty the
+field to go back. **For** is how long the group stays, in minutes. Without it
+the group stays until DCS sends it home or a trigger or script gives it
+another task, so it does not fly on to the next waypoint. Other start and
+stop conditions set in the DCS mission editor are kept.
+
+An orbit comes after the waypoint's other tasks; tankers and AWACS keep
+their main task before it. The map shows the selected group's orbits as thin
+outlines. They are approximate: DCS does not say how exactly it flies them.
+
+### Loadouts
+
+**Edit...** beside **Loadout** opens the editor for fuel, weapons, pods and
+tanks per pylon, chaff and flares, gun ammunition, with the total weight.
+
+- **Change the whole flight** applies each change to all aircraft of the
+  group. Without it only the chosen one changes; **Copy to the whole
+  flight** in the properties panel gives the others the same loadout.
+- **Ready-made** lists the loadouts that come with DCS and with mods, and
+  your own from the DCS mission editor. Choosing one replaces all pylons; fuel
+  and countermeasures stay.
+- As in the DCS mission editor, some weapons bring something along on
+  another pylon or rule it out: those pylons change with them.
+- Chaff and flares share the dispensers: more of one can mean less of the
+  other.
+- Fuzes and laser codes cannot be changed here yet. New weapons get DCS's
+  defaults; ready-made loadouts bring theirs; what was set in the DCS mission
+  editor stays while the weapon stays.
+
+What each pylon takes comes from DCS itself, through the dcsm hook: in the
+**DCS exports** menu update the hook, then make, fly and import an overview
+mission ([Map data](maps.md)). Do it again after installing aircraft mods.
+Until then only the ready-made loadouts can be chosen.
 
 ### Parking
 

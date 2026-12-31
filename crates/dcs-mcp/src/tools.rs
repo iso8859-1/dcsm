@@ -2,7 +2,7 @@
 //! (groups by name, absolute positions, parking chosen for it, trigger
 //! fields filled with defaults).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -192,7 +192,7 @@ pub fn all() -> Vec<Tool> {
         read(
             "get_group",
             "A group in full: units (type, position, heading, skill, parking), route (waypoints \
-             with type, altitude, speed, options such as ROE), radio, start, flags.",
+             with type, altitude, speed, orbit, options such as ROE), loadouts, radio, start, flags.",
             vec![group_param()],
             get_group,
         ),
@@ -479,6 +479,81 @@ pub fn all() -> Vec<Tool> {
                 )),
             ],
             set_waypoint_option,
+        ),
+        tool(
+            "set_orbit",
+            "Lets an aircraft group orbit at a waypoint (tankers, AWACS, CAP), changes that orbit \
+             (unset properties stay) or removes it. Without a duration it stays there.",
+            vec![
+                group_param(),
+                i("index", "Waypoint index, from 0"),
+                opt(one_of(
+                    "pattern",
+                    &["Circle", "Race-Track", "Anchored"],
+                    "Circle (default); Race-Track: to the next waypoint and back; Anchored: with \
+                     its own bearing and size",
+                )),
+                opt(n(
+                    "altitude",
+                    "Metres above sea level; default: the waypoint's",
+                )),
+                opt(n("speed", "Metres per second; default: the waypoint's")),
+                opt(n(
+                    "duration",
+                    "Seconds until the group flies on; 0: no limit",
+                )),
+                opt(n("hot_leg", "Anchored: bearing of the hot leg, degrees")),
+                opt(n("leg_length", "Anchored: metres, up to 148000")),
+                opt(n("width", "Anchored: metres, 9250 to 92500")),
+                opt(b("clockwise", "Anchored: turn right")),
+                opt(b("remove", "Remove the orbit")),
+            ],
+            set_orbit,
+        ),
+        read(
+            "loadout_options",
+            "What an aircraft type can carry: ready-made loadouts (`presets`), and per pylon the \
+             weapons, pods and tanks it takes, with names and weights in kg; also fuel, chaff and \
+             flare limits. The loadout set now: get_group.",
+            vec![
+                s("type", "DCS aircraft type, e.g. F-16C_50"),
+                opt(i("pylon", "Only this pylon")),
+                opt(s(
+                    "search",
+                    "Only weapons whose name contains this, e.g. AIM-120",
+                )),
+            ],
+            loadout_options,
+        ),
+        tool(
+            "set_loadout",
+            "Changes fuel, countermeasures and weapons of one aircraft or the whole flight; unset \
+             properties stay. Weapons are given by id or exact name (loadout_options).",
+            vec![
+                group_param(),
+                opt(i("unit", "Unit index, from 0; default: the whole flight")),
+                opt(s(
+                    "preset",
+                    "A ready-made loadout by name: replaces all pylons",
+                )),
+                opt(b("clear", "Empty all pylons first")),
+                opt(raw(
+                    "pylons",
+                    json!({ "type": "object",
+                        "additionalProperties": { "type": ["string", "null"] },
+                        "description": "Pylon number to weapon id or name, or null for nothing, \
+                                        e.g. {\"1\": \"{40EF17B7-F508-45de-8566-6FFECC0C1AB8}\"}" }),
+                )),
+                opt(n("fuel", "Internal fuel, kg")),
+                opt(i("chaff", "Chaff; may leave less room for flares")),
+                opt(i("flare", "Flares; may leave less room for chaff")),
+                opt(i("gun", "Gun ammunition, percent")),
+                opt(i(
+                    "ammo_type",
+                    "Kind of gun ammunition, from 1 (loadout_options)",
+                )),
+            ],
+            set_loadout,
         ),
         tool(
             "set_start",
@@ -2001,6 +2076,126 @@ fn set_waypoint_option(st: &AppState, a: &Args) -> R {
         value,
         entry,
     )?)
+}
+
+fn set_orbit(st: &AppState, a: &Args) -> R {
+    let file = group_file(st, a)?;
+    let index = a.usize("index")?;
+    if a.opt_bool("remove")?.unwrap_or(false) {
+        return edited(api::set_orbit(st, file, index, None)?);
+    }
+    let now = group(st, &file)?;
+    let now = now.route.get(index).ok_or(format!("no waypoint {index}"))?;
+    let now = now.orbit.as_ref().map(|o| &o.orbit);
+    let num = |key: &str, of: fn(&api::orbit::Orbit) -> Option<f64>| {
+        Ok::<_, String>(a.opt_f64(key)?.or(now.and_then(of)))
+    };
+    let orbit = api::orbit::Orbit {
+        pattern: a
+            .opt_str("pattern")
+            .or(now.map(|o| o.pattern.clone()))
+            .unwrap_or_else(|| "Circle".to_owned()),
+        altitude: num("altitude", |o| o.altitude)?,
+        speed: num("speed", |o| o.speed)?,
+        duration: num("duration", |o| o.duration)?.filter(|d| *d != 0.0),
+        hot_leg: num("hot_leg", |o| o.hot_leg)?,
+        leg_length: num("leg_length", |o| o.leg_length)?,
+        width: num("width", |o| o.width)?,
+        clockwise: a.opt_bool("clockwise")?.or(now.and_then(|o| o.clockwise)),
+    };
+    edited(api::set_orbit(st, file, index, Some(orbit))?)
+}
+
+fn loadout_options(st: &AppState, a: &Args) -> R {
+    let type_name = a.str("type")?;
+    let mut o = api::loadout_options(st, type_name.clone())?;
+    if !o.known && o.presets.is_empty() {
+        return Err(format!(
+            "nothing is known about loadouts of {type_name}: is it an aircraft type (unit_types)? \
+             If so, the user has to update the dcsm hook and import an export mission"
+        ));
+    }
+    let pylon = a.has("pylon").then(|| a.usize("pylon")).transpose()?;
+    let search = a.opt_str("search").map(|s| s.to_lowercase());
+    if let Some(n) = pylon {
+        o.pylons.retain(|p| p.number == n as i64);
+    }
+    if let Some(s) = &search {
+        o.stores.retain(|_, x| x.name.to_lowercase().contains(s));
+        for p in &mut o.pylons {
+            p.stores.retain(|id| o.stores.contains_key(id));
+        }
+    }
+    if pylon.is_some() || search.is_some() {
+        o.presets.clear();
+        let used: BTreeSet<String> = o.pylons.iter().flat_map(|p| p.stores.clone()).collect();
+        o.stores.retain(|id, _| used.contains(id));
+    }
+    // The ids are the keys already.
+    let mut v = to_value(&o)?;
+    for (_, s) in v["stores"].as_object_mut().into_iter().flatten() {
+        if let Some(s) = s.as_object_mut() {
+            s.remove("id");
+            s.retain(|_, v| *v != json!(0.0) && *v != json!(false));
+        }
+    }
+    Ok(v)
+}
+
+fn set_loadout(st: &AppState, a: &Args) -> R {
+    let file = group_file(st, a)?;
+    let units = match a.has("unit") {
+        true => vec![a.usize("unit")?],
+        false => Vec::new(),
+    };
+    let whole = |k: &str| {
+        let v = a.has(k).then(|| a.usize(k)).transpose()?;
+        Ok::<_, String>(v.map(|v| v as i64))
+    };
+    let mut pylons: BTreeMap<i64, Option<String>> = match a.has("pylons") {
+        true => a.parse("pylons")?,
+        false => BTreeMap::new(),
+    };
+    if !pylons.is_empty() {
+        let g = group(st, &file)?;
+        let unit = g.units.get(units.first().copied().unwrap_or(0));
+        let ty = unit.ok_or("no such unit")?.type_name.clone();
+        let o = api::loadout_options(st, ty)?;
+        for (number, id) in &mut pylons {
+            let Some(name) = id else {
+                continue;
+            };
+            if o.stores.contains_key(name.as_str()) {
+                continue;
+            }
+            // By name: the one this pylon takes.
+            let takes = o.pylons.iter().find(|p| p.number == *number);
+            let found = takes.into_iter().flat_map(|p| &p.stores).find(|id| {
+                let s = o.stores.get(*id);
+                s.is_some_and(|s| s.name.eq_ignore_ascii_case(name.trim()))
+            });
+            if let Some(found) = found {
+                *name = found.clone();
+            }
+        }
+    }
+    let change = api::loadout::PayloadChange {
+        copy_from: None,
+        clear: a.opt_bool("clear")?.unwrap_or(false),
+        preset: a.opt_str("preset"),
+        pylons,
+        fuel: a.opt_f64("fuel")?,
+        chaff: whole("chaff")?,
+        flare: whole("flare")?,
+        gun: whole("gun")?,
+        ammo_type: whole("ammo_type")?,
+    };
+    let index = units.first().copied().unwrap_or(0);
+    let mut v = edited(api::set_payload(st, file.clone(), units, change)?)?;
+    if let Some(w) = api::loadout_weight(st, file, index)? {
+        v["weight"] = to_value(w)?;
+    }
+    Ok(v)
 }
 
 fn set_start(st: &AppState, a: &Args) -> R {

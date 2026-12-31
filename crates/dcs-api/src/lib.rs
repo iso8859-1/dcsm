@@ -14,7 +14,9 @@ pub mod doc;
 pub mod drawings;
 pub mod exports;
 pub mod git;
+pub mod loadout;
 pub mod options;
+pub mod orbit;
 pub mod render;
 pub mod view3d;
 pub mod zones;
@@ -51,6 +53,8 @@ pub struct AppState {
     doc: Mutex<Option<Document>>,
     /// Unit types and countries, loaded on first use.
     catalog: Mutex<Option<Arc<catalog::Catalog>>>,
+    /// What the pylons of aircraft take, loaded on first use.
+    weapons: Mutex<Option<Arc<loadout::Weapons>>>,
     /// Map objects, roads and railways per map, loaded on first use.
     features: Mutex<HashMap<String, Arc<MapFeatures>>>,
     /// Forest per map (land cover and DCS's single trees), loaded on first use.
@@ -103,6 +107,7 @@ impl AppState {
             terrains: Mutex::new(HashMap::new()),
             doc: Mutex::new(None),
             catalog: Mutex::new(None),
+            weapons: Mutex::new(None),
             features: Mutex::new(HashMap::new()),
             forests: Mutex::new(HashMap::new()),
             roads: Mutex::new(HashMap::new()),
@@ -147,6 +152,7 @@ impl AppState {
         clear(&self.towns);
         clear(&self.geos);
         *self.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.weapons.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Ok(c) = self.catalog() {
             let mut doc = self.doc.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(doc) = &mut *doc {
@@ -304,6 +310,28 @@ impl AppState {
         Ok(loaded)
     }
 
+    /// What aircraft can carry: DCS's list as the hook exported it, and the
+    /// loadouts found in the DCS folders.
+    pub fn weapons(&self) -> Result<Arc<loadout::Weapons>, String> {
+        let mut w = self.weapons.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(w) = &*w {
+            return Ok(w.clone());
+        }
+        let table = match &self.cache_root {
+            Some(root) => dcs_terrain::cache::Cache::new(root)
+                .weapons()
+                .map_err(|e| e.to_string())?,
+            None => Table::new(),
+        };
+        let dcs = dcs_terrain::read::dcs_install(None).ok();
+        let saved = dcs_terrain::jobs::saved_games(None).ok();
+        let mut loaded = loadout::Weapons::from_table(&table);
+        loaded.presets = loadout::read_presets(dcs.as_deref(), saved.as_deref());
+        let loaded = Arc::new(loaded);
+        *w = Some(loaded.clone());
+        Ok(loaded)
+    }
+
     /// The cached terrain of a map (empty if nothing is cached).
     pub fn terrain(&self, theatre: &str) -> Result<Arc<Terrain>, String> {
         let mut terrains = self.terrains.lock().unwrap_or_else(|e| e.into_inner());
@@ -393,7 +421,8 @@ pub struct WaypointView {
     pub action: Option<String>,
     /// ROE, alarm state, formation, ... set here.
     pub options: Vec<options::WaypointOption>,
-    /// Names of its other tasks, e.g. `Orbit` (changed in the DCS editor).
+    pub orbit: Option<orbit::OrbitView>,
+    /// Names of its other tasks, e.g. `Bombing` (changed in the DCS editor).
     pub other_tasks: Vec<String>,
 }
 
@@ -412,6 +441,8 @@ pub struct UnitView {
     /// Parking spot number and stand name, when parked.
     pub parking: Option<i64>,
     pub parking_id: Option<String>,
+    /// Aircraft: fuel, countermeasures and weapons.
+    pub payload: Option<loadout::Payload>,
 }
 
 #[derive(Serialize, Debug)]
@@ -547,6 +578,7 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
                     .get("parking_id")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                payload: loadout::payload_of(g.category, u),
             })
             .collect(),
         route: g
@@ -567,6 +599,7 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
                     speed: p.speed,
                     action: p.action.clone(),
                     options,
+                    orbit: orbit::at_waypoint(p),
                     other_tasks,
                 }
             })
@@ -955,6 +988,54 @@ pub fn set_waypoint_option(
     with_doc(state, |doc| {
         let file = doc.set_waypoint_option(&file, index, &key, value.as_ref(), entry)?;
         Ok(edit_result(doc, &[file]))
+    })
+}
+
+/// Sets a waypoint's orbit, or removes it (none).
+pub fn set_orbit(
+    state: &AppState,
+    file: String,
+    index: usize,
+    orbit: Option<orbit::Orbit>,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let file = doc.set_orbit(&file, index, orbit.as_ref())?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+/// What an aircraft type can carry, and its ready-made loadouts.
+pub fn loadout_options(
+    state: &AppState,
+    type_name: String,
+) -> Result<loadout::LoadoutOptions, String> {
+    Ok(state.weapons()?.options(&type_name))
+}
+
+/// Weights of a unit with its loadout; `None` if the type is not known.
+pub fn loadout_weight(
+    state: &AppState,
+    file: String,
+    index: usize,
+) -> Result<Option<loadout::Weight>, String> {
+    let weapons = state.weapons()?;
+    with_doc(state, |doc| {
+        let unit = doc.group(&file).and_then(|g| g.group.units.get(index));
+        Ok(weapons.weight(unit.ok_or("no such unit")?))
+    })
+}
+
+/// Changes the payload of some units of a group (none given: all).
+pub fn set_payload(
+    state: &AppState,
+    file: String,
+    units: Vec<usize>,
+    change: loadout::PayloadChange,
+) -> Result<EditResult, String> {
+    let weapons = state.weapons()?;
+    with_doc(state, |doc| {
+        let files = doc.set_payload(&file, &units, &change, &weapons)?;
+        Ok(edit_result(doc, &files))
     })
 }
 

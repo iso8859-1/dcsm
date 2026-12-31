@@ -375,3 +375,19 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
 .zone-property .field { flex: 1; min-width: 0; }
 .zone-property button { flex: none; }
 .zone-users { margin: 4px 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
+.loadout-panel { width: 440px; max-height: calc(100% - 16px); overflow-y: auto; }
+.loadout-panel .pylons { margin: 6px 0; padding: 4px 0; border: solid #e3e6ea; border-width: 1px 0; }
+.loadout-panel .pylons .row { margin: 2px 0; }
+.loadout-panel .pylons .row.empty select { color: #8a929c; }
+.loadout-panel input[type="range"] { flex: 1; min-width: 0; }
+.loadout-panel .fuel { flex: 0 0 110px; text-align: right; font-variant-numeric: tabular-nums; }
+.note.warn, .props .note.warn { color: #a34a00; }
+.loadout-summary ul { list-style: none; margin: 0 0 4px 98px; padding: 0; font-size: 12px; }
+.loadout-summary .none { color: #8a929c; }
+.loadout-summary button.copy {
+  margin: 0 0 4px 98px; font: inherit; font-size: 11px; padding: 1px 7px;
+  border: 1px solid #cdd3da; border-radius: 3px; background: #fff; cursor: pointer;
+}
+.wp-orbit select { flex: 1; min-width: 0; }
+.orbit-fields { margin-left: 8px; padding-left: 8px; border-left: 2px solid #e3e6ea; }
+.orbit-fields .label { flex-basis: 74px; }

@@ -510,7 +510,7 @@ fn describe(info: &OptionInfo, value: Option<&OptionValue>) -> String {
     }
 }
 
-fn tasks(p: &Waypoint) -> Option<&Table> {
+pub(crate) fn tasks(p: &Waypoint) -> Option<&Table> {
     p.extra
         .get("task")?
         .as_table()?
@@ -520,17 +520,21 @@ fn tasks(p: &Waypoint) -> Option<&Table> {
         .as_table()
 }
 
-/// The options set at a waypoint, and the names of its other tasks.
+/// The options set at a waypoint, and the names of its other tasks (without
+/// its orbit, see [`crate::orbit`]).
 pub fn at_waypoint(category: Category, p: &Waypoint) -> (Vec<WaypointOption>, Vec<String>) {
     let mut options = Vec::new();
     let mut others = Vec::new();
+    let orbit = crate::orbit::entry(p);
     let list = tasks(p).into_iter().flat_map(Table::sequence);
     for (entry, task) in list.enumerate() {
         let Some(task) = task.as_table() else {
             continue;
         };
         let Some((row, params, conditional)) = option_of(task) else {
-            others.push(task_name(task));
+            if orbit != Some(entry) {
+                others.push(task_name(task));
+            }
             continue;
         };
         let value = params.get("value").and_then(OptionValue::from_lua);
@@ -559,7 +563,7 @@ pub fn empty_combo_task() -> Value {
     Value::Table(combo)
 }
 
-fn tasks_mut(p: &mut Waypoint) -> Result<&mut Table, String> {
+pub(crate) fn tasks_mut(p: &mut Waypoint) -> Result<&mut Table, String> {
     if p.extra.get("task").is_none() {
         p.extra.insert("task", empty_combo_task());
     }
@@ -576,7 +580,7 @@ fn tasks_mut(p: &mut Waypoint) -> Result<&mut Table, String> {
 }
 
 /// Writes the list back, numbered 1, 2, ... as DCS does.
-fn renumber(list: Vec<Value>) -> Table {
+pub(crate) fn renumber(list: Vec<Value>) -> Table {
     Table::from_sequence(list.into_iter().enumerate().map(|(i, mut t)| {
         if let Some(t) = t.as_table_mut()
             && t.get("number").is_some()
@@ -950,7 +954,7 @@ mod tests {
         set(Category::Plane, &mut p, "ROE", &N(4.0), None).unwrap();
         let (options, others) = at_waypoint(Category::Plane, &p);
         assert_eq!(options[0].entry, 1);
-        assert_eq!(others, ["EngageTargets", "Orbit"]);
+        assert_eq!(others, ["EngageTargets"]);
         let numbers: Vec<i64> = list(&p)
             .iter()
             .map(|t| {

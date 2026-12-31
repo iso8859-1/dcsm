@@ -18,6 +18,7 @@ import {
 } from "./api";
 import * as api from "./api";
 import type { LosParams, Overlay } from "./los";
+import { orbitPaths } from "./orbits";
 import { DOME, Glass, THREAT_COLORS, domesOf, ring, threatsOf, type Threat, type ThreatSettings } from "./threats";
 import { DRAG_TOOLS, POINT_TOOLS, dragged, make, type Handle, type Point, type Tool, type Values } from "./drawings";
 import { useDrawingLayers, type DrawingItem } from "./drawingLayers";
@@ -198,7 +199,7 @@ function preview(g: Group, d: Drag): Group {
     case "insert": {
       const [east, north] = add(d.position, d.offset);
       const route = [...g.route];
-      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false, alt_type: null, speed: null, action: null, options: [], other_tasks: [] });
+      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false, alt_type: null, speed: null, action: null, options: [], orbit: null, other_tasks: [] });
       return { ...g, route };
     }
   }
@@ -965,6 +966,17 @@ export function MapView(props: {
       updateTriggers: { getPath: heights },
       getColor: [...selColor, 220] as [number, number, number, number],
       getWidth: 2.5,
+      widthUnits: "pixels",
+    }),
+    // Where it orbits, about.
+    new PathLayer<{ points: [number, number][]; z: number | null }>({
+      id: "orbits",
+      data: selected && isAircraft(selected) ? orbitPaths(selected) : [],
+      ...lines,
+      getPath: (o) => o.points.map((p) => pos(p[0], p[1], o.z)),
+      updateTriggers: { getPath: heights },
+      getColor: [...selColor, 200] as [number, number, number, number],
+      getWidth: 1.5,
       widthUnits: "pixels",
     }),
     new ScatterplotLayer<InsertHandle>({

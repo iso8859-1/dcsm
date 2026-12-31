@@ -79,7 +79,9 @@ pub fn waiting(saved: &Path) -> usize {
     };
     entries
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".txt") || n == "units.lua" || n == "aircraft.lua")
+        .filter(|n| {
+            n.ends_with(".txt") || ["units.lua", "aircraft.lua", "weapons.lua"].contains(&&**n)
+        })
         .count()
 }
 
@@ -636,6 +638,36 @@ pub fn import(cache: &Cache, saved: &Path, say: Say) -> Result<()> {
                 );
             }
             Err(e) => say!(say, "skipped  units.lua: {e}"),
+        }
+    }
+    // What the pylons of aircraft take, from the dcsm hook, for all maps.
+    let weapons = dir.join("weapons.lua");
+    if let Ok(text) = std::fs::read_to_string(&weapons) {
+        hook_files = true;
+        let count = |t: &dcs_lua::Table, key: &str| {
+            t.get(key)
+                .and_then(dcs_lua::Value::as_table)
+                .map_or(0, |t| t.len())
+        };
+        match crate::cache::parse_named(&text, "weapons") {
+            Ok(t) if count(&t, "types") > 0 => {
+                cache
+                    .store_weapons(&text)
+                    .with_context(|| "storing weapons")?;
+                std::fs::remove_file(&weapons)
+                    .with_context(|| format!("deleting {}", weapons.display()))?;
+                say!(
+                    say,
+                    "imported weapons.lua: {} weapons for {} aircraft types",
+                    count(&t, "stores"),
+                    count(&t, "types")
+                );
+            }
+            Ok(_) => say!(
+                say,
+                "skipped  weapons.lua: no aircraft types (see the comments in it)"
+            ),
+            Err(e) => say!(say, "skipped  weapons.lua: {e}"),
         }
     }
     if files.is_empty() && hook_files {

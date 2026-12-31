@@ -17,6 +17,7 @@ import * as los from "./los";
 import { ThreatPanel } from "./ThreatPanel";
 import { loadThreats, saveThreats, type ThreatSettings } from "./threats";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
+import { LoadoutPanel, forgetLoadouts } from "./LoadoutPanel";
 import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
 import { DCS_FOLDER } from "./drawingFiles";
 import { DrawingProperties, DrawingsPanel } from "./DrawingsPanel";
@@ -261,6 +262,7 @@ export function App() {
   }, []);
   /// Exports were imported: maps, airfields and unit types may be new.
   const onImported = useCallback(() => {
+    forgetLoadouts();
     const at = theatreRef.current;
     api.terrainInfo(at).then(
       (t) => theatreRef.current === at && setTerrain(t),
@@ -632,6 +634,8 @@ export function App() {
     [mission, selectedFile],
   );
 
+  // The loadout of the selected aircraft, over the map.
+  const [loadoutOpen, setLoadoutOpen] = useState(false);
   // Threat ranges around the units.
   const [threatsOpen, setThreatsOpen] = useState(false);
   const [threats, setThreats] = useState(loadThreats);
@@ -1755,6 +1759,17 @@ export function App() {
           stand={stand}
           onStand={(east, north, eye) => setStand({ east, north, eye })}
         />
+        {loadoutOpen && selectedGroup && isAircraft(selectedGroup) && (
+          <LoadoutPanel
+            group={selectedGroup}
+            unitIndex={selectedUnit}
+            metric={units === "metric"}
+            onSelectUnit={(i) => selectUnit(selectedGroup.file, i)}
+            onChange={(list, change) => run(api.setPayload(selectedGroup.file, list, change))}
+            onError={setError}
+            onClose={() => setLoadoutOpen(false)}
+          />
+        )}
         {threatsOpen && (
           <ThreatPanel
             settings={threats}
@@ -1850,6 +1865,9 @@ export function App() {
             park={(airbase, stands) => run(api.setParking(selectedGroup.file, airbase, stands.map(toParam)))}
             setUnit={(i, p) => run(api.setUnitProps(selectedGroup.file, i, p))}
             setWaypoint={(i, p) => run(api.setWaypointProps(selectedGroup.file, i, p))}
+            setOrbit={(i, o) => run(api.setOrbit(selectedGroup.file, i, o))}
+            setPayload={(list, change) => run(api.setPayload(selectedGroup.file, list, change))}
+            onLoadout={() => setLoadoutOpen(!loadoutOpen)}
             setOption={(i, key, value, entry) => run(api.setWaypointOption(selectedGroup.file, i, key, value, entry))}
             onError={setError}
           />

@@ -2,11 +2,13 @@
 // waypoint. Values apply on Enter or when a field is left (one undo step
 // each); Esc reverts the input.
 import { useEffect, useState, type ReactNode } from "react";
-import type { Airbase, Group, GroupProps, OptionValue, Stand, Start, UnitProps, WaypointProps } from "./api";
+import type { Airbase, Group, GroupProps, OptionValue, Orbit, PayloadChange, Stand, Start, UnitProps, WaypointProps } from "./api";
 import { fits, moveUnit, taken, type Sizes } from "./parking";
 import { TypePicker } from "./TypePicker";
 import { HeadingDial } from "./HeadingDial";
 import { WaypointOptions } from "./WaypointOptions";
+import { OrbitEditor } from "./OrbitEditor";
+import { LoadoutSummary } from "./LoadoutPanel";
 
 export type Units = "metric" | "imperial";
 
@@ -170,6 +172,12 @@ export function PropertiesPanel(props: {
   setWaypoint: (index: number, p: WaypointProps) => void;
   /// Sets a waypoint option (null removes it); `entry` is its place in the task list.
   setOption: (index: number, key: string, value: OptionValue | null, entry: number | null) => void;
+  /// Sets the orbit at a waypoint; null removes it.
+  setOrbit: (index: number, orbit: Orbit | null) => void;
+  /// Changes the payload of some units; none: of all.
+  setPayload: (units: number[], change: PayloadChange) => void;
+  /// Opens the loadout of the selected unit.
+  onLoadout: () => void;
   onError: (m: string) => void;
 }) {
   const { group: g, units } = props;
@@ -369,6 +377,16 @@ export function PropertiesPanel(props: {
               ))}
             </select>
           </Row>
+          {air && (
+            <LoadoutSummary
+              group={g}
+              unitIndex={unitIndex}
+              metric={metric}
+              onOpen={props.onLoadout}
+              onChange={props.setPayload}
+              onError={props.onError}
+            />
+          )}
           <Row label="Heading">
             <div className="heading-row">
               <HeadingDial value={unit.heading} onChange={(v) => props.setUnit(unitIndex, { heading: v })} />
@@ -475,6 +493,15 @@ export function PropertiesPanel(props: {
                   }}
                 />
               </Row>
+              {air && (
+                <OrbitEditor
+                  waypoint={wp}
+                  last={props.waypoint === g.route.length - 1}
+                  metric={metric}
+                  onSet={(o) => props.setOrbit(props.waypoint!, o)}
+                  onError={props.onError}
+                />
+              )}
               <WaypointOptions
                 category={g.category}
                 waypoint={wp}

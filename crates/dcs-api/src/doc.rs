@@ -1201,6 +1201,56 @@ impl Document {
         )
     }
 
+    /// Sets the orbit at waypoint `index`, or removes it.
+    pub fn set_orbit(
+        &mut self,
+        file: &str,
+        index: usize,
+        orbit: Option<&crate::orbit::Orbit>,
+    ) -> Result<String, String> {
+        self.edit_route(
+            file,
+            |g| format!("Change the orbit at waypoint {index} of {}", g.name),
+            |category, points| {
+                let last = index + 1 >= points.len();
+                let p = points
+                    .get_mut(index)
+                    .ok_or(format!("no waypoint {index}"))?;
+                crate::orbit::set(category, p, orbit, last)
+            },
+        )
+    }
+
+    /// Changes the payload of `units` of a group (empty: all).
+    pub fn set_payload(
+        &mut self,
+        file: &str,
+        units: &[usize],
+        change: &crate::loadout::PayloadChange,
+        weapons: &crate::loadout::Weapons,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |_, g| {
+            if !matches!(g.category, Category::Plane | Category::Helicopter) {
+                return Err("only aircraft have a loadout".to_owned());
+            }
+            let mut after = g.clone();
+            let all: Vec<usize> = (0..after.group.units.len()).collect();
+            for &i in if units.is_empty() { &all } else { units } {
+                let from = match change.copy_from {
+                    Some(from) => Some(g.group.units.get(from).ok_or(format!("no unit {from}"))?),
+                    None => None,
+                };
+                let unit = after.group.units.get_mut(i).ok_or(format!("no unit {i}"))?;
+                crate::loadout::change(unit, change, from, weapons)?;
+            }
+            let label = match units {
+                [i] => format!("Change the loadout of {}", g.group.units[*i].name),
+                _ => format!("Change the loadout of {}", g.group.name),
+            };
+            Ok((label, after))
+        })
+    }
+
     /// Changes how an aircraft group starts. Switching between cold and hot
     /// keeps everything else. Leaving an airfield, FARP or ship (to the air,
     /// or for helicopters to a ground start) removes the link and the units'
