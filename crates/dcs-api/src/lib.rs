@@ -419,6 +419,8 @@ pub struct WaypointView {
     pub alt: Option<f64>,
     /// At an airfield, FARP or ship: cannot be moved yet.
     pub linked: bool,
+    /// The airfield it is at.
+    pub airbase: Option<i64>,
     pub alt_type: Option<String>,
     /// Metres per second.
     pub speed: Option<f64>,
@@ -601,6 +603,7 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
                     kind: p.kind.clone(),
                     alt: p.alt,
                     linked: doc::waypoint_linked(p),
+                    airbase: p.extra.get("airdromeId").and_then(Value::as_i64),
                     alt_type: p.alt_type.clone(),
                     speed: p.speed,
                     action: p.action.clone(),
@@ -923,8 +926,128 @@ pub fn move_waypoint(
     east: f64,
     north: f64,
 ) -> Result<EditResult, String> {
+    let (east, north) = keep_on_road(state, &file, index, east, north)?;
     with_doc(state, |doc| {
         let file = doc.move_waypoint(&file, index, east, north)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+/// Where a ground group's waypoint put at (`east`, `north`) goes: on the
+/// nearest road if waypoint `like` is On Road (as in DCS's editor), else
+/// there.
+fn keep_on_road(
+    state: &AppState,
+    file: &str,
+    like: usize,
+    east: f64,
+    north: f64,
+) -> Result<(f64, f64), String> {
+    let theatre = with_doc(state, |doc| {
+        let g = doc.group(file).filter(|g| g.category == Category::Vehicle);
+        let route = g.and_then(|g| g.group.route.as_ref());
+        let p = route.and_then(|r| r.points.get(like));
+        let on = p.is_some_and(|p| p.action.as_deref() == Some("On Road"));
+        Ok(on.then(|| doc.theatre.clone()))
+    })?;
+    // Without a road near, or a map read, it stays where it was put.
+    let any = roads::RoadFilter::Any;
+    Ok(theatre
+        .and_then(|t| roads::nearest_road(state, &t, east, north, any).ok())
+        .map_or((east, north), |p| (p.east, p.north)))
+}
+
+/// Metres between the vehicles of a column.
+const COLUMN_SPACING: f64 = 20.0;
+
+/// Sets how a ground group moves from waypoint `index` on. On Road puts the
+/// waypoint on the nearest road, or the vehicles in a column there if it is
+/// the first one.
+pub fn set_movement(
+    state: &AppState,
+    file: String,
+    index: usize,
+    action: String,
+) -> Result<EditResult, String> {
+    let (theatre, route, heading, count) = with_doc(state, |doc| {
+        let g = doc.group(&file).ok_or_else(|| format!("no group {file}"))?;
+        let points = g.group.route.iter().flat_map(|r| &r.points);
+        let route: Vec<_> = points.map(|p| (p.y, p.x, p.action.clone())).collect();
+        let heading = g.group.units.first().and_then(|u| u.heading);
+        let heading = heading.unwrap_or(0.0).to_degrees();
+        Ok((doc.theatre.clone(), route, heading, g.group.units.len()))
+    })?;
+    let (east, north, old) = route.get(index).ok_or(format!("no waypoint {index}"))?;
+    let (mut to, mut units) = (None, None);
+    if action == "On Road" && old.as_deref() != Some("On Road") {
+        let at = (*east, *north);
+        if index == 0 {
+            let next = route.get(1).map(|p| (p.0, p.1));
+            let c = roads::column(state, &theatre, at, next, heading, count, COLUMN_SPACING)?;
+            units = Some(c.units);
+        } else {
+            let p = roads::nearest_road(state, &theatre, at.0, at.1, roads::RoadFilter::Any)?;
+            to = Some((p.east, p.north));
+        }
+    }
+    with_doc(state, |doc| {
+        let files = doc.set_movement(&file, index, &action, to, units.as_deref())?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// Airfield `id`, or without one the nearest that suits the group (planes
+/// need a runway).
+fn airfield(
+    state: &AppState,
+    theatre: &str,
+    id: Option<i64>,
+    category: Category,
+    (east, north): (f64, f64),
+) -> Result<doc::Airfield, String> {
+    let t = terrain_info(state, theatre.to_owned())?;
+    let suits = |b: &&AirbaseView| {
+        b.category == 0 && (category == Category::Helicopter || !b.runways.is_empty())
+    };
+    let far = |b: &AirbaseView| (b.east - east).hypot(b.north - north);
+    let mut all = t.airbases.iter().filter(suits);
+    let b = match id {
+        Some(id) => all
+            .find(|b| b.id == id)
+            .ok_or("that is no airfield these aircraft can use")?,
+        None => all
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .ok_or("no airfields known for this map: read it with Read map")?,
+    };
+    Ok(doc::Airfield {
+        id: b.id,
+        east: b.east,
+        north: b.north,
+        height: b.height,
+    })
+}
+
+/// Makes a waypoint of an aircraft group a turning point, one to fly over,
+/// or a landing at `airbase` (none: the nearest airfield).
+pub fn set_waypoint_type(
+    state: &AppState,
+    file: String,
+    index: usize,
+    kind: doc::WaypointKind,
+    airbase: Option<i64>,
+) -> Result<EditResult, String> {
+    let mut field = None;
+    if kind == doc::WaypointKind::Landing {
+        let (theatre, category, at) = with_doc(state, |doc| {
+            let g = doc.group(&file).ok_or_else(|| format!("no group {file}"))?;
+            let p = g.group.route.as_ref().and_then(|r| r.points.get(index));
+            let p = p.ok_or(format!("no waypoint {index}"))?;
+            Ok((doc.theatre.clone(), g.category, (p.y, p.x)))
+        })?;
+        field = Some(airfield(state, &theatre, airbase, category, at)?);
+    }
+    with_doc(state, |doc| {
+        let file = doc.set_waypoint_type(&file, index, kind, field.as_ref())?;
         Ok(edit_result(doc, &[file]))
     })
 }
@@ -936,6 +1059,8 @@ pub fn insert_waypoint(
     east: f64,
     north: f64,
 ) -> Result<EditResult, String> {
+    // It takes over the movement of the one before.
+    let (east, north) = keep_on_road(state, &file, index.max(1) - 1, east, north)?;
     with_doc(state, |doc| {
         let file = doc.insert_waypoint(&file, index, east, north)?;
         Ok(edit_result(doc, &[file]))
@@ -1091,13 +1216,32 @@ pub fn set_payload(
     })
 }
 
-pub fn set_start(state: &AppState, file: String, start: doc::Start) -> Result<EditResult, String> {
+/// How a group starts. On the runway of `airbase`, or without one of the
+/// airfield it is at or the nearest.
+pub fn set_start(
+    state: &AppState,
+    file: String,
+    start: doc::Start,
+    airbase: Option<i64>,
+) -> Result<EditResult, String> {
     // Terrain height at the start, for ground starts and minimum altitudes.
-    let (theatre, at) = with_doc(state, |doc| {
+    let (theatre, at, category, here) = with_doc(state, |doc| {
         let g = doc.group(&file).ok_or("no such group")?;
         let p = g.group.route.as_ref().and_then(|r| r.points.first());
-        Ok((doc.theatre.clone(), p.map(|p| (p.x, p.y))))
+        let here = doc::airfield_of(&g.group);
+        Ok((doc.theatre.clone(), p.map(|p| (p.x, p.y)), g.category, here))
     })?;
+    let mut field = None;
+    if start == doc::Start::Runway {
+        let (x, y) = at.ok_or("it has no route")?;
+        field = Some(airfield(
+            state,
+            &theatre,
+            airbase.or(here),
+            category,
+            (y, x),
+        )?);
+    }
     let ground = match at {
         Some((x, y)) => state
             .terrain(&theatre)
@@ -1106,7 +1250,7 @@ pub fn set_start(state: &AppState, file: String, start: doc::Start) -> Result<Ed
         None => None,
     };
     with_doc(state, |doc| {
-        let files = doc.set_start(&file, start, ground)?;
+        let files = doc.set_start(&file, start, ground, field.as_ref())?;
         Ok(edit_result(doc, &files))
     })
 }

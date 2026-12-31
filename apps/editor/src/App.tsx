@@ -521,7 +521,7 @@ export function App() {
   /// undefined (after showing why) if there is no room.
   const parkingFor = useCallback(
     (g: Group, stands: (a: api.Airbase) => api.Stand[] | string): api.ParkingArg | null | undefined => {
-      if (g.airbase == null || !isAircraft(g)) return null;
+      if (g.airbase == null || g.start === "TakeOff" || !isAircraft(g)) return null;
       const airbase = terrain?.airbases.find((a) => a.id === g.airbase && a.parking.length > 0);
       if (!airbase) {
         setError(`${g.name}: no parking spots known for its airfield (read the map with Read map)`);
@@ -1864,7 +1864,9 @@ export function App() {
             }}
             onSelectWaypoint={(i) => setSelectedWaypoint(i == null ? null : { file: selectedGroup.file, index: i })}
             setGroup={(p) => run(api.setGroupProps(selectedGroup.file, p))}
-            setStart={(st) => run(api.setStart(selectedGroup.file, st))}
+            setStart={(st, airbase) => run(api.setStart(selectedGroup.file, st, airbase))}
+            setWaypointType={(i, kind, airbase) => run(api.setWaypointType(selectedGroup.file, i, kind, airbase))}
+            setMovement={(i, action) => run(api.setMovement(selectedGroup.file, i, action))}
             airbases={terrain?.airbases ?? []}
             sizes={terrain?.aircraft ?? {}}
             unitIndex={selectedUnit}

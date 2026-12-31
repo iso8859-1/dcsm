@@ -452,6 +452,18 @@ mod tests {
             ok && text.contains("fire_at_point") && !text.contains("bombing"),
             "{text}"
         );
+        // Waypoint types are for aircraft; a landing needs a last waypoint.
+        let way = |group: &str, more: Value| {
+            let mut a = json!({ "group": group, "index": 0 });
+            let more = more.as_object().unwrap().clone();
+            a.as_object_mut().unwrap().extend(more);
+            call(&s, "set_waypoint", a)
+        };
+        let (ok, text) = way("Strike", json!({ "type": "fly_over", "speed": 150 }));
+        assert!(ok && text.contains("Fly Over Point"), "{text}");
+        assert!(!way("Tanks", json!({ "type": "fly_over" })).0);
+        assert!(!way("Strike", json!({ "airbase": "Batumi" })).0);
+        assert!(!way("Strike", json!({ "type": "landing" })).0);
         std::fs::remove_dir_all(&top).unwrap();
     }
 

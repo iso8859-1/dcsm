@@ -141,7 +141,8 @@ placing.
   there.
 - **Ctrl+click** on the map adds a waypoint at the end of the route.
 - **Delete** removes the selected waypoint.
-- Waypoints at airfields, FARPs and ships cannot be moved yet.
+- Waypoints at airfields, FARPs and ships cannot be moved on the map; for an
+  airfield, choose another one in the properties.
 
 ### Units
 
@@ -155,8 +156,8 @@ placing.
 On the right, for the selected group:
 
 - **Group**: name, coalition, task, hidden on map, late activation. For
-  aircraft also the start (parking cold or hot, ground for helicopters, in
-  the air), parking, uncontrolled and the radio frequency. **Duplicate**
+  aircraft also the start (parking cold or hot, runway, ground for
+  helicopters, in the air), parking, uncontrolled and the radio frequency. **Duplicate**
   makes a copy beside it (parked groups on the nearest free parking spots);
   **Delete group** removes it (Ctrl+Z brings it back).
 - **Unit**: name, type, parking spot, skill (Client or Player for aircraft
@@ -173,6 +174,16 @@ On the right, for the selected group:
   "if" marks options with start or stop conditions, which only the DCS
   mission editor can change. The waypoint's other tasks (escort, follow, ...)
   are listed, but not editable yet.
+- **Type** of an aircraft waypoint: turning point, fly over point (the
+  group passes exactly over it), or landing, with the airfield. As in DCS, a
+  group can only land at its last waypoint. Take-offs are set under
+  **Start** of the group: parked, on the runway of an airfield, in the air,
+  and helicopters also on the ground.
+- **Formation**: for aircraft the formation they fly from this waypoint on
+  ("As before" keeps the earlier one). For ground units how they move: off
+  road, on road, or in a formation. **On road** puts the waypoint on the
+  nearest road, and at the first waypoint all vehicles in a column on it;
+  they follow the roads where both ends of a leg are on road.
 - **Orbit** of an aircraft waypoint: see [below](#orbits).
 - **Loadout** of an aircraft: see [below](#loadouts).
 

@@ -49,6 +49,13 @@ commands! {
     fn set_group_props(file: String, props: doc::GroupProps) -> R<EditResult>;
     fn set_unit_props(file: String, index: usize, props: doc::UnitProps) -> R<EditResult>;
     fn set_waypoint_props(file: String, index: usize, props: doc::WaypointProps) -> R<EditResult>;
+    fn set_waypoint_type(
+        file: String,
+        index: usize,
+        kind: doc::WaypointKind,
+        airbase: Option<i64>,
+    ) -> R<EditResult>;
+    fn set_movement(file: String, index: usize, action: String) -> R<EditResult>;
     fn set_waypoint_option(
         file: String,
         index: usize,
@@ -71,7 +78,7 @@ commands! {
         units: Vec<usize>,
         change: api::loadout::PayloadChange,
     ) -> R<EditResult>;
-    fn set_start(file: String, start: doc::Start) -> R<EditResult>;
+    fn set_start(file: String, start: doc::Start, airbase: Option<i64>) -> R<EditResult>;
     fn mission_countries() -> R<Vec<CountryView>>;
     fn unit_types(country: String, category: String) -> R<Vec<catalog::TypeInfo>>;
     fn set_unit_type(file: String, index: usize, type_name: String) -> R<EditResult>;
@@ -328,6 +335,8 @@ pub fn run() {
             waypoint_options,
             set_waypoint_option,
             set_orbit,
+            set_waypoint_type,
+            set_movement,
             attack_options,
             set_attack,
             loadout_options,

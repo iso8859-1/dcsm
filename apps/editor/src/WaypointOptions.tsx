@@ -83,10 +83,37 @@ export function WaypointOptions(props: {
   // Options that only apply under conditions, or are off, can be set plainly too.
   const plain = new Set(wp.options.filter((o) => o.enabled && !o.conditional).map((o) => o.key));
 
+  // The formation of aircraft has a field of its own.
+  const formation = infos.find((i) => i.key === "FORMATION");
+  const formed = wp.options.filter((o) => o.key === "FORMATION" && o.enabled && !o.conditional).pop();
+
   return (
     <div className="wp-options">
+      {formation?.kind === "choice" && (
+        <div className="row">
+          <span className="label" title={formation.description}>
+            Formation
+          </span>
+          <select
+            value={formed ? formation.choices.findIndex((c) => c.value === formed.value) : ""}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "") props.onSet("FORMATION", null, formed?.entry ?? null);
+              else props.onSet("FORMATION", formation.choices[Number(v)].value, formed?.entry ?? null);
+            }}
+          >
+            <option value="">As before</option>
+            {formed && !formation.choices.some((c) => c.value === formed.value) && <option value={-1}>{formed.text}</option>}
+            {formation.choices.map((c, i) => (
+              <option key={i} value={i}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="props-subhead">Options from here on</div>
-      {wp.options.map((o) => {
+      {wp.options.filter((o) => o !== formed).map((o) => {
         const info = infos.find((i) => i.key === o.key);
         return (
           <div className={o.enabled ? "row" : "row disabled"} key={`${o.entry}-${o.key}`}>
@@ -134,7 +161,7 @@ export function WaypointOptions(props: {
       >
         <option value="">Add option…</option>
         {infos
-          .filter((i) => !plain.has(i.key))
+          .filter((i) => !plain.has(i.key) && i.key !== "FORMATION")
           .map((i) => (
             <option key={i.key} value={i.key} title={i.description}>
               {i.label}

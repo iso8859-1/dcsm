@@ -400,3 +400,4 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
 .classes { margin: 4px 0; font-size: 12px; }
 .classes summary { cursor: pointer; overflow-wrap: anywhere; }
 .classes label { display: block; }
+.props select.fields { flex: 1; min-width: 0; }

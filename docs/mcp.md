@@ -112,7 +112,7 @@ already. Some hints:
 | Map | read a map's data from your DCS install and tell which maps need it, airbases, an airbase's runways and parking spots (free or taken, fits or not), terrain height and surface, coordinate conversion; roads and railways: the nearest one, those around a point with their crossings, the way by road between two points |
 | Groups | new group (any number of units, in the air, on the ground or parked), move, copy, delete, change properties (name, hidden, late activation, uncontrolled, radio) |
 | Units | add, move, remove, change name, skill, heading, type; loadouts: what a type can carry, set weapons, fuel, countermeasures |
-| Routes | add, change and delete waypoints; movement of ground units (on road, off road, formations), lining a convoy up on the road; waypoint options (ROE, alarm state, formation, ...); orbits; start type and parking |
+| Routes | add, change and delete waypoints; movement of ground units (on road, off road, formations), lining a convoy up on the road; waypoint options (ROE, alarm state, formation, ...); orbits; waypoint types (turning point, fly over, landing at an airfield); start type (parking, runway, air) and parking |
 | Templates | list, save, place (turned) |
 | Drawings | list, add (many at once), change and delete lines, shapes, texts and icons on the map |
 | Trigger zones | list (with the triggers that use them), add circles and four-cornered areas, change, link to a unit, delete |

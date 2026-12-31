@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import * as api from "./api";
 import type { Airbase, Attack, AttackKind, AttackOptions, AttackView, Group, MapPick, Waypoint } from "./api";
 import { attackTarget } from "./attacks";
+import { airfieldsFor } from "./parking";
 import { Field, Row, num } from "./PropertiesPanel";
 
 const FT = 0.3048;
@@ -64,7 +65,7 @@ export function AttackEditor(props: {
 }) {
   const { group: g, waypoint: wp, options, metric } = props;
   const enemies = props.groups.filter((x) => x.side !== g.side && x.units.length > 0);
-  const fields = airfields(props.airbases);
+  const fields = airfieldsFor("plane", props.airbases);
 
   if (!options || (options.kinds.length === 0 && wp.attacks.length === 0)) return null;
   const label = (k: string) => options.kinds.find((x) => x.key === k)?.label ?? k;
@@ -284,8 +285,6 @@ export function AttackEditor(props: {
     </div>
   );
 }
-
-const airfields = (all: Airbase[]) => all.filter((b) => b.category === 0).sort((x, y) => x.name.localeCompare(y.name));
 
 /// The main tasks an attack needs, in words.
 function needs(o: AttackOptions, kind: string): string {

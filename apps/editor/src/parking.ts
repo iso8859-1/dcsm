@@ -6,6 +6,14 @@ export type Sizes = Record<string, AircraftSize>;
 
 export const isAircraft = (g: Group) => g.category === "plane" || g.category === "helicopter";
 
+/// The airfields a group can start from or land at, by name; planes need a
+/// runway.
+export function airfieldsFor(category: string, all: Airbase[]): Airbase[] {
+  return all
+    .filter((b) => b.category === 0 && (category === "helicopter" || b.runways.length > 0))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /// Why a unit's aircraft does not fit a stand, or null if it does. Uses the
 /// aircraft's size from DCS (span, length, height; a stand height of 0 has
 /// no limit) when known, and the stand's helicopter/aeroplane flag.

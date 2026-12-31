@@ -181,6 +181,8 @@ export interface Waypoint {
   alt: number | null;
   /// At an airfield, FARP or ship: cannot be moved yet.
   linked: boolean;
+  /// The airfield it is at.
+  airbase: number | null;
   alt_type: string | null;
   /// Metres per second.
   speed: number | null;
@@ -251,7 +253,21 @@ export interface Group {
   airbase: number | null;
 }
 
-export type Start = "parking" | "parking_hot" | "ground" | "ground_hot" | "air";
+export type WaypointKind = "turning_point" | "fly_over" | "landing";
+
+/// How ground units move from a waypoint on, as DCS names it.
+export const MOVEMENTS: { value: string; label: string }[] = [
+  { value: "Off Road", label: "Off road" },
+  { value: "On Road", label: "On road" },
+  { value: "Rank", label: "Rank" },
+  { value: "Cone", label: "Cone" },
+  { value: "Vee", label: "Vee" },
+  { value: "Diamond", label: "Diamond" },
+  { value: "EchelonL", label: "Echelon left" },
+  { value: "EchelonR", label: "Echelon right" },
+];
+
+export type Start = "parking" | "parking_hot" | "runway" | "ground" | "ground_hot" | "air";
 
 export interface GroupProps {
   name?: string;
@@ -513,7 +529,14 @@ export const loadoutWeight = (file: string, index: number) =>
 /// `units`: indices in the group; none: all.
 export const setPayload = (file: string, units: number[], change: PayloadChange) =>
   invoke<EditResult>("set_payload", { file, units, change });
-export const setStart = (file: string, start: Start) => invoke<EditResult>("set_start", { file, start });
+/// `airbase`: for the runway; none: where it is, or the nearest.
+export const setStart = (file: string, start: Start, airbase: number | null = null) =>
+  invoke<EditResult>("set_start", { file, start, airbase });
+/// `airbase`: for a landing; none: the nearest.
+export const setWaypointType = (file: string, index: number, kind: WaypointKind, airbase: number | null) =>
+  invoke<EditResult>("set_waypoint_type", { file, index, kind, airbase });
+export const setMovement = (file: string, index: number, action: string) =>
+  invoke<EditResult>("set_movement", { file, index, action });
 export const setParking = (file: string, airbase: number, stands: StandParam[]) =>
   invoke<EditResult>("set_parking", { file, airbase, stands });
 /// Airfield and one stand per unit, for parked copies and new units.

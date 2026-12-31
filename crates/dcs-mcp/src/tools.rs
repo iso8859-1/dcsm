@@ -179,9 +179,26 @@ fn movement() -> Param {
     ))
 }
 
+fn waypoint_type() -> Param {
+    opt(one_of(
+        "type",
+        WAYPOINT_TYPES,
+        "Aircraft: turning_point; fly_over: passes exactly over it; landing: at `airbase` (the \
+         last waypoint only; position, altitude and speed come from the airfield)",
+    ))
+}
+
+const WAYPOINT_TYPES: &[&str] = &["turning_point", "fly_over", "landing"];
 const SIDES: &[&str] = &["blue", "red", "neutrals"];
 const CATEGORIES: &[&str] = &["plane", "helicopter", "vehicle", "ship"];
-const STARTS: &[&str] = &["parking", "parking_hot", "ground", "ground_hot", "air"];
+const STARTS: &[&str] = &[
+    "parking",
+    "parking_hot",
+    "runway",
+    "ground",
+    "ground_hot",
+    "air",
+];
 
 pub fn all() -> Vec<Tool> {
     vec![
@@ -494,6 +511,8 @@ pub fn all() -> Vec<Tool> {
                     opt(n("speed", "Metres per second")),
                     opt(s("name", "Waypoint name")),
                     movement(),
+                    waypoint_type(),
+                    opt(s("airbase", "Landing: airfield name or id; default the nearest")),
                 ],
             ]
             .concat(),
@@ -501,7 +520,7 @@ pub fn all() -> Vec<Tool> {
         ),
         tool(
             "set_waypoint",
-            "Changes a waypoint: position, altitude, speed, name, movement. Waypoint 0 at an airfield cannot \
+            "Changes a waypoint: position, altitude, speed, name, movement, type. Waypoint 0 at an airfield cannot \
              move (use set_start).",
             [
                 vec![group_param(), i("index", "Waypoint index, from 0")],
@@ -516,6 +535,8 @@ pub fn all() -> Vec<Tool> {
                     opt(n("speed", "Metres per second")),
                     opt(s("name", "Waypoint name; empty removes it")),
                     movement(),
+                    waypoint_type(),
+                    opt(s("airbase", "Landing: airfield name or id; default the nearest")),
                 ],
             ]
             .concat(),
@@ -732,13 +753,13 @@ pub fn all() -> Vec<Tool> {
         ),
         tool(
             "set_start",
-            "How an aircraft group starts: parked cold or hot, on the ground (runway) cold or hot, \
-             or in the air. With `airbase` (and optionally `stand`) the flight is put on parking \
-             there first.",
+            "How an aircraft group starts: parked cold or hot, on the runway, helicopters on the \
+             ground cold or hot, or in the air. With `airbase` it starts there: on its runway, or \
+             on parking (optionally from `stand` on).",
             vec![
                 group_param(),
                 one_of("start", STARTS, "Start"),
-                opt(s("airbase", "Airbase id or name to park at")),
+                opt(s("airbase", "Airbase id or name to start at")),
                 opt(s("stand", "Stand name for the first unit")),
             ],
             set_start,
@@ -2024,7 +2045,7 @@ fn new_group(st: &AppState, a: &Args) -> R {
             .as_deref()
             .is_some_and(|s| s.starts_with("TakeOffParking"));
         if !(parked && start == doc::Start::Parking) {
-            api::set_start(st, file.clone(), start)?;
+            api::set_start(st, file.clone(), start, None)?;
         }
     }
     if let Some(name) = a.opt_str("name") {
@@ -2269,13 +2290,55 @@ fn check_movement(st: &AppState, a: &Args, file: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The waypoint type asked for, with the airfield; only for aircraft.
+fn waypoint_kind(
+    st: &AppState,
+    a: &Args,
+    file: &str,
+) -> Result<Option<(doc::WaypointKind, Option<i64>)>, String> {
+    let base = a.opt_str("airbase");
+    let Some(kind) = a.opt_str("type") else {
+        return match base {
+            Some(_) => Err("an airbase is only for type landing".to_owned()),
+            None => Ok(None),
+        };
+    };
+    let kind: doc::WaypointKind = serde_json::from_value(json!(kind))
+        .map_err(|_| format!("type must be one of {}", WAYPOINT_TYPES.join(", ")))?;
+    if !matches!(group(st, file)?.category.as_str(), "plane" | "helicopter") {
+        return Err("only aircraft have waypoint types; ground units: action".to_owned());
+    }
+    let base = match base {
+        Some(name) => Some(find_airbase(&terrain(st)?, &name)?.id),
+        None => None,
+    };
+    Ok(Some((kind, base)))
+}
+
 fn add_waypoint(st: &AppState, a: &Args) -> R {
     let file = group_file(st, a)?;
     let index = a.usize("index")?;
     check_movement(st, a, &file)?;
-    let (e, n) = on_road(st, a, position_of(st, a)?)?;
+    let kind = waypoint_kind(st, a, &file)?;
+    let at = match kind {
+        // Where it is does not matter: the airfield's position counts.
+        Some((doc::WaypointKind::Landing, Some(id))) if opt_position(st, a)?.is_none() => {
+            let t = terrain(st)?;
+            let b = t.airbases.iter().find(|b| b.id == id);
+            b.map(|b| (b.east, b.north)).ok_or("no such airfield")?
+        }
+        _ => position_of(st, a)?,
+    };
+    let (e, n) = on_road(st, a, at)?;
     let props = waypoint_props(a)?;
+    let count = group(st, &file)?.route.len();
+    if matches!(kind, Some((doc::WaypointKind::Landing, _))) && index != count {
+        return Err(format!("a group lands at its last waypoint: index {count}"));
+    }
     let mut r = api::insert_waypoint(st, file.clone(), index, e, n)?;
+    if let Some((kind, base)) = kind {
+        r = api::set_waypoint_type(st, file.clone(), index, kind, base)?;
+    }
     if let Some(p) = props {
         r = api::set_waypoint_props(st, file, index, p)?;
     }
@@ -2288,6 +2351,13 @@ fn set_waypoint(st: &AppState, a: &Args) -> R {
     check_movement(st, a, &file)?;
     let props = waypoint_props(a)?;
     let mut to = opt_position(st, a)?;
+    let mut last = None;
+    if let Some((kind, base)) = waypoint_kind(st, a, &file)? {
+        if to.is_some() && kind == doc::WaypointKind::Landing {
+            return Err("a landing is where the airfield is: give no position".to_owned());
+        }
+        last = Some(api::set_waypoint_type(st, file.clone(), index, kind, base)?);
+    }
     if a.opt_str("action").as_deref() == Some("On Road") {
         let g = group(st, &file)?;
         let w = g.route.get(index).ok_or(format!("no waypoint {index}"))?;
@@ -2304,7 +2374,6 @@ fn set_waypoint(st: &AppState, a: &Args) -> R {
         // On the road already (to a metre): left alone.
         to = ((at.0 - w.east).hypot(at.1 - w.north) > 1.0).then_some(at);
     }
-    let mut last = None;
     if let Some((e, n)) = to {
         last = Some(if index == 0 {
             // The units come along, the other waypoints stay.
@@ -2317,7 +2386,11 @@ fn set_waypoint(st: &AppState, a: &Args) -> R {
     if let Some(p) = props {
         last = Some(api::set_waypoint_props(st, file, index, p)?);
     }
-    edited(last.ok_or("nothing to change: give a position, alt, alt_type, speed, name or action")?)
+    edited(
+        last.ok_or(
+            "nothing to change: give a position, alt, alt_type, speed, name, type or action",
+        )?,
+    )
 }
 
 /// Metres between the vehicles of a column.
@@ -2632,6 +2705,9 @@ fn set_start(st: &AppState, a: &Args) -> R {
     if let Some(name) = a.opt_str("airbase") {
         let t = terrain(st)?;
         let base = find_airbase(&t, &name)?;
+        if start == doc::Start::Runway {
+            return edited(api::set_start(st, file, start, Some(base.id))?);
+        }
         let g = group(st, &file)?;
         let types: Vec<String> = g.units.iter().map(|u| u.type_name.clone()).collect();
         let stands = pick_stands(
@@ -2650,7 +2726,7 @@ fn set_start(st: &AppState, a: &Args) -> R {
             return edited(r);
         }
     }
-    edited(api::set_start(st, file, start)?)
+    edited(api::set_start(st, file, start, None)?)
 }
 
 // --- Templates.

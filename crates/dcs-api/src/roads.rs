@@ -104,7 +104,7 @@ fn load(state: &AppState, theatre: &str) -> Result<Arc<MapFeatures>, String> {
     let f = state.features(theatre)?;
     if f.features.lines.is_empty() {
         return Err(format!(
-            "the roads of {theatre} are not known yet: its map data must be read first (read_map)"
+            "the roads of {theatre} are not known yet: read the map first (Read map; MCP: read_map)"
         ));
     }
     Ok(f)

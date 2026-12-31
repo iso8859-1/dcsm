@@ -200,7 +200,7 @@ function preview(g: Group, d: Drag): Group {
     case "insert": {
       const [east, north] = add(d.position, d.offset);
       const route = [...g.route];
-      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false, alt_type: null, speed: null, action: null, options: [], orbit: null, attacks: [], other_tasks: [] });
+      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false, airbase: null, alt_type: null, speed: null, action: null, options: [], orbit: null, attacks: [], other_tasks: [] });
       return { ...g, route };
     }
   }
@@ -1342,7 +1342,7 @@ export function MapView(props: {
     if (p.kind === "waypoint") {
       const w = p.w.point;
       const alt = w.alt != null ? `, ${Math.round(w.alt)} m` : "";
-      const lock = w.linked ? "\nAt an airfield, FARP or ship: cannot be moved yet" : "";
+      const lock = w.linked ? w.airbase != null ? "\nAt an airfield: choose another one in the properties" : "\nAt a FARP or ship: cannot be moved yet" : "";
       const hint = p.w.index > 0 && !w.linked ? "\nDelete key removes the selected waypoint" : "";
       return `Waypoint ${p.w.index}${w.name ? ` "${w.name}"` : ""}: ${w.type ?? ""}${alt}${lock}${hint}`;
     }

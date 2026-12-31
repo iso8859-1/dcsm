@@ -131,6 +131,17 @@ fn new_waypoint(category: Category, like: &Waypoint, x: f64, y: f64) -> Waypoint
     }
 }
 
+/// From an airfield's height to a usual one above it.
+fn climb(category: Category, p: &mut Waypoint) {
+    let up = if category == Category::Helicopter {
+        500.0
+    } else {
+        2000.0
+    };
+    p.alt = Some(p.alt.unwrap_or(0.0) + up);
+    p.alt_type = Some("BARO".to_owned());
+}
+
 /// Empties the paths DCS stores for the legs (`spans`) if the route changed
 /// and they did not: they would show the old one. The DCS mission editor
 /// works them out again when it opens the mission and finds none.
@@ -158,6 +169,12 @@ fn drop_old_spans(before: &Group, after: &mut Group) {
 pub fn airfield_of(group: &Group) -> Option<i64> {
     let p = group.route.as_ref()?.points.first()?;
     p.extra.get("airdromeId")?.as_i64()
+}
+
+/// Whether a group starts on a runway.
+fn on_runway(group: &Group) -> bool {
+    let first = group.route.as_ref().and_then(|r| r.points.first());
+    first.is_some_and(|p| p.kind.as_deref() == Some("TakeOff"))
 }
 
 /// A unit's parking spot number; DCS writes it as a number or a string.
@@ -542,9 +559,30 @@ fn air_start(g: &mut RepoGroup, ground: Option<f64>) {
 }
 
 fn detach(p: &mut Waypoint) {
-    for key in ["airdromeId", "helipadId", "linkUnit"] {
+    for key in ["airdromeId", "helipadId", "linkUnit", "grassAirfieldId"] {
         p.extra.remove(key);
     }
+}
+
+/// Puts the units of a ground group on `units` (east, north, heading in
+/// degrees), and its first waypoint under the first one.
+fn line_up(group: &mut Group, units: &[(f64, f64, f64)]) -> Result<(), String> {
+    if let Some(reason) = locked(group) {
+        return Err(reason);
+    }
+    if units.len() != group.units.len() {
+        return Err(format!("it has {} units", group.units.len()));
+    }
+    for (u, &(east, north, heading)) in group.units.iter_mut().zip(units) {
+        (u.x, u.y) = (north, east);
+        u.heading = Some(heading.to_radians());
+    }
+    let &(east, north, _) = units.first().ok_or("it has no units")?;
+    (group.x, group.y) = (Some(north), Some(east));
+    if let Some(p) = group.route.as_mut().and_then(|r| r.points.first_mut()) {
+        (p.x, p.y) = (north, east);
+    }
+    Ok(())
 }
 
 fn move_group(group: &Group, de: f64, dn: f64, whole_route: bool) -> Group {
@@ -569,12 +607,43 @@ fn move_group(group: &Group, de: f64, dn: f64, whole_route: bool) -> Group {
     g
 }
 
+/// An airfield as start or end of a flight: DCS puts the waypoint, and all
+/// aircraft of a runway start, on its reference point.
+#[derive(Debug, Clone, Copy)]
+pub struct Airfield {
+    pub id: i64,
+    pub east: f64,
+    pub north: f64,
+    pub height: f64,
+}
+
+/// Puts a waypoint at an airfield, with what DCS's editor writes there.
+fn attach(p: &mut Waypoint, f: &Airfield, heli: bool) {
+    detach(p);
+    p.extra.insert("airdromeId", Value::Int(f.id));
+    (p.x, p.y) = (f.north, f.east);
+    p.alt = Some(f.height.round());
+    p.alt_type = Some("BARO".to_owned());
+    p.speed = Some(if heli { 150.0 } else { 500.0 } / 3.6);
+}
+
+/// The kinds of waypoint of an aircraft group that can be chosen; starts
+/// are [`Start`]s.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WaypointKind {
+    TurningPoint,
+    FlyOver,
+    Landing,
+}
+
 /// How an aircraft group starts.
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Start {
     Parking,
     ParkingHot,
+    Runway,
     Ground,
     GroundHot,
     Air,
@@ -586,6 +655,7 @@ impl Start {
         match self {
             Start::Parking => ("TakeOffParking", "From Parking Area"),
             Start::ParkingHot => ("TakeOffParkingHot", "From Parking Area Hot"),
+            Start::Runway => ("TakeOff", "From Runway"),
             Start::Ground => ("TakeOffGround", "From Ground Area"),
             Start::GroundHot => ("TakeOffGroundHot", "From Ground Area Hot"),
             Start::Air => ("Turning Point", "Turning Point"),
@@ -596,6 +666,7 @@ impl Start {
         match self {
             Start::Parking => "parking, cold",
             Start::ParkingHot => "parking, hot",
+            Start::Runway => "on the runway",
             Start::Ground => "ground, cold",
             Start::GroundHot => "ground, hot",
             Start::Air => "in the air",
@@ -806,11 +877,20 @@ impl Document {
                 // Altitude and speed from the waypoint before, unless that is
                 // a take-off: then from the one after, if any.
                 let before = &points[index - 1];
+                if index == points.len() && index > 1 && before.kind.as_deref() == Some("Land") {
+                    return Err(format!(
+                        "it lands at waypoint {}, the last one: add waypoints before that",
+                        index - 1
+                    ));
+                }
                 let like = match points.get(index) {
                     Some(after) if waypoint_linked(before) => after,
                     _ => before,
                 };
-                let p = new_waypoint(category, like, north, east);
+                let mut p = new_waypoint(category, like, north, east);
+                if waypoint_linked(like) {
+                    climb(category, &mut p);
+                }
                 points.insert(index, p);
                 Ok(())
             },
@@ -1239,6 +1319,107 @@ impl Document {
         })
     }
 
+    /// Makes waypoint `index` of an aircraft group a turning point, one to
+    /// fly over, or a landing at `field` (the last waypoint only, as in DCS).
+    pub fn set_waypoint_type(
+        &mut self,
+        file: &str,
+        index: usize,
+        kind: WaypointKind,
+        field: Option<&Airfield>,
+    ) -> Result<String, String> {
+        self.edit_route(
+            file,
+            |g| format!("Change the type of waypoint {index} of {}", g.name),
+            |category, points| {
+                let heli = category == Category::Helicopter;
+                if !heli && category != Category::Plane {
+                    return Err("only aircraft have waypoint types".to_owned());
+                }
+                let last = index + 1 >= points.len();
+                // Altitude and speed to go back to from a landing.
+                let flown = points[..index.min(points.len())]
+                    .iter()
+                    .rev()
+                    .find(|p| !waypoint_linked(p))
+                    .map(|p| (p.alt, p.alt_type.clone(), p.speed));
+                let p = points
+                    .get_mut(index)
+                    .ok_or(format!("no waypoint {index}"))?;
+                let old = p.kind.clone().unwrap_or_default();
+                if old.starts_with("TakeOff") {
+                    return Err("the group starts there: change its start instead".to_owned());
+                }
+                p.extra.remove("timeReFuAr");
+                let action = match kind {
+                    WaypointKind::Landing => {
+                        if index == 0 || !last {
+                            return Err("a group lands at its last waypoint".to_owned());
+                        }
+                        attach(p, field.ok_or("at which airfield?")?, heli);
+                        p.kind = Some("Land".to_owned());
+                        p.action = Some("Landing".to_owned());
+                        crate::orbit::follow_waypoint(p);
+                        return Ok(());
+                    }
+                    WaypointKind::TurningPoint => "Turning Point",
+                    WaypointKind::FlyOver => "Fly Over Point",
+                };
+                if waypoint_linked(p) {
+                    detach(p);
+                    match flown {
+                        Some((alt, alt_type, speed)) => {
+                            (p.alt, p.alt_type, p.speed) = (alt, alt_type, speed);
+                        }
+                        None => climb(category, p),
+                    }
+                    crate::orbit::follow_waypoint(p);
+                }
+                p.kind = Some("Turning Point".to_owned());
+                p.action = Some(action.to_owned());
+                Ok(())
+            },
+        )
+    }
+
+    /// Sets how a ground group moves from waypoint `index` on (one of
+    /// [`GROUND_ACTIONS`]), and with it, as one step, where the waypoint goes
+    /// (`to`, not for the first) or where the units stand (`units`, as in
+    /// `place_units`).
+    pub fn set_movement(
+        &mut self,
+        file: &str,
+        index: usize,
+        action: &str,
+        to: Option<(f64, f64)>,
+        units: Option<&[(f64, f64, f64)]>,
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |_, g| {
+            if g.category != Category::Vehicle {
+                return Err("only ground units have a movement type".to_owned());
+            }
+            if !GROUND_ACTIONS.contains(&action) {
+                return Err(format!(
+                    "movement {action} is none of {}",
+                    GROUND_ACTIONS.join(", ")
+                ));
+            }
+            let mut after = g.clone();
+            if let Some(units) = units {
+                line_up(&mut after.group, units)?;
+            }
+            let route = after.group.route.as_mut().ok_or("it has no route")?;
+            let p = route.points.get_mut(index);
+            let p = p.ok_or(format!("no waypoint {index}"))?;
+            p.action = Some(action.to_owned());
+            if let Some((east, north)) = to.filter(|_| index > 0) {
+                (p.x, p.y) = (north, east);
+            }
+            let label = format!("Waypoint {index} of {}: {action}", g.group.name);
+            Ok((label, after))
+        })
+    }
+
     /// Sets an option (ROE, alarm state, ...; see [`crate::options`]) at
     /// waypoint `index`, or removes it (no value). `entry` picks one of
     /// several entries of the same option.
@@ -1387,6 +1568,7 @@ impl Document {
         file: &str,
         start: Start,
         ground: Option<f64>,
+        field: Option<&Airfield>,
     ) -> Result<Vec<String>, String> {
         self.change(file, |_, g| {
             let heli = g.category == Category::Helicopter;
@@ -1409,6 +1591,9 @@ impl Document {
                     return Err("putting a group on a parking spot is not supported yet".to_owned());
                 }
                 Start::Parking | Start::ParkingHot => {}
+                Start::Runway => {
+                    attach(p, field.ok_or("which airfield's runway?")?, heli);
+                }
                 Start::Ground | Start::GroundHot if on_ground => {}
                 Start::Ground | Start::GroundHot => {
                     detach(p);
@@ -1428,8 +1613,19 @@ impl Document {
             p.kind = Some(kind.to_owned());
             p.action = Some(action.to_owned());
             let (alt, alt_type, detached) = (p.alt, p.alt_type.clone(), !waypoint_linked(p));
-            for u in &mut after.group.units {
-                if detached {
+            let (x, y) = (p.x, p.y);
+            if start == Start::Runway {
+                (after.group.x, after.group.y) = (Some(x), Some(y));
+            }
+            for (k, u) in after.group.units.iter_mut().enumerate() {
+                if start == Start::Runway {
+                    (u.x, u.y) = (x, y);
+                } else if current == "TakeOff" && detached {
+                    // On the runway they were all in one place.
+                    let k = k as f64 * 40.0;
+                    (u.x, u.y) = (x - k, y + k);
+                }
+                if detached || start == Start::Runway {
                     u.extra.remove("parking");
                     u.extra.remove("parking_id");
                 }
@@ -1574,9 +1770,12 @@ impl Document {
             .ok_or_else(|| format!("no group in {file}"))?
             .clone();
         let err = |e: String| format!("{}: {e}", src.group.name);
-        let parked = airfield_of(&src.group).is_some();
         let first = src.group.route.as_ref().and_then(|r| r.points.first());
-        if !parked && first.is_some_and(waypoint_linked) {
+        let at_field = airfield_of(&src.group).is_some();
+        // The copy takes off from the same runway.
+        let runway = at_field && on_runway(&src.group);
+        let parked = at_field && !runway;
+        if !at_field && first.is_some_and(waypoint_linked) {
             return Err(err(
                 "groups at FARPs or ships cannot be duplicated yet".to_owned()
             ));
@@ -1588,7 +1787,7 @@ impl Document {
         }
 
         let mut copy = src.clone();
-        if !parked {
+        if !at_field {
             copy.group = move_group(&src.group, de, dn, true);
         }
         let name = self.unique_name(&src.group.name, |n| self.group_named(n));
@@ -1688,8 +1887,10 @@ impl Document {
             let spacing = if air { 40.0 } else { 15.0 };
             let h = last.heading.unwrap_or(0.0);
             let (fe, f_n) = (h.sin(), h.cos());
-            u.y += (f_n - fe) * spacing; // east: right (cos) minus forward (sin)
-            u.x += (-fe - f_n) * spacing; // north: right (-sin) minus forward (cos)
+            if !on_runway(&g.group) {
+                u.y += (f_n - fe) * spacing; // east: right (cos) minus forward (sin)
+                u.x += (-fe - f_n) * spacing; // north: right (-sin) minus forward (cos)
+            }
             if let Some((info, _)) = of_type
                 && u.type_name != info.type_name
             {
@@ -1700,7 +1901,7 @@ impl Document {
             after.group.units.push(u);
             if let Some((airbase, stands)) = &parking {
                 after = doc.parked(&after, *airbase, stands)?;
-            } else if airfield_of(&g.group).is_some() {
+            } else if airfield_of(&g.group).is_some() && !on_runway(&g.group) {
                 return Err("a parked group's new unit needs a parking spot".to_owned());
             }
             Ok((format!("Add a unit to {}", g.group.name), after))
@@ -1743,23 +1944,8 @@ impl Document {
             if g.category != Category::Vehicle {
                 return Err("only ground groups can be lined up".to_owned());
             }
-            if let Some(reason) = locked(&g.group) {
-                return Err(reason);
-            }
             let mut after = g.clone();
-            let group = &mut after.group;
-            if units.len() != group.units.len() {
-                return Err(format!("it has {} units", group.units.len()));
-            }
-            for (u, &(east, north, heading)) in group.units.iter_mut().zip(units) {
-                (u.x, u.y) = (north, east);
-                u.heading = Some(heading.to_radians());
-            }
-            let &(east, north, _) = units.first().ok_or("it has no units")?;
-            (group.x, group.y) = (Some(north), Some(east));
-            if let Some(p) = group.route.as_mut().and_then(|r| r.points.first_mut()) {
-                (p.x, p.y) = (north, east);
-            }
+            line_up(&mut after.group, units)?;
             Ok((format!("Line up {}", g.group.name), after))
         })
     }
@@ -2697,7 +2883,7 @@ mod tests {
             .clone()
             .unwrap()
             .points;
-        assert_eq!(p[1].alt, Some(30.0));
+        assert_eq!(p[1].alt, Some(2030.0));
         // Inserting before that one takes its altitude, not the take-off's.
         doc.move_waypoint(PARKED, 1, 5000.0, 5000.0).unwrap();
         let mut g = doc.group(PARKED).unwrap().group.clone();
@@ -2900,6 +3086,85 @@ mod tests {
     }
 
     #[test]
+    fn runways_and_landings() {
+        let dir = repo_dir("runway");
+        let mut doc = Document::open(&dir).unwrap();
+        let field = Airfield {
+            id: 22,
+            east: 617_386.0,
+            north: -355_810.0,
+            height: 10.4,
+        };
+        let get = |doc: &Document, f: &str| doc.group(f).unwrap().group.clone();
+        let point =
+            |doc: &Document, f: &str, i: usize| get(doc, f).route.unwrap().points[i].clone();
+
+        // As DCS writes it: everything on the airfield's reference point.
+        assert!(doc.set_start(AIR, Start::Runway, None, None).is_err());
+        doc.set_start(AIR, Start::Runway, None, Some(&field))
+            .unwrap();
+        let g = get(&doc, AIR);
+        let p = &g.route.as_ref().unwrap().points[0];
+        let kind = (p.kind.as_deref(), p.action.as_deref());
+        assert_eq!(kind, (Some("TakeOff"), Some("From Runway")));
+        assert_eq!((p.x, p.y, p.alt), (-355_810.0, 617_386.0, Some(10.0)));
+        assert_eq!(airfield_of(&g), Some(22));
+        assert!(
+            g.units
+                .iter()
+                .all(|u| (u.x, u.y, u.alt) == (p.x, p.y, Some(10.0)))
+        );
+        // More aircraft and copies stay on the runway.
+        if g.units.len() < 4 {
+            doc.add_unit(AIR, None, None).unwrap();
+            let u = get(&doc, AIR).units.pop().unwrap();
+            assert_eq!((u.x, u.y), (field.north, field.east));
+        }
+        let copy = doc
+            .duplicate_group(AIR, 500.0, 500.0, None)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(get(&doc, &copy).units[0].x, field.north);
+        // Parked before: no spot any more.
+        doc.set_start(PARKED, Start::Runway, None, Some(&field))
+            .unwrap();
+        assert!(parking_of(&get(&doc, PARKED).units[0]).is_none());
+        // In the air again they are apart.
+        doc.set_start(AIR, Start::Air, None, None).unwrap();
+        let g = get(&doc, AIR);
+        assert!(airfield_of(&g).is_none());
+        assert_eq!(g.units[1].x, g.units[0].x - 40.0);
+
+        let last = g.route.unwrap().points.len() - 1;
+        assert!(last > 0);
+        let set = |doc: &mut Document, i, k| doc.set_waypoint_type(AIR, i, k, Some(&field));
+        use WaypointKind::*;
+        assert!(set(&mut doc, 0, Landing).is_err());
+        set(&mut doc, 0, FlyOver).unwrap();
+        assert_eq!(
+            point(&doc, AIR, 0).action.as_deref(),
+            Some("Fly Over Point")
+        );
+        set(&mut doc, last, Landing).unwrap();
+        let p = point(&doc, AIR, last);
+        assert_eq!(
+            (p.kind.as_deref(), p.action.as_deref(), p.x, p.alt),
+            (Some("Land"), Some("Landing"), field.north, Some(10.0))
+        );
+        assert!((p.speed.unwrap() - 138.888_888).abs() < 1e-3);
+        assert_eq!(p.extra.get("airdromeId").and_then(Value::as_i64), Some(22));
+        assert!(doc.insert_waypoint(AIR, last + 1, 0.0, 0.0).is_err());
+        set(&mut doc, last, TurningPoint).unwrap();
+        let p = point(&doc, AIR, last);
+        assert!(!waypoint_linked(&p));
+        assert!(p.alt.unwrap() > 400.0);
+        // A take-off is not changed this way.
+        assert!(doc.set_waypoint_type(PARKED, 0, FlyOver, None).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn start_types() {
         let dir = repo_dir("start");
         let original = std::fs::read(dir.join(PARKED)).unwrap();
@@ -2916,7 +3181,8 @@ mod tests {
         };
 
         // Cold to hot keeps the link.
-        doc.set_start(PARKED, Start::ParkingHot, None).unwrap();
+        doc.set_start(PARKED, Start::ParkingHot, None, None)
+            .unwrap();
         let p = first(&doc);
         assert_eq!(p.kind.as_deref(), Some("TakeOffParkingHot"));
         assert_eq!(p.action.as_deref(), Some("From Parking Area Hot"));
@@ -2927,13 +3193,14 @@ mod tests {
 
         // Planes have no ground start.
         assert!(
-            doc.set_start(PARKED, Start::Ground, None)
+            doc.set_start(PARKED, Start::Ground, None, None)
                 .unwrap_err()
                 .contains("helicopters")
         );
 
         // To the air: detached, at least 300 m above the ground, movable.
-        doc.set_start(PARKED, Start::Air, Some(1900.0)).unwrap();
+        doc.set_start(PARKED, Start::Air, Some(1900.0), None)
+            .unwrap();
         let p = first(&doc);
         assert_eq!(p.kind.as_deref(), Some("Turning Point"));
         assert!(p.extra.get("airdromeId").is_none());
@@ -2947,7 +3214,7 @@ mod tests {
 
         // Back onto a parking spot is not possible yet.
         assert!(
-            doc.set_start(PARKED, Start::Parking, None)
+            doc.set_start(PARKED, Start::Parking, None, None)
                 .unwrap_err()
                 .contains("not supported")
         );
@@ -2984,8 +3251,9 @@ mod tests {
         );
 
         // Leave for the air, then park again on another stand.
-        doc.set_start(PARKED, Start::ParkingHot, None).unwrap();
-        doc.set_start(PARKED, Start::Air, None).unwrap();
+        doc.set_start(PARKED, Start::ParkingHot, None, None)
+            .unwrap();
+        doc.set_start(PARKED, Start::Air, None, None).unwrap();
         doc.set_parking(PARKED, 25, &[stand(7, "34", 100.0)])
             .unwrap();
         let g = doc.group(PARKED).unwrap().group.clone();
