@@ -207,9 +207,14 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 .view3d-panel .note { font-size: 11px; margin: 6px 0 2px; }
 .view3d-problem { color: #8a5a12; margin: 4px 0; font-size: 11px; }
 .view3d-compass {
-  position: absolute; right: 12px; bottom: 22px; width: 44px; height: 44px; padding: 4px; z-index: 4; border: 0;
+  position: absolute; right: 12px; bottom: 22px; width: 116px; height: 116px; padding: 4px; z-index: 4; border: 0;
   border-radius: 50%; background: rgba(255, 255, 255, 0.93); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); cursor: pointer;
 }
+
+.view3d-compass text { text-anchor: middle; font-size: 9px; fill: #555e69; }
+.view3d-compass text.main { font-size: 12px; font-weight: 700; }
+.view3d-compass text.north { font-size: 12px; font-weight: 700; fill: #d42a35; }
+.view3d-compass text.looking { font-size: 18px; font-weight: 700; fill: #1d2228; font-variant-numeric: tabular-nums; }
 
 .settings-section { margin: 4px 0 10px; }
 .settings-section summary {

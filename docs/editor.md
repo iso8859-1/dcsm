@@ -90,6 +90,10 @@ their altitude above a line to the ground.
 - **Move**: drag. **Turn**: drag with the right mouse button, or Shift+drag.
   **Closer**: mouse wheel, towards the pointer. A click on the compass turns
   the view north.
+- The **compass** shows the direction you look in, from 0° to 359°: the same
+  degrees as a unit's heading. The yellow mark is the selected unit's
+  heading. To point a unit at something, turn the view towards it and type
+  the number into the unit's **Heading**.
 - **Fly**: W A S D or the arrow keys, Q and E for down and up, Shift for
   fast.
 - **Stand on the ground**: press it, then click a place; the eye height is

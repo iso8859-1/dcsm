@@ -1615,6 +1615,7 @@ export function MapView(props: {
         picking={standPick}
         onPick={() => setStandPick((x) => !x)}
         forest={props.showForest}
+        unitHeading={selected?.units[props.selectedUnit]?.heading ?? null}
       />
     )}
     </div>

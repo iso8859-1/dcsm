@@ -4,6 +4,44 @@ import { isCamera } from "./camera3d";
 import type { ViewState } from "./MapView";
 import { FOREST_HEIGHT, type Settings3d, type View3d } from "./useView3d";
 
+/// 0 to 359.
+const degrees = (d: number) => ((Math.round(d) % 360) + 360) % 360;
+
+/// The direction looked in as a number, on a ring that turns with the view:
+/// what is at the top is ahead. A yellow mark shows where the unit points.
+function Compass(props: { looking: number; unit: number | null; onNorth: () => void }) {
+  const { looking, unit } = props;
+  return (
+    <button
+      className="view3d-compass"
+      title={
+        `Looking towards ${degrees(looking)}°` +
+        (unit == null ? "" : `\nYellow: the selected unit points to ${degrees(unit)}°`) +
+        "\nClick: look north"
+      }
+      onClick={props.onNorth}
+    >
+      <svg viewBox="-50 -50 100 100">
+        <g transform={`rotate(${-looking})`}>
+          {Array.from({ length: 36 }, (_, i) => i * 10).map((a) => (
+            <line key={a} y1={-46} y2={a % 30 === 0 ? -39 : -42} transform={`rotate(${a})`} stroke="#7b8590" />
+          ))}
+          {Array.from({ length: 12 }, (_, i) => i * 30).map((a) => (
+            <text key={a} y={-28} transform={`rotate(${a})`} className={a % 90 === 0 ? (a === 0 ? "north" : "main") : undefined}>
+              {a % 90 === 0 ? "NESW"[a / 90] : a}
+            </text>
+          ))}
+          {unit != null && <polygon points="0,-38 6,-49 -6,-49" transform={`rotate(${unit})`} fill="#ffd400" stroke="#1d2228" />}
+        </g>
+        <line y1={-50} y2={-38} stroke="#2b6fd6" strokeWidth={2.5} />
+        <text y={6} className="looking">
+          {degrees(looking)}°
+        </text>
+      </svg>
+    </button>
+  );
+}
+
 export function View3dPanel(props: {
   settings: Settings3d;
   onChange: (p: Partial<Settings3d>) => void;
@@ -14,6 +52,8 @@ export function View3dPanel(props: {
   picking: boolean;
   onPick: () => void;
   forest: boolean;
+  /// Heading of the selected unit, degrees.
+  unitHeading: number | null;
 }) {
   const { settings: s, view, camera } = props;
   const [open, setOpen] = useState(() => localStorage.getItem("dcsm.3d.panel") !== "0");
@@ -94,16 +134,11 @@ export function View3dPanel(props: {
           </>
         )}
       </div>
-      <button
-        className="view3d-compass"
-        title="Look north"
-        onClick={() => isCamera(camera) && props.onViewState({ ...camera, rotationOrbit: 0 } as ViewState)}
-      >
-        <svg viewBox="-20 -20 40 40" style={{ transform: `rotate(${-turned}deg)` }}>
-          <polygon points="0,-16 5,0 -5,0" fill="#d42a35" />
-          <polygon points="0,16 5,0 -5,0" fill="#8a929c" />
-        </svg>
-      </button>
+      <Compass
+        looking={turned}
+        unit={props.unitHeading}
+        onNorth={() => isCamera(camera) && props.onViewState({ ...camera, rotationOrbit: 0 } as ViewState)}
+      />
     </>
   );
 }
