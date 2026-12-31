@@ -522,6 +522,48 @@ export const attackOptions = (file: string) => invoke<AttackOptions>("attack_opt
 /// Adds an attack (no entry), changes the one at `entry`, or removes it (null).
 export const setAttack = (file: string, index: number, entry: number | null, attack: Attack | null) =>
   invoke<EditResult>("set_attack", { file, index, entry, attack });
+export interface RadioChannel {
+  name: string;
+  /// MHz.
+  frequency: number;
+  /// 0 AM, 1 FM.
+  modulation: number | null;
+  /// AM or FM can be chosen at this frequency.
+  choice: boolean;
+  editable_name: boolean;
+  /// Goes with the group's frequency.
+  connect: boolean;
+}
+
+export interface Radio {
+  name: string;
+  /// The cockpit counts in kHz.
+  khz: boolean;
+  /// MHz; modulation 2: AM or FM. Empty: not known.
+  ranges: { min: number; max: number; modulation: number | null }[];
+  channels: RadioChannel[];
+}
+
+export interface Radios {
+  /// Names and limits come from DCS; otherwise only what the mission stores.
+  known: boolean;
+  /// The mission stores channels; otherwise these are the defaults.
+  set: boolean;
+  radios: Radio[];
+}
+
+export interface RadioChange {
+  copy_from?: number;
+  reset?: boolean;
+  channels?: { radio: number; channel: number; frequency?: number; modulation?: number; name?: string }[];
+}
+
+export const radioChannels = (file: string, index: number) => invoke<Radios>("radio_channels", { file, index });
+
+/// Changes the radio channels of some units; none: all players of one type.
+export const setRadio = (file: string, units: number[], change: RadioChange) =>
+  invoke<EditResult>("set_radio", { file, units, change });
+
 export const loadoutOptions = (typeName: string) => invoke<LoadoutOptions>("loadout_options", { typeName });
 /// Null if DCS's list lacks the type.
 export const loadoutWeight = (file: string, index: number) =>

@@ -18,6 +18,7 @@ pub mod git;
 pub mod loadout;
 pub mod options;
 pub mod orbit;
+pub mod radio;
 pub mod render;
 pub mod roads;
 pub mod view3d;
@@ -58,6 +59,8 @@ pub struct AppState {
     catalog: Mutex<Option<Arc<catalog::Catalog>>>,
     /// What the pylons of aircraft take, loaded on first use.
     weapons: Mutex<Option<Arc<loadout::Weapons>>>,
+    /// The radios of the aircraft in the DCS install, loaded on first use.
+    radios: Mutex<Option<Arc<radio::Definitions>>>,
     /// Map objects, roads and railways per map, loaded on first use.
     features: Mutex<HashMap<String, Arc<MapFeatures>>>,
     /// Forest per map (land cover and DCS's single trees), loaded on first use.
@@ -113,6 +116,7 @@ impl AppState {
             doc: Mutex::new(None),
             catalog: Mutex::new(None),
             weapons: Mutex::new(None),
+            radios: Mutex::new(None),
             features: Mutex::new(HashMap::new()),
             forests: Mutex::new(HashMap::new()),
             roads: Mutex::new(HashMap::new()),
@@ -329,6 +333,17 @@ impl AppState {
         let loaded = Arc::new(loaded);
         *w = Some(loaded.clone());
         Ok(loaded)
+    }
+
+    /// The radios of the aircraft in the DCS install and in mods.
+    pub fn radios(&self) -> Arc<radio::Definitions> {
+        let mut r = self.radios.lock().unwrap_or_else(|e| e.into_inner());
+        r.get_or_insert_with(|| {
+            let dcs = dcs_terrain::read::dcs_install(None).ok();
+            let saved = dcs_terrain::jobs::saved_games(None).ok();
+            Arc::new(radio::Definitions::read(dcs.as_deref(), saved.as_deref()))
+        })
+        .clone()
     }
 
     /// The cached terrain of a map (empty if nothing is cached).
@@ -1088,8 +1103,12 @@ pub fn set_group_props(
             ));
         }
     }
+    let radios = match props.frequency.is_some() || props.modulation.is_some() {
+        true => state.radios(),
+        false => Arc::default(),
+    };
     with_doc(state, |doc| {
-        let files = doc.set_group_props(&file, &props)?;
+        let files = doc.set_group_props_with(&file, &props, &radios)?;
         Ok(edit_result(doc, &files))
     })
 }
@@ -1212,6 +1231,31 @@ pub fn set_payload(
     let weapons = state.weapons()?;
     with_doc(state, |doc| {
         let files = doc.set_payload(&file, &units, &change, &weapons)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// The radio channels of a player's aircraft.
+pub fn radio_channels(
+    state: &AppState,
+    file: String,
+    index: usize,
+) -> Result<radio::Radios, String> {
+    let radios = state.radios();
+    with_doc(state, |doc| doc.radio_channels(&file, index, &radios))
+}
+
+/// Changes radio channels of some units of a group (none given: all players
+/// of one type).
+pub fn set_radio(
+    state: &AppState,
+    file: String,
+    units: Vec<usize>,
+    change: radio::RadioChange,
+) -> Result<EditResult, String> {
+    let radios = state.radios();
+    with_doc(state, |doc| {
+        let files = doc.set_radio(&file, &units, &change, &radios)?;
         Ok(edit_result(doc, &files))
     })
 }

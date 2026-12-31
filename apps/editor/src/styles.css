@@ -392,6 +392,13 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
 .loadout-panel input[type="range"] { flex: 1; min-width: 0; }
 .loadout-panel .fuel { flex: 0 0 110px; text-align: right; font-variant-numeric: tabular-nums; }
 .note.warn, .props .note.warn { color: #a34a00; }
+.radio-panel .radio { margin: 8px 0; padding-top: 4px; border-top: 1px solid #e3e6ea; }
+.radio-panel h4 { margin: 4px 0 0; font-size: 13px; }
+.radio-panel .row { margin: 2px 0; }
+.radio-panel .row > .label, .radio-panel .row > .field:first-child { flex: 0 0 150px; min-width: 0; }
+.radio-panel .modulation, .radio-panel .radio select { flex: 0 0 56px; width: 56px; }
+.radio-panel .modulation { color: #555e69; }
+.radio-panel .link { flex: 0 0 52px; color: #2b6fd6; font-size: 11px; }
 .loadout-summary ul { list-style: none; margin: 0 0 4px 98px; padding: 0; font-size: 12px; }
 .loadout-summary .none { color: #8a929c; }
 .loadout-summary button.copy {

@@ -190,6 +190,7 @@ On the right, for the selected group:
   they follow the roads where both ends of a leg are on road.
 - **Orbit** of an aircraft waypoint: see [below](#orbits).
 - **Loadout** of an aircraft: see [below](#loadouts).
+- **Radios** of a player's aircraft: see [below](#radio-channels).
 
 Renaming a group does not change triggers or scripts that use its old name.
 
@@ -265,6 +266,25 @@ What each pylon takes comes from DCS itself, through the dcsm hook: in the
 **DCS exports** menu update the hook, then make, fly and import an overview
 mission ([Map data](maps.md)). Do it again after installing aircraft mods.
 Until then only the ready-made loadouts can be chosen.
+
+### Radio channels
+
+Many aircraft can only be tuned to preset channels in the cockpit. **Edit...**
+beside **Radios** (aircraft with skill Player or Client) shows all radios of
+the aircraft with their channels; change the frequency, where the radio
+allows it also AM or FM, and for some aircraft the channel's name.
+
+- A channel marked **= group** is the group's frequency: changing one changes
+  the other, as in the DCS mission editor.
+- A radio only takes frequencies it can tune; the limits stand below its name.
+- **Copy to the whole flight** gives the other player aircraft of the same
+  type in the group the same channels. **Back to the defaults** removes them
+  from the mission: the aircraft then has its own.
+
+The radios come from the aircraft's files in your DCS install; those of the
+UH-1H, Mi-8 and La-7, which DCS does not keep in readable files, come with the
+editor. For mods whose files do not tell, the channels a unit of this type
+already has in the mission can be changed, without names and limits.
 
 ### Parking
 

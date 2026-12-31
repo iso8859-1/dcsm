@@ -751,6 +751,58 @@ pub fn all() -> Vec<Tool> {
             ],
             set_loadout,
         ),
+        read(
+            "radio_channels",
+            "The radios of a player's aircraft (skill Player or Client) with their limits and all \
+             channel presets: names, MHz, modulation (0 AM, 1 FM). Many aircraft can only be tuned \
+             to these channels in the cockpit. `connect` channels go with the group's frequency.",
+            vec![
+                group_param(),
+                opt(i("unit", "Unit index, from 0 (default)")),
+            ],
+            |st, a| {
+                let unit = a.has("unit").then(|| a.usize("unit")).transpose()?;
+                to_value(api::radio_channels(st, group_file(st, a)?, unit.unwrap_or(0))?)
+            },
+        ),
+        tool(
+            "set_radio_channels",
+            "Changes channel presets of the radios of one player's aircraft, or of all in the group \
+             of the same type. Channels not given stay (radio_channels lists them).",
+            vec![
+                group_param(),
+                opt(i("unit", "Unit index, from 0; default: all player aircraft of the first one's type")),
+                opt(raw(
+                    "channels",
+                    json!({ "type": "array", "items": { "type": "object",
+                        "properties": {
+                            "radio": { "type": "integer", "description": "Index in `radios`, from 0" },
+                            "channel": { "type": "integer", "description":
+                                "Index in the radio's `channels`, from 0: channel 1 is mostly index 0, see its name" },
+                            "frequency": { "type": "number", "description": "MHz" },
+                            "modulation": { "type": "integer", "description": "0 AM, 1 FM, where `choice` allows it" },
+                            "name": { "type": "string", "description": "Only where `editable_name`" } },
+                        "required": ["radio", "channel"] } }),
+                )),
+                opt(b("reset", "First back to the aircraft's defaults")),
+            ],
+            |st, a| {
+                let file = group_file(st, a)?;
+                let units = a.has("unit").then(|| a.usize("unit")).transpose()?;
+                let change = api::radio::RadioChange {
+                    copy_from: None,
+                    reset: a.opt_bool("reset")?.unwrap_or(false),
+                    channels: match a.has("channels") {
+                        true => a.parse("channels")?,
+                        false => Vec::new(),
+                    },
+                };
+                if !change.reset && change.channels.is_empty() {
+                    return Err("give channels to change, or reset".to_owned());
+                }
+                edited(api::set_radio(st, file, units.into_iter().collect(), change)?)
+            },
+        ),
         tool(
             "set_start",
             "How an aircraft group starts: parked cold or hot, on the runway, helicopters on the \

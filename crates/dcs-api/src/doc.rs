@@ -1116,6 +1116,17 @@ impl Document {
         file: &str,
         props: &GroupProps,
     ) -> Result<Vec<String>, String> {
+        self.set_group_props_with(file, props, &Default::default())
+    }
+
+    /// The same; a new frequency goes to the channels of `radios` that
+    /// follow the group's.
+    pub fn set_group_props_with(
+        &mut self,
+        file: &str,
+        props: &GroupProps,
+        radios: &crate::radio::Definitions,
+    ) -> Result<Vec<String>, String> {
         self.change(file, |doc, g| {
             let mut after = g.clone();
             let mut label = format!("Change {}", g.group.name);
@@ -1172,6 +1183,9 @@ impl Document {
                         }
                         crate::attack::add_role(Some(task), &mut r.points)?;
                     }
+                }
+                if props.frequency.is_some() || props.modulation.is_some() {
+                    crate::radio::follow_group(&mut after.group, radios);
                 }
             } else if props.task.is_some() {
                 return Err("only aircraft have a main task".to_owned());
@@ -1525,6 +1539,71 @@ impl Document {
                 crate::orbit::set(category, p, orbit, last)
             },
         )
+    }
+
+    /// The radio channels of a unit of a player.
+    pub fn radio_channels(
+        &self,
+        file: &str,
+        index: usize,
+        defs: &crate::radio::Definitions,
+    ) -> Result<crate::radio::Radios, String> {
+        let g = self.group(file).ok_or("no such group")?;
+        let u = g.group.units.get(index).ok_or("no such unit")?;
+        if !crate::radio::is_player(u) {
+            return Err(format!(
+                "{}: only aircraft of players have channels (skill Player or Client)",
+                u.name
+            ));
+        }
+        let mut others = self.groups().flat_map(|g| &g.group.units);
+        let (known, radios) =
+            crate::radio::radios_of(defs, u, &mut others).unwrap_or((false, Vec::new()));
+        Ok(crate::radio::view(known, &radios, &g.group, u))
+    }
+
+    /// Changes radio channels of `units` of a group (empty: all players of
+    /// the type of the first one, or of the one copied from).
+    pub fn set_radio(
+        &mut self,
+        file: &str,
+        units: &[usize],
+        change: &crate::radio::RadioChange,
+        defs: &crate::radio::Definitions,
+    ) -> Result<Vec<String>, String> {
+        use crate::radio;
+        self.change(file, |doc, g| {
+            if !matches!(g.category, Category::Plane | Category::Helicopter) {
+                return Err("only aircraft have radio channels".to_owned());
+            }
+            let all = &g.group.units;
+            let from = match change.copy_from {
+                Some(from) => Some(all.get(from).ok_or(format!("no unit {from}"))?),
+                None => None,
+            };
+            let first = from.or_else(|| all.iter().find(|u| radio::is_player(u)));
+            let first = first.ok_or("no aircraft of the group is flown by a player")?;
+            let players: Vec<usize> = (all.iter().enumerate())
+                .filter(|(_, u)| radio::is_player(u) && u.type_name == first.type_name)
+                .map(|(i, _)| i)
+                .collect();
+            let mut after = g.clone();
+            for &i in if units.is_empty() { &players } else { units } {
+                let u = all.get(i).ok_or(format!("no unit {i}"))?;
+                let mut others = doc.groups().flat_map(|g| &g.group.units);
+                let radios = match radio::radios_of(defs, u, &mut others) {
+                    Some((_, radios)) => radios,
+                    None if change.channels.is_empty() => Vec::new(),
+                    None => return Err(format!("the radios of {} are not known", u.type_name)),
+                };
+                radio::change(&mut after.group, i, &radios, change, from, defs)?;
+            }
+            let label = match units {
+                [i] => format!("Change the radios of {}", all[*i].name),
+                _ => format!("Change the radios of {}", g.group.name),
+            };
+            Ok((label, after))
+        })
     }
 
     /// Changes the payload of `units` of a group (empty: all).

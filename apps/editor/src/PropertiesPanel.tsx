@@ -11,6 +11,7 @@ import { WaypointOptions } from "./WaypointOptions";
 import { OrbitEditor } from "./OrbitEditor";
 import { AttackEditor, useAttackOptions } from "./AttackEditor";
 import { LoadoutSummary } from "./LoadoutPanel";
+import { isPlayer } from "./RadioPanel";
 
 export type Units = "metric" | "imperial";
 
@@ -263,6 +264,8 @@ export function PropertiesPanel(props: {
   onMapPick: (p: MapPick | null) => void;
   /// Changes the payload of some units; none: of all.
   setPayload: (units: number[], change: PayloadChange) => void;
+  /// Opens the radio channels of the selected unit.
+  onRadio: () => void;
   /// Opens the loadout of the selected unit.
   onLoadout: () => void;
   onError: (m: string) => void;
@@ -501,6 +504,14 @@ export function PropertiesPanel(props: {
               onChange={props.setPayload}
               onError={props.onError}
             />
+          )}
+          {air && isPlayer(unit.skill) && (
+            <Row label="Radios">
+              <span className="value">Channels</span>
+              <button className="pick" onClick={props.onRadio} title="The preset channels of the aircraft's radios">
+                Edit…
+              </button>
+            </Row>
           )}
           <Row label="Heading">
             <div className="heading-row">

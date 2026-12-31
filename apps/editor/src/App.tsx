@@ -17,6 +17,7 @@ import * as los from "./los";
 import { ThreatPanel } from "./ThreatPanel";
 import { loadThreats, saveThreats, type ThreatSettings } from "./threats";
 import { PropertiesPanel, type Units } from "./PropertiesPanel";
+import { RadioPanel } from "./RadioPanel";
 import { LoadoutPanel, forgetLoadouts } from "./LoadoutPanel";
 import { addedUnitStands, copyStands, isAircraft, misfit, toParam, unitStands } from "./parking";
 import { DCS_FOLDER } from "./drawingFiles";
@@ -639,6 +640,8 @@ export function App() {
 
   // The loadout of the selected aircraft, over the map.
   const [loadoutOpen, setLoadoutOpen] = useState(false);
+  // Its radio channels, in the same place.
+  const [radioOpen, setRadioOpen] = useState(false);
   // Threat ranges around the units.
   const [threatsOpen, setThreatsOpen] = useState(false);
   const [threats, setThreats] = useState(loadThreats);
@@ -1787,6 +1790,16 @@ export function App() {
             onClose={() => setLoadoutOpen(false)}
           />
         )}
+        {radioOpen && selectedGroup && isAircraft(selectedGroup) && (
+          <RadioPanel
+            group={selectedGroup}
+            unitIndex={selectedUnit}
+            onSelectUnit={(i) => selectUnit(selectedGroup.file, i)}
+            onChange={(list, change) => run(api.setRadio(selectedGroup.file, list, change))}
+            onError={setError}
+            onClose={() => setRadioOpen(false)}
+          />
+        )}
         {threatsOpen && (
           <ThreatPanel
             settings={threats}
@@ -1889,7 +1902,14 @@ export function App() {
             mapPick={mapPick}
             onMapPick={setMapPick}
             setPayload={(list, change) => run(api.setPayload(selectedGroup.file, list, change))}
-            onLoadout={() => setLoadoutOpen(!loadoutOpen)}
+            onLoadout={() => {
+              setLoadoutOpen(!loadoutOpen);
+              setRadioOpen(false);
+            }}
+            onRadio={() => {
+              setRadioOpen(!radioOpen);
+              setLoadoutOpen(false);
+            }}
             setOption={(i, key, value, entry) => run(api.setWaypointOption(selectedGroup.file, i, key, value, entry))}
             onError={setError}
           />

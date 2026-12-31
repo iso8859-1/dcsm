@@ -1,0 +1,71 @@
+-- Radios of the flyable aircraft whose definitions DCS does not keep in readable
+-- files: as DCS 2.9.27.25183 has them in memory (`panelRadio`), from
+-- https://github.com/Quaggles/dcs-lua-datamine. Those of all other types are read
+-- from the DCS install, which goes before this list.
+radios = {
+  ["La-7"] = {
+      { channels = {
+        { connect = true, default = 105, modulation = "AM", name = "ButtonA" },
+        { default = 124, modulation = "AM", name = "ButtonB" },
+        { default = 131, modulation = "AM", name = "ButtonC" },
+        { default = 139, modulation = "AM", name = "ButtonD" },
+      }, name = "SCR522", range = { max = 156, min = 100 } } },
+  ["Mi-8MT"] = {
+      { channels = {
+        { connect = true, default = 127.5, modulation = "AM", name = "Channel 1" },
+        { default = 135, modulation = "AM", name = "Channel 2" },
+        { default = 136, modulation = "AM", name = "Channel 3" },
+        { default = 127, modulation = "AM", name = "Channel 4" },
+        { default = 125, modulation = "AM", name = "Channel 5" },
+        { default = 121, modulation = "AM", name = "Channel 6" },
+        { default = 141, modulation = "AM", name = "Channel 7" },
+        { default = 128, modulation = "AM", name = "Channel 8" },
+        { default = 126, modulation = "AM", name = "Channel 9" },
+        { default = 133, modulation = "AM", name = "Channel 10" },
+        { default = 130, modulation = "AM", name = "Channel 11" },
+        { default = 129, modulation = "AM", name = "Channel 12" },
+        { default = 123, modulation = "AM", name = "Channel 13" },
+        { default = 131, modulation = "AM", name = "Channel 14" },
+        { default = 134, modulation = "AM", name = "Channel 15" },
+        { default = 132, modulation = "AM", name = "Channel 16" },
+        { default = 138, modulation = "AM", name = "Channel 17" },
+        { default = 122, modulation = "AM", name = "Channel 18" },
+        { default = 124, modulation = "AM", name = "Channel 19" },
+        { default = 137, modulation = "AM", name = "Channel 20" },
+      }, name = "R-863", range = { max = 399.9, min = 100 } },
+      { channels = {
+        { default = 21.5, modulation = "FM", name = "Channel 1" },
+        { default = 25.7, modulation = "FM", name = "Channel 2" },
+        { default = 27, modulation = "FM", name = "Channel 3" },
+        { default = 28, modulation = "FM", name = "Channel 4" },
+        { default = 30, modulation = "FM", name = "Channel 5" },
+        { default = 32, modulation = "FM", name = "Channel 6" },
+        { default = 40, modulation = "FM", name = "Channel 7" },
+        { default = 50, modulation = "FM", name = "Channel 8" },
+        { default = 55.5, modulation = "FM", name = "Channel 9" },
+        { default = 59.9, modulation = "FM", name = "Channel 10" },
+      }, name = "R-828", range = { max = 59.9, min = 20 } } },
+  ["UH-1H"] = {
+      { channels = {
+        { connect = true, default = 251, modulation = "AM", name = "Channel 1" },
+        { default = 264, modulation = "AM", name = "Channel 2" },
+        { default = 265, modulation = "AM", name = "Channel 3" },
+        { default = 256, modulation = "AM", name = "Channel 4" },
+        { default = 254, modulation = "AM", name = "Channel 5" },
+        { default = 250, modulation = "AM", name = "Channel 6" },
+        { default = 270, modulation = "AM", name = "Channel 7" },
+        { default = 257, modulation = "AM", name = "Channel 8" },
+        { default = 255, modulation = "AM", name = "Channel 9" },
+        { default = 262, modulation = "AM", name = "Channel 10" },
+        { default = 259, modulation = "AM", name = "Channel 11" },
+        { default = 268, modulation = "AM", name = "Channel 12" },
+        { default = 269, modulation = "AM", name = "Channel 13" },
+        { default = 260, modulation = "AM", name = "Channel 14" },
+        { default = 263, modulation = "AM", name = "Channel 15" },
+        { default = 261, modulation = "AM", name = "Channel 16" },
+        { default = 267, modulation = "AM", name = "Channel 17" },
+        { default = 251, modulation = "AM", name = "Channel 18" },
+        { default = 253, modulation = "AM", name = "Channel 19" },
+        { default = 266, modulation = "AM", name = "Channel 20" },
+      }, name = "UHF AN/ARC-51", range = { max = 399.975, min = 225 } } },
+}

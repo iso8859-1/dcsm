@@ -46,7 +46,8 @@ counted from 0; waypoint 0 is where the group starts.
 
 Unit types are DCS type names (e.g. `F-16C_50`, `SA-11 Buk LN 9A310M1`): \
 find them with unit_types. A country only fields the types DCS gives it. \
-New aircraft carry no weapons: loadout_options and set_loadout. Attacks: set_attack, with a \
+New aircraft carry no weapons: loadout_options and set_loadout. \
+Channel presets of player aircraft: radio_channels, set_radio_channels. Attacks: set_attack, with a \
 main task that allows them (attack_options, set_group). Convoys: road_route to plan, \
 then waypoints with action On Road (waypoint 0 last: the vehicles line up towards waypoint 1).";
 
@@ -464,6 +465,64 @@ mod tests {
         assert!(!way("Tanks", json!({ "type": "fly_over" })).0);
         assert!(!way("Strike", json!({ "airbase": "Batumi" })).0);
         assert!(!way("Strike", json!({ "type": "landing" })).0);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn radio_channels() {
+        let top = std::env::temp_dir().join(format!("dcsm-mcp-radio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("cache")).unwrap();
+        let mut m = dcs_miz::Miz::new();
+        // No DCS file knows this type: only the mission's channels count.
+        let mission = r#"mission = { theatre = "Caucasus", coalition = { blue = { country = { {
+            id = 2, name = "USA", plane = { group = { { name = "Pair", groupId = 1, x = 0, y = 0,
+              frequency = 251, modulation = 0,
+              units = {
+                { name = "P1", unitId = 1, type = "X-Test", x = 0, y = 0, skill = "Client",
+                  Radio = { { channels = { 251, 252 }, modulations = { 0, 0 }, channelsNames = {} } } },
+                { name = "P2", unitId = 2, type = "X-Test", x = 0, y = 0, skill = "Client" },
+                { name = "P3", unitId = 3, type = "X-Test", x = 0, y = 0, skill = "High" } },
+              route = { points = { { x = 0, y = 0, alt = 6000, speed = 200, type = "Turning Point",
+                action = "Turning Point" } } } } } } } } } } }"#;
+        m.set_lua("mission", &dcs_lua::parse_chunk(mission).unwrap());
+        let path = top.join("m.miz");
+        m.save(&path).unwrap();
+        let s = Server::new(Arc::new(AppState::new(Some(top.join("cache")))));
+        assert!(call(&s, "open_mission", json!({ "path": path })).0);
+        let get = |unit: usize| {
+            let (ok, text) = call(
+                &s,
+                "radio_channels",
+                json!({ "group": "Pair", "unit": unit }),
+            );
+            assert!(ok, "{text}");
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let set = |v: Value| {
+            let mut a = json!({ "group": "Pair" });
+            a.as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            call(&s, "set_radio_channels", a)
+        };
+        let v = get(0);
+        assert_eq!((&v["known"], &v["set"]), (&json!(false), &json!(true)));
+        assert_eq!(get(1)["set"], json!(false));
+        // Without `unit`: all players, not the AI.
+        let change = json!({ "channels": [{ "radio": 0, "channel": 1, "frequency": 260.5 }] });
+        let (ok, text) = set(change);
+        assert!(ok, "{text}");
+        for unit in 0..2 {
+            let v = get(unit);
+            assert_eq!(v["radios"][0]["channels"][1]["frequency"], json!(260.5));
+            assert_eq!(v["set"], json!(true));
+        }
+        assert!(!call(&s, "radio_channels", json!({ "group": "Pair", "unit": 2 })).0);
+        assert!(!set(json!({})).0);
+        assert!(!set(json!({ "channels": [{ "radio": 1, "channel": 0, "frequency": 260 }] })).0);
+        assert!(set(json!({ "unit": 1, "reset": true })).0);
+        assert_eq!(get(1)["set"], json!(false));
         std::fs::remove_dir_all(&top).unwrap();
     }
 

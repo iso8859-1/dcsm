@@ -78,6 +78,12 @@ commands! {
         units: Vec<usize>,
         change: api::loadout::PayloadChange,
     ) -> R<EditResult>;
+    fn radio_channels(file: String, index: usize) -> R<api::radio::Radios>;
+    fn set_radio(
+        file: String,
+        units: Vec<usize>,
+        change: api::radio::RadioChange,
+    ) -> R<EditResult>;
     fn set_start(file: String, start: doc::Start, airbase: Option<i64>) -> R<EditResult>;
     fn mission_countries() -> R<Vec<CountryView>>;
     fn unit_types(country: String, category: String) -> R<Vec<catalog::TypeInfo>>;
@@ -342,6 +348,8 @@ pub fn run() {
             loadout_options,
             loadout_weight,
             set_payload,
+            radio_channels,
+            set_radio,
             set_start,
             set_parking,
             build_miz,
