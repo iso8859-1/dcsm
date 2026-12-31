@@ -512,6 +512,7 @@ export function App() {
       insertWaypoint: (file, index, east, north) => run(api.insertWaypoint(file, index, east, north)),
       park: (file, airbase, stands) => run(api.setParking(file, airbase, stands.map(toParam))),
       moveUnit: (file, index, east, north) => run(api.moveUnit(file, index, east, north)),
+      turnUnit: (file, index, heading) => run(api.setUnitProps(file, index, { heading })),
     }),
     [moveGroup, run],
   );

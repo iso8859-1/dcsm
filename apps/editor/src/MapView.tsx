@@ -226,6 +226,8 @@ export interface MapEdits {
   park: (file: string, airbase: number, stands: Stand[]) => Promise<unknown>;
   /// Moves one unit alone.
   moveUnit: (file: string, index: number, east: number, north: number) => Promise<unknown>;
+  /// Degrees.
+  turnUnit: (file: string, index: number, heading: number) => Promise<unknown>;
 }
 
 /// DCS's bridge types: MOST... ("bridge" in Russian), MSTIK (small bridge).
@@ -1615,7 +1617,8 @@ export function MapView(props: {
         picking={standPick}
         onPick={() => setStandPick((x) => !x)}
         forest={props.showForest}
-        unitHeading={selected?.units[props.selectedUnit]?.heading ?? null}
+        unit={selected?.units[selectedUnitIndex] ?? null}
+        onFace={(heading) => selected && edits.turnUnit(selected.file, selectedUnitIndex, heading)}
       />
     )}
     </div>

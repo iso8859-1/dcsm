@@ -1,6 +1,7 @@
 // Settings of the 3D view, and the compass, over the map.
 import { useState } from "react";
 import { isCamera } from "./camera3d";
+import type { Unit } from "./api";
 import type { ViewState } from "./MapView";
 import { FOREST_HEIGHT, type Settings3d, type View3d } from "./useView3d";
 
@@ -52,8 +53,10 @@ export function View3dPanel(props: {
   picking: boolean;
   onPick: () => void;
   forest: boolean;
-  /// Heading of the selected unit, degrees.
-  unitHeading: number | null;
+  /// The selected unit.
+  unit: Unit | null;
+  /// Turns it to a heading, whole degrees.
+  onFace: (heading: number) => void;
 }) {
   const { settings: s, view, camera } = props;
   const [open, setOpen] = useState(() => localStorage.getItem("dcsm.3d.panel") !== "0");
@@ -136,9 +139,23 @@ export function View3dPanel(props: {
       </div>
       <Compass
         looking={turned}
-        unit={props.unitHeading}
+        unit={props.unit?.heading ?? null}
         onNorth={() => isCamera(camera) && props.onViewState({ ...camera, rotationOrbit: 0 } as ViewState)}
       />
+      {props.unit && (
+        <button
+          className="view3d-face"
+          title={`Turn ${props.unit.name} to ${degrees(turned)}°, the direction you look in`}
+          disabled={degrees(props.unit.heading) === degrees(turned)}
+          onClick={(e) => {
+            // The keys go on flying the camera.
+            e.currentTarget.blur();
+            props.onFace(degrees(turned));
+          }}
+        >
+          Face this way
+        </button>
+      )}
     </>
   );
 }
