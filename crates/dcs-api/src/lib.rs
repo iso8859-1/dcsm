@@ -18,6 +18,7 @@ pub mod loadout;
 pub mod options;
 pub mod orbit;
 pub mod render;
+pub mod roads;
 pub mod view3d;
 pub mod zones;
 
@@ -98,6 +99,8 @@ pub struct MapFeatures {
     features: dcs_terrain::features::Features,
     /// Per line: min x, min z, max x, max z.
     bounds: Vec<[f64; 4]>,
+    /// The roads as a network, made when first needed.
+    network: OnceLock<dcs_terrain::routes::Network>,
 }
 
 impl AppState {
@@ -273,19 +276,13 @@ impl AppState {
         let bounds = features
             .lines
             .iter()
-            .map(|l| {
-                l.points.iter().fold(
-                    [
-                        f64::INFINITY,
-                        f64::INFINITY,
-                        f64::NEG_INFINITY,
-                        f64::NEG_INFINITY,
-                    ],
-                    |b, &(x, z)| [b[0].min(x), b[1].min(z), b[2].max(x), b[3].max(z)],
-                )
-            })
+            .map(dcs_terrain::routes::bounds)
             .collect();
-        let f = Arc::new(MapFeatures { features, bounds });
+        let f = Arc::new(MapFeatures {
+            features,
+            bounds,
+            network: OnceLock::new(),
+        });
         all.insert(theatre.to_owned(), f.clone());
         Ok(f)
     }
@@ -380,6 +377,8 @@ pub struct EditResult {
 
 #[derive(Serialize, Debug)]
 pub struct GroupView {
+    /// DCS's id of the group, what triggers and scripts use.
+    pub id: i64,
     pub name: String,
     pub side: String,
     pub country: String,
@@ -554,6 +553,7 @@ fn flag(t: &Table, key: &str) -> bool {
 pub fn group_view(g: &RepoGroup) -> GroupView {
     let x = &g.group.extra;
     GroupView {
+        id: g.group.group_id,
         name: g.group.name.clone(),
         side: g.side.clone(),
         country: g.country.clone(),
@@ -1260,6 +1260,20 @@ pub fn move_unit(
 ) -> Result<EditResult, String> {
     with_doc(state, |doc| {
         let files = doc.move_unit(&file, index, east, north)?;
+        Ok(edit_result(doc, &files))
+    })
+}
+
+/// Puts all units of a ground group somewhere, as one edit: per unit east,
+/// north and heading in degrees. The group and its first waypoint go to the
+/// first unit.
+pub fn place_units(
+    state: &AppState,
+    file: String,
+    units: &[(f64, f64, f64)],
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let files = doc.place_units(&file, units)?;
         Ok(edit_result(doc, &files))
     })
 }

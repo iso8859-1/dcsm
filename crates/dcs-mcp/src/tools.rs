@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::{drawings, zones};
+use api::roads::{self, RoadFilter};
 use dcs_api::{self as api, AirbaseView, AppState, GroupView, SizeView, StandView, doc};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -145,6 +146,39 @@ fn position(what: &str) -> Vec<Param> {
     ]
 }
 
+fn point_param(name: &'static str, d: &str) -> Param {
+    Param {
+        name,
+        schema: json!({
+            "type": "object",
+            "description": format!("{d}: {{east, north}} or {{lat, lon}}"),
+            "properties": {
+                "east": { "type": "number" }, "north": { "type": "number" },
+                "lat": { "type": "number" }, "lon": { "type": "number" }
+            }
+        }),
+        required: true,
+    }
+}
+
+fn road_kind() -> Param {
+    opt(one_of(
+        "kind",
+        &["any", "main", "railway"],
+        "any: all roads (default); main: without tracks and ramps",
+    ))
+}
+
+fn movement() -> Param {
+    opt(one_of(
+        "action",
+        doc::GROUND_ACTIONS,
+        "Ground units: how they move. On Road puts the waypoint on the nearest road; they follow \
+         roads where both ends of a leg are On Road, so set it at waypoint 0 too (that also lines \
+         the vehicles up on the road)",
+    ))
+}
+
 const SIDES: &[&str] = &["blue", "red", "neutrals"];
 const CATEGORIES: &[&str] = &["plane", "helicopter", "vehicle", "ship"];
 const STARTS: &[&str] = &["parking", "parking_hot", "ground", "ground_hot", "air"];
@@ -239,6 +273,39 @@ pub fn all() -> Vec<Tool> {
             "Ground height (metres) and surface (land, water, ...) at a point.",
             position("The point"),
             terrain_height,
+        ),
+        read(
+            "nearest_road",
+            "The nearest point on a road or railway: position, distance, whether it is a road or a \
+             track (farm tracks, ramps), and the road's direction there (it runs both ways).",
+            [position("The point"), vec![road_kind()]].concat(),
+            nearest_road,
+        ),
+        read(
+            "roads_near",
+            "The roads (or railways) around a point as lines of [east, north], longest first, and \
+             with kind `any` their crossings, nearest first.",
+            [
+                position("The middle"),
+                vec![
+                    n(
+                        "radius",
+                        "Metres, up to 20000; start small, towns have many roads",
+                    ),
+                    road_kind(),
+                ],
+            ]
+            .concat(),
+            roads_near,
+        ),
+        read(
+            "road_route",
+            "The shortest way by road between two points: length, path as [east, north], and where \
+             it joins the roads at both ends (at most 5 km away). Prefers roads to tracks. For \
+             planning (distances, ambushes, checkpoints): DCS finds its own way between waypoints \
+             with action On Road, which may differ.",
+            vec![point_param("from", "Start"), point_param("to", "End")],
+            road_route,
         ),
         read(
             "map_status",
@@ -420,6 +487,7 @@ pub fn all() -> Vec<Tool> {
                     )),
                     opt(n("speed", "Metres per second")),
                     opt(s("name", "Waypoint name")),
+                    movement(),
                 ],
             ]
             .concat(),
@@ -427,7 +495,7 @@ pub fn all() -> Vec<Tool> {
         ),
         tool(
             "set_waypoint",
-            "Changes a waypoint: position, altitude, speed, name. Waypoint 0 at an airfield cannot \
+            "Changes a waypoint: position, altitude, speed, name, movement. Waypoint 0 at an airfield cannot \
              move (use set_start).",
             [
                 vec![group_param(), i("index", "Waypoint index, from 0")],
@@ -441,10 +509,26 @@ pub fn all() -> Vec<Tool> {
                     )),
                     opt(n("speed", "Metres per second")),
                     opt(s("name", "Waypoint name; empty removes it")),
+                    movement(),
                 ],
             ]
             .concat(),
             set_waypoint,
+        ),
+        tool(
+            "line_up_on_road",
+            "Puts a ground group in a column on the nearest road: the first vehicle there, the \
+             others behind it along the road, facing the way to waypoint 1. set_waypoint does it \
+             when waypoint 0 becomes On Road; use this after adding units or changing waypoint 1.",
+            [
+                vec![
+                    group_param(),
+                    opt(n("spacing", "Metres between vehicles, 20 unless given")),
+                ],
+                position("Where the first goes (where it is now unless given)"),
+            ]
+            .concat(),
+            line_up_on_road,
         ),
         tool(
             "delete_waypoint",
@@ -1534,6 +1618,7 @@ fn mission_summary(st: &AppState, a: &Args) -> R {
         }
         let first = g.units.first();
         let mut e = json!({
+            "id": g.id,
             "name": g.name,
             "file": g.file,
             "side": g.side,
@@ -1711,6 +1796,51 @@ fn terrain_height(st: &AppState, a: &Args) -> R {
         Some(h) => to_value(h),
         None => Err("no terrain data there".to_owned()),
     }
+}
+
+fn road_filter(a: &Args) -> Result<RoadFilter, String> {
+    match a.opt_str("kind").as_deref() {
+        None | Some("any") => Ok(RoadFilter::Any),
+        Some("main") => Ok(RoadFilter::Main),
+        Some("railway") => Ok(RoadFilter::Railway),
+        Some(k) => Err(format!("kind {k} is none of any, main, railway")),
+    }
+}
+
+fn nearest_road(st: &AppState, a: &Args) -> R {
+    let (e, n) = position_of(st, a)?;
+    to_value(roads::nearest_road(
+        st,
+        &theatre(st)?,
+        e,
+        n,
+        road_filter(a)?,
+    )?)
+}
+
+fn roads_near(st: &AppState, a: &Args) -> R {
+    let (e, n) = position_of(st, a)?;
+    let (radius, filter) = (a.f64("radius")?, road_filter(a)?);
+    let near = roads::roads_near(st, &theatre(st)?, e, n, radius, filter)?;
+    let (lines, crossings) = (near.more_lines, near.more_crossings);
+    let mut v = to_value(near)?;
+    if lines + crossings > 0 {
+        v["note"] = json!("not all are listed: take a smaller radius, or kind main");
+    }
+    Ok(v)
+}
+
+fn road_route(st: &AppState, a: &Args) -> R {
+    let end = |k: &str| {
+        let p: Map<String, Value> = a.parse(k)?;
+        position_of(st, &Args(&p)).map_err(|e| format!("`{k}`: {e}"))
+    };
+    to_value(roads::road_route(
+        st,
+        &theatre(st)?,
+        end("from")?,
+        end("to")?,
+    )?)
 }
 
 fn convert_coordinates(st: &AppState, a: &Args) -> R {
@@ -2009,19 +2139,52 @@ fn waypoint_props(a: &Args) -> Result<Option<doc::WaypointProps>, String> {
         alt: a.opt_f64("alt")?,
         alt_type: a.opt_str("alt_type"),
         speed: a.opt_f64("speed")?,
+        action: a.opt_str("action"),
     };
-    Ok(
-        (p.name.is_some() || p.alt.is_some() || p.alt_type.is_some() || p.speed.is_some())
-            .then_some(p),
-    )
+    let any = p.name.is_some()
+        || p.alt.is_some()
+        || p.alt_type.is_some()
+        || p.speed.is_some()
+        || p.action.is_some();
+    Ok(any.then_some(p))
+}
+
+/// Where a waypoint goes: with movement On Road onto the nearest road, as
+/// DCS's mission editor does.
+fn on_road(st: &AppState, a: &Args, (e, n): (f64, f64)) -> Result<(f64, f64), String> {
+    if a.opt_str("action").as_deref() != Some("On Road") {
+        return Ok((e, n));
+    }
+    let p = roads::nearest_road(st, &theatre(st)?, e, n, RoadFilter::Any)
+        .map_err(|e| format!("On Road: {e}"))?;
+    Ok((p.east, p.north))
+}
+
+/// Ground units only, checked before anything changes.
+fn check_movement(st: &AppState, a: &Args, file: &str) -> Result<(), String> {
+    let Some(action) = a.opt_str("action") else {
+        return Ok(());
+    };
+    if group(st, file)?.category != "vehicle" {
+        return Err("only ground units have an action (movement)".to_owned());
+    }
+    if !doc::GROUND_ACTIONS.contains(&action.as_str()) {
+        return Err(format!(
+            "action {action} is none of {}",
+            doc::GROUND_ACTIONS.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 fn add_waypoint(st: &AppState, a: &Args) -> R {
     let file = group_file(st, a)?;
     let index = a.usize("index")?;
-    let (e, n) = position_of(st, a)?;
+    check_movement(st, a, &file)?;
+    let (e, n) = on_road(st, a, position_of(st, a)?)?;
+    let props = waypoint_props(a)?;
     let mut r = api::insert_waypoint(st, file.clone(), index, e, n)?;
-    if let Some(p) = waypoint_props(a)? {
+    if let Some(p) = props {
         r = api::set_waypoint_props(st, file, index, p)?;
     }
     edited(r)
@@ -2030,14 +2193,85 @@ fn add_waypoint(st: &AppState, a: &Args) -> R {
 fn set_waypoint(st: &AppState, a: &Args) -> R {
     let file = group_file(st, a)?;
     let index = a.usize("index")?;
-    let mut last = None;
-    if let Some((e, n)) = opt_position(st, a)? {
-        last = Some(api::move_waypoint(st, file.clone(), index, e, n)?);
+    check_movement(st, a, &file)?;
+    let props = waypoint_props(a)?;
+    let mut to = opt_position(st, a)?;
+    if a.opt_str("action").as_deref() == Some("On Road") {
+        let g = group(st, &file)?;
+        let w = g.route.get(index).ok_or(format!("no waypoint {index}"))?;
+        let at = on_road(st, a, to.unwrap_or((w.east, w.north)))?;
+        if index == 0 && (to.is_some() || w.action.as_deref() != Some("On Road")) {
+            // It starts on the road: all vehicles, not only the first.
+            let (r, warning) = line_up(st, &g, at, SPACING)?;
+            let r = match props {
+                Some(p) => api::set_waypoint_props(st, file, 0, p)?,
+                None => r,
+            };
+            return warned(r, warning);
+        }
+        // On the road already (to a metre): left alone.
+        to = ((at.0 - w.east).hypot(at.1 - w.north) > 1.0).then_some(at);
     }
-    if let Some(p) = waypoint_props(a)? {
+    let mut last = None;
+    if let Some((e, n)) = to {
+        last = Some(if index == 0 {
+            // The units come along, the other waypoints stay.
+            let (de, dn) = offset_to(st, &file, e, n)?;
+            api::move_group(st, file.clone(), de, dn, false)?
+        } else {
+            api::move_waypoint(st, file.clone(), index, e, n)?
+        });
+    }
+    if let Some(p) = props {
         last = Some(api::set_waypoint_props(st, file, index, p)?);
     }
-    edited(last.ok_or("nothing to change: give a position, alt, alt_type, speed or name")?)
+    edited(last.ok_or("nothing to change: give a position, alt, alt_type, speed, name or action")?)
+}
+
+/// Metres between the vehicles of a column.
+const SPACING: f64 = 20.0;
+
+/// Lines a ground group up on the road at `at`, facing its next waypoint.
+fn line_up(
+    st: &AppState,
+    g: &GroupView,
+    at: (f64, f64),
+    spacing: f64,
+) -> Result<(api::EditResult, Option<String>), String> {
+    let next = g.route.get(1).map(|w| (w.east, w.north));
+    let heading = g.units.first().map_or(0.0, |u| u.heading);
+    let c = roads::column(st, &theatre(st)?, at, next, heading, g.units.len(), spacing)?;
+    let r = api::place_units(st, g.file.clone(), &c.units)?;
+    let warning = (c.off_road > 0).then(|| {
+        format!(
+            "the road ends behind the column: the last {} vehicles stand beyond it",
+            c.off_road
+        )
+    });
+    Ok((r, warning))
+}
+
+fn warned(r: api::EditResult, warning: Option<String>) -> R {
+    let mut v = edited(r)?;
+    if let Some(w) = warning {
+        v["warning"] = json!(w);
+    }
+    Ok(v)
+}
+
+fn line_up_on_road(st: &AppState, a: &Args) -> R {
+    let g = group(st, &group_file(st, a)?)?;
+    if g.category != "vehicle" {
+        return Err("only ground groups can be lined up on a road".to_owned());
+    }
+    let spacing = a.opt_f64("spacing")?.unwrap_or(SPACING);
+    if !(5.0..=500.0).contains(&spacing) {
+        return Err("the spacing must be 5 to 500 m".to_owned());
+    }
+    let u = g.units.first().ok_or("the group has no units")?;
+    let at = opt_position(st, a)?.unwrap_or((u.east, u.north));
+    let (r, warning) = line_up(st, &g, at, spacing)?;
+    warned(r, warning)
 }
 
 fn delete_waypoint(st: &AppState, a: &Args) -> R {

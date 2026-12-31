@@ -46,7 +46,8 @@ counted from 0; waypoint 0 is where the group starts.
 
 Unit types are DCS type names (e.g. `F-16C_50`, `SA-11 Buk LN 9A310M1`): \
 find them with unit_types. A country only fields the types DCS gives it. \
-New aircraft carry no weapons: loadout_options and set_loadout.";
+New aircraft carry no weapons: loadout_options and set_loadout. Convoys: road_route to plan, \
+then waypoints with action On Road (waypoint 0 last: the vehicles line up towards waypoint 1).";
 
 /// Instead of the workflow above, when the server runs inside the editor.
 pub const LIVE_INSTRUCTIONS: &str = "\
@@ -352,7 +353,7 @@ mod tests {
             id = 2, name = "USA", vehicle = { group = { [1] = { groupId = 1, name = "Alpha",
             x = 100, y = 100, units = { [1] = { unitId = 1, name = "Alpha-1",
             type = "M-1 Abrams", x = 100, y = 100, heading = 0, skill = "Average" } },
-            route = { points = { [1] = { x = 100, y = 100, type = "Turning Point",
+            route = { spans = { [1] = { [1] = { x = 100, y = 100 }, [2] = { x = 100, y = 100 } } }, points = { [1] = { x = 100, y = 100, type = "Turning Point",
             action = "Off Road" } } } } } } } } } } }"#;
         m.set_lua("mission", &dcs_lua::parse_chunk(mission).unwrap());
         let path = dir.join("m.miz");
@@ -539,6 +540,108 @@ mod tests {
                 .len(),
             2
         );
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn roads_and_convoys() {
+        use dcs_terrain::features::{Line, LineKind};
+        let top = std::env::temp_dir().join(format!("dcsm-mcp-roads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        // North along x = 0..9000 at z (east) 50, then a turn east.
+        let road = Line {
+            kind: LineKind::Road,
+            minor: false,
+            points: vec![(0.0, 50.0), (9000.0, 50.0), (9000.0, 4050.0)],
+        };
+        dcs_terrain::cache::Cache::new(&top)
+            .store_lines("Caucasus", &[road])
+            .unwrap();
+        let s = Server::new(Arc::new(AppState::new(Some(top.clone()))));
+        let m = miz("roads");
+        assert!(call(&s, "open_mission", json!({ "path": m })).0);
+        let run = |tool: &str, args: Value| {
+            let (ok, text) = call(&s, tool, args);
+            assert!(ok, "{tool}: {text}");
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let v = run("nearest_road", json!({ "east": 100, "north": 100 }));
+        assert_eq!(v["east"], 50);
+        assert_eq!((&v["distance"], &v["heading"]), (&json!(50), &json!(0)));
+        let (ok, text) = call(
+            &s,
+            "nearest_road",
+            json!({ "east": 0, "north": 0, "kind": "railway" }),
+        );
+        assert!(!ok, "{text}");
+        let v = run(
+            "roads_near",
+            json!({ "east": 50, "north": 1000, "radius": 500 }),
+        );
+        assert_eq!(v["lines"][0]["length"], 1000);
+        let v = run(
+            "road_route",
+            json!({ "from": { "east": 100, "north": 1000 }, "to": { "east": 1050, "north": 9000 } }),
+        );
+        assert_eq!(v["length"], 9000);
+        assert_eq!(v["points"], json!([[50, 1000], [50, 9000], [1050, 9000]]));
+        // A convoy: both waypoints go onto the road.
+        run(
+            "set_waypoint",
+            json!({ "group": "Alpha", "index": 0, "action": "On Road" }),
+        );
+        run(
+            "add_waypoint",
+            json!({ "group": "Alpha", "index": 1, "east": 1050, "north": 9100, "action": "On Road" }),
+        );
+        let g = run("get_group", json!({ "group": "Alpha" }));
+        for (i, at) in [(0, [50, 100]), (1, [1050, 9000])] {
+            let w = &g["route"][i];
+            assert_eq!(w["action"], "On Road");
+            assert_eq!([&w["east"], &w["north"]], [&json!(at[0]), &json!(at[1])]);
+        }
+        // More vehicles line up behind the first, facing north to waypoint 1.
+        run("add_unit", json!({ "group": "Alpha" }));
+        run("add_unit", json!({ "group": "Alpha" }));
+        run(
+            "line_up_on_road",
+            json!({ "group": "Alpha", "spacing": 40 }),
+        );
+        let g = run("get_group", json!({ "group": "Alpha" }));
+        assert_eq!(g["id"], 1);
+        for (i, north) in [(0, 100), (1, 60), (2, 20)] {
+            let u = &g["units"][i];
+            assert_eq!((&u["east"], &u["north"]), (&json!(50), &json!(north)));
+            assert_eq!(u["heading"], 0);
+        }
+        // From a start off road, in one step; the road ends at 0.
+        run(
+            "set_waypoint",
+            json!({ "group": "Alpha", "index": 0, "action": "Off Road" }),
+        );
+        let v = run(
+            "set_waypoint",
+            json!({ "group": "Alpha", "index": 0, "action": "On Road", "east": 0, "north": 30 }),
+        );
+        assert!(
+            v["warning"].as_str().unwrap().contains("last 1 vehicles"),
+            "{v}"
+        );
+        let g = run("get_group", json!({ "group": "Alpha" }));
+        assert_eq!(g["units"][1]["north"], 10);
+        assert_eq!(g["units"][2]["north"], -10);
+        assert_eq!(g["route"][0]["north"], 30);
+        // The old path of the leg is gone, for DCS to find the one by road.
+        let to = top.join("repo");
+        run("save", json!({ "to": to }));
+        let lua = std::fs::read_to_string(to.join("groups/blue/USA/vehicle/Alpha.lua")).unwrap();
+        assert!(lua.contains("spans = {},"), "{lua}");
+        let (ok, _) = call(
+            &s,
+            "set_waypoint",
+            json!({ "group": "Alpha", "index": 1, "action": "By Road" }),
+        );
+        assert!(!ok);
         std::fs::remove_dir_all(&top).unwrap();
     }
 

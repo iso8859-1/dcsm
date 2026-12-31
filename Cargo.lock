@@ -691,6 +691,7 @@ dependencies = [
  "dcs-api",
  "dcs-lua",
  "dcs-miz",
+ "dcs-terrain",
  "serde",
  "serde_json",
  "tiny_http",

@@ -164,6 +164,8 @@ export type OptionInfo = {
 );
 
 export interface Group {
+  /// DCS's id, what triggers and scripts use.
+  id: number;
   name: string;
   side: Side;
   country: string;

@@ -109,10 +109,10 @@ already. Some hints:
 | Area | Tools |
 |---|---|
 | Mission | open, new (an empty one: say its name, folder and map), summary (all groups with positions), one group in full, countries |
-| Map | read a map's data from your DCS install and tell which maps need it, airbases, an airbase's runways and parking spots (free or taken, fits or not), terrain height and surface, coordinate conversion |
+| Map | read a map's data from your DCS install and tell which maps need it, airbases, an airbase's runways and parking spots (free or taken, fits or not), terrain height and surface, coordinate conversion; roads and railways: the nearest one, those around a point with their crossings, the way by road between two points |
 | Groups | new group (any number of units, in the air, on the ground or parked), move, copy, delete, change properties (name, hidden, late activation, uncontrolled, radio) |
 | Units | add, move, remove, change name, skill, heading, type; loadouts: what a type can carry, set weapons, fuel, countermeasures |
-| Routes | add, change and delete waypoints; waypoint options (ROE, alarm state, formation, ...); orbits; start type and parking |
+| Routes | add, change and delete waypoints; movement of ground units (on road, off road, formations), lining a convoy up on the road; waypoint options (ROE, alarm state, formation, ...); orbits; start type and parking |
 | Templates | list, save, place (turned) |
 | Drawings | list, add (many at once), change and delete lines, shapes, texts and icons on the map |
 | Trigger zones | list (with the triggers that use them), add circles and four-cornered areas, change, link to a unit, delete |
@@ -120,6 +120,11 @@ already. Some hints:
 | Triggers | the catalog of conditions and actions, list, add, change, delete rules |
 | Scripts | list, read, write, new script, add and remove frameworks |
 | Files and git | undo, redo, save, build .miz, git status, commit |
+
+Roads need the map's data (**Read map** in the editor, or let the LLM read it).
+Ask for example "send the convoy from Fulda to Hanau by road and tell me where
+an ambush would fit". DCS follows roads where both ends of a leg are set to On
+Road, and looks for its own way: it can differ from the one the LLM was shown.
 
 It cannot change other AI tasks (attack, escort, ...), fuzes and laser codes yet (the editor cannot either):
 set those in the DCS mission editor.

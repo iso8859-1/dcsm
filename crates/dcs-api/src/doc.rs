@@ -131,6 +131,29 @@ fn new_waypoint(category: Category, like: &Waypoint, x: f64, y: f64) -> Waypoint
     }
 }
 
+/// Empties the paths DCS stores for the legs (`spans`) if the route changed
+/// and they did not: they would show the old one. The DCS mission editor
+/// works them out again when it opens the mission and finds none.
+fn drop_old_spans(before: &Group, after: &mut Group) {
+    let (Some(b), Some(a)) = (&before.route, &mut after.route) else {
+        return;
+    };
+    let legs = |r: &dcs_model::Route| -> Vec<_> {
+        let leg = |p: &Waypoint| (p.x, p.y, p.action.clone());
+        r.points.iter().map(leg).collect()
+    };
+    let Some(spans) = a.extra.get("spans") else {
+        return;
+    };
+    let empty = Value::Table(Table::default());
+    if !spans.semantic_eq(&empty)
+        && b.extra.get("spans").is_some_and(|s| s.semantic_eq(spans))
+        && legs(b) != legs(a)
+    {
+        a.extra.insert("spans", empty);
+    }
+}
+
 /// The airfield a group starts at (`airdromeId` of its first waypoint).
 pub fn airfield_of(group: &Group) -> Option<i64> {
     let p = group.route.as_ref()?.points.first()?;
@@ -625,7 +648,15 @@ pub struct WaypointProps {
     pub alt_type: Option<String>,
     /// Metres per second.
     pub speed: Option<f64>,
+    /// How ground units move: one of [`GROUND_ACTIONS`].
+    #[serde(default)]
+    pub action: Option<String>,
 }
+
+/// Movement of ground units that can be set at a waypoint.
+pub const GROUND_ACTIONS: &[&str] = &[
+    "Off Road", "On Road", "Cone", "Rank", "Diamond", "Vee", "EchelonL", "EchelonR",
+];
 
 /// Sets a field of `extra`. A field the group does not have yet is only
 /// added for a value other than DCS's default, so no-op edits leave no trace.
@@ -837,6 +868,9 @@ impl Document {
         for (before, after) in &mut changes {
             if let Some(a) = after {
                 dcs_positions(&mut a.group, before.as_ref().map(|b| &b.group));
+                if let Some(b) = before {
+                    drop_old_spans(&b.group, &mut a.group);
+                }
             }
         }
         let files = self.set_groups(changes.iter().map(|(b, a)| (b.as_ref(), a.as_ref())));
@@ -1157,6 +1191,19 @@ impl Document {
                 }
                 p.speed = Some(v);
             }
+            if let Some(action) = &props.action {
+                if g.category != Category::Vehicle {
+                    return Err("only ground units have a movement type".to_owned());
+                }
+                if !GROUND_ACTIONS.contains(&action.as_str()) {
+                    return Err(format!(
+                        "movement {action} is none of {}",
+                        GROUND_ACTIONS.join(", ")
+                    ));
+                }
+                p.action = Some(action.clone());
+            }
+            crate::orbit::follow_waypoint(p);
             let (alt, alt_type) = (p.alt, p.alt_type.clone());
             if index == 0 && air {
                 for u in &mut after.group.units {
@@ -1604,6 +1651,38 @@ impl Document {
             u.x = north;
             u.y = east;
             Ok((format!("Move {}", u.name), after))
+        })
+    }
+
+    /// Puts all units of a ground group somewhere: per unit east, north and
+    /// heading in degrees. The group and its first waypoint go to the first.
+    pub fn place_units(
+        &mut self,
+        file: &str,
+        units: &[(f64, f64, f64)],
+    ) -> Result<Vec<String>, String> {
+        self.change(file, |_, g| {
+            if g.category != Category::Vehicle {
+                return Err("only ground groups can be lined up".to_owned());
+            }
+            if let Some(reason) = locked(&g.group) {
+                return Err(reason);
+            }
+            let mut after = g.clone();
+            let group = &mut after.group;
+            if units.len() != group.units.len() {
+                return Err(format!("it has {} units", group.units.len()));
+            }
+            for (u, &(east, north, heading)) in group.units.iter_mut().zip(units) {
+                (u.x, u.y) = (north, east);
+                u.heading = Some(heading.to_radians());
+            }
+            let &(east, north, _) = units.first().ok_or("it has no units")?;
+            (group.x, group.y) = (Some(north), Some(east));
+            if let Some(p) = group.route.as_mut().and_then(|r| r.points.first_mut()) {
+                (p.x, p.y) = (north, east);
+            }
+            Ok((format!("Line up {}", g.group.name), after))
         })
     }
 
@@ -2699,6 +2778,7 @@ mod tests {
         );
 
         let wp = WaypointProps {
+            action: None,
             name: Some("IP".into()),
             alt: Some(4500.0),
             alt_type: Some("RADIO".into()),

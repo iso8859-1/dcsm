@@ -44,6 +44,7 @@ pub mod patch;
 pub mod read;
 pub mod roadnet;
 pub mod roads;
+pub mod routes;
 pub mod scene;
 mod terrain;
 pub mod water;
