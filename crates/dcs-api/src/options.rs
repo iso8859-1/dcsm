@@ -521,7 +521,7 @@ pub(crate) fn tasks(p: &Waypoint) -> Option<&Table> {
 }
 
 /// The options set at a waypoint, and the names of its other tasks (without
-/// its orbit, see [`crate::orbit`]).
+/// its orbit and attacks, see [`crate::orbit`] and [`crate::attack`]).
 pub fn at_waypoint(category: Category, p: &Waypoint) -> (Vec<WaypointOption>, Vec<String>) {
     let mut options = Vec::new();
     let mut others = Vec::new();
@@ -532,7 +532,7 @@ pub fn at_waypoint(category: Category, p: &Waypoint) -> (Vec<WaypointOption>, Ve
             continue;
         };
         let Some((row, params, conditional)) = option_of(task) else {
-            if orbit != Some(entry) {
+            if orbit != Some(entry) && !crate::attack::is_attack(task) {
                 others.push(task_name(task));
             }
             continue;

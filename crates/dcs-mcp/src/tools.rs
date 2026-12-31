@@ -422,6 +422,12 @@ pub fn all() -> Vec<Tool> {
                 )),
                 opt(n("frequency", "Aircraft: radio MHz")),
                 opt(i("modulation", "Aircraft: 0 AM, 1 FM")),
+                opt(s(
+                    "task",
+                    "Aircraft: main task, e.g. CAP, CAS, Ground Attack, Runway Attack (those of \
+                     the type: attack_options). Replaces DCS's automatic tasks; setting the same \
+                     again adds a missing one (`task_incomplete` in get_group)",
+                )),
             ],
             set_group,
         ),
@@ -593,6 +599,91 @@ pub fn all() -> Vec<Tool> {
                 opt(b("remove", "Remove the orbit")),
             ],
             set_orbit,
+        ),
+        read(
+            "attack_options",
+            "What a group can attack with: the kinds of attack its main task allows (`needs`: the \
+             main tasks for the others), the main tasks of its aircraft type, the weapons per kind \
+             of target and the target classes for zones. The attacks set now: get_group \
+             (`route[].attacks`).",
+            vec![group_param()],
+            |st, a| to_value(&api::attack_options(st, group_file(st, a)?)?),
+        ),
+        tool(
+            "set_attack",
+            "Gives a group an attack at a waypoint, changes one (with `entry`; unset properties \
+             stay) or removes it. DCS allows each kind only with certain main tasks of aircraft \
+             (attack_options; change it with set_group `task`). The aircraft also need fitting \
+             weapons (set_loadout). It starts when the group reaches the waypoint, so put it on \
+             one some way before the target; the attack comes before an orbit there.",
+            [
+                vec![
+                    group_param(),
+                    i("index", "Waypoint index, from 0"),
+                    opt(i(
+                        "entry",
+                        "Change or remove this attack (`entry` in get_group); without it one is added",
+                    )),
+                    opt(one_of(
+                        "kind",
+                        &[
+                            "bombing",
+                            "bombing_runway",
+                            "attack_group",
+                            "attack_unit",
+                            "engage_in_zone",
+                            "fire_at_point",
+                        ],
+                        "bombing: a point; engage_in_zone: whatever is found there; \
+                         fire_at_point: artillery and ships",
+                    )),
+                ],
+                position("Bombing, zone, artillery: the target"),
+                vec![
+                    opt(n(
+                        "radius",
+                        "Zone: metres (default 5000); artillery: spread, 0 to 1000",
+                    )),
+                    opt(s("airbase", "bombing_runway: airfield name or id")),
+                    opt(s("target_group", "attack_group: name or id of the enemy group")),
+                    opt(s(
+                        "target_unit",
+                        "attack_unit: name or id of the enemy unit or static object",
+                    )),
+                    opt(s(
+                        "weapon",
+                        "auto (default: DCS chooses) or a key from attack_options, e.g. iron_bombs",
+                    )),
+                    opt(one_of(
+                        "expend",
+                        &["Auto", "One", "Two", "Four", "Quarter", "Half", "All"],
+                        "Released per pass; needs a weapon other than auto",
+                    )),
+                    opt(i("passes", "Attack passes at most; 0: no limit (default)")),
+                    opt(b(
+                        "group_attack",
+                        "All aircraft attack the same target (default: only for runways)",
+                    )),
+                    opt(n(
+                        "direction",
+                        "DCS's \"direction from\", degrees; -1: any (default)",
+                    )),
+                    opt(n(
+                        "altitude",
+                        "Planes: attack altitude, metres above sea level; -1: any (default)",
+                    )),
+                    opt(b("dive", "bombing: dive attack")),
+                    opt(raw(
+                        "targets",
+                        json!({ "type": "array", "items": { "type": "string" },
+                                "description": "engage_in_zone: target classes from attack_options" }),
+                    )),
+                    opt(i("rounds", "Artillery: number of rounds; 0: no limit (default)")),
+                    opt(b("remove", "Remove the attack at `entry`")),
+                ],
+            ]
+            .concat(),
+            set_attack,
         ),
         read(
             "loadout_options",
@@ -2058,6 +2149,7 @@ fn set_group(st: &AppState, a: &Args) -> R {
         uncontrolled: a.opt_bool("uncontrolled")?,
         frequency: a.opt_f64("frequency")?,
         modulation: a.opt_f64("modulation")?.map(|m| m as i64),
+        task: a.opt_str("task"),
     };
     edited(api::set_group_props(st, group_file(st, a)?, props)?)
 }
@@ -2338,6 +2430,108 @@ fn set_orbit(st: &AppState, a: &Args) -> R {
         clockwise: a.opt_bool("clockwise")?.or(now.and_then(|o| o.clockwise)),
     };
     edited(api::set_orbit(st, file, index, Some(orbit))?)
+}
+
+/// The DCS id of a group or a unit, by name or id.
+fn target_id(st: &AppState, name: &str, unit: bool) -> Result<i64, String> {
+    let name = name.trim();
+    api::with_doc(st, |doc| {
+        let mut all = Vec::new();
+        for g in doc.groups().map(|g| &g.group) {
+            if unit {
+                all.extend(g.units.iter().map(|u| (u.unit_id, u.name.as_str())));
+            } else {
+                all.push((g.group_id, g.name.as_str()));
+            }
+        }
+        let what = if unit { "unit" } else { "group" };
+        let named: Vec<i64> = all.iter().filter(|x| x.1 == name).map(|x| x.0).collect();
+        match named[..] {
+            [id] => Ok(id),
+            [] => name
+                .parse()
+                .ok()
+                .filter(|id| all.iter().any(|x| x.0 == *id))
+                .ok_or_else(|| format!("no {what} named {name}")),
+            _ => Err(format!("several {what}s are named {name}: give the id")),
+        }
+    })
+}
+
+fn set_attack(st: &AppState, a: &Args) -> R {
+    let file = group_file(st, a)?;
+    let index = a.usize("index")?;
+    let entry = a.has("entry").then(|| a.usize("entry")).transpose()?;
+    if a.opt_bool("remove")?.unwrap_or(false) {
+        return edited(api::set_attack(st, file, index, entry, None)?);
+    }
+    let mut x = match entry {
+        Some(entry) => {
+            let now = group(st, &file)?;
+            let now = now.route.get(index).ok_or(format!("no waypoint {index}"))?;
+            let now = now.attacks.iter().find(|v| v.entry == entry);
+            now.ok_or(format!("entry {entry} of waypoint {index} is no attack"))?
+                .attack
+                .clone()
+        }
+        None => {
+            let kind = a.str("kind")?;
+            api::attack::Attack {
+                group_attack: kind == "bombing_runway",
+                kind,
+                ..Default::default()
+            }
+        }
+    };
+    if let Some(kind) = a.opt_str("kind") {
+        x.kind = kind;
+    }
+    if let Some((east, north)) = opt_position(st, a)? {
+        (x.east, x.north) = (Some(east), Some(north));
+    }
+    if let Some(r) = a.opt_f64("radius")? {
+        x.radius = Some(r);
+    }
+    if let Some(name) = a.opt_str("airbase") {
+        x.airbase = Some(find_airbase(&terrain(st)?, &name)?.id);
+    }
+    if let Some(name) = a.opt_str("target_group") {
+        x.target_group = Some(target_id(st, &name, false)?);
+    }
+    if let Some(name) = a.opt_str("target_unit") {
+        x.target_unit = Some(target_id(st, &name, true)?);
+    }
+    if let Some(w) = a.opt_str("weapon") {
+        x.weapon = Some(w).filter(|w| w != "auto");
+        if x.weapon.is_none() {
+            x.expend = None;
+        }
+    }
+    if let Some(e) = a.opt_str("expend") {
+        x.expend = Some(e).filter(|e| e != "Auto");
+    }
+    if a.has("passes") {
+        x.passes = Some(a.usize("passes")? as i64).filter(|p| *p > 0);
+    }
+    if a.has("rounds") {
+        x.rounds = Some(a.usize("rounds")? as i64).filter(|r| *r > 0);
+    }
+    if let Some(g) = a.opt_bool("group_attack")? {
+        x.group_attack = g;
+    }
+    if let Some(d) = a.opt_f64("direction")? {
+        x.direction = Some(d).filter(|d| *d >= 0.0);
+    }
+    if let Some(h) = a.opt_f64("altitude")? {
+        x.altitude = Some(h).filter(|h| *h >= 0.0);
+    }
+    if let Some(d) = a.opt_bool("dive")? {
+        x.dive = d;
+    }
+    if a.has("targets") {
+        x.targets = a.parse("targets")?;
+    }
+    edited(api::set_attack(st, file, index, entry, Some(x))?)
 }
 
 fn loadout_options(st: &AppState, a: &Args) -> R {

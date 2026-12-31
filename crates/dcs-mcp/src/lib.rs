@@ -46,7 +46,8 @@ counted from 0; waypoint 0 is where the group starts.
 
 Unit types are DCS type names (e.g. `F-16C_50`, `SA-11 Buk LN 9A310M1`): \
 find them with unit_types. A country only fields the types DCS gives it. \
-New aircraft carry no weapons: loadout_options and set_loadout. Convoys: road_route to plan, \
+New aircraft carry no weapons: loadout_options and set_loadout. Attacks: set_attack, with a \
+main task that allows them (attack_options, set_group). Convoys: road_route to plan, \
 then waypoints with action On Road (waypoint 0 last: the vehicles line up towards waypoint 1).";
 
 /// Instead of the workflow above, when the server runs inside the editor.
@@ -387,6 +388,71 @@ mod tests {
         assert!(set(json!({ "remove": true })).0);
         let (_, group) = call(&s, "get_group", json!({ "group": "Alpha" }));
         assert!(!group.contains("Weapon hold"), "{group}");
+    }
+
+    #[test]
+    fn attacks() {
+        let mission = r#"mission = { theatre = "Caucasus", coalition = {
+            blue = { country = { { id = 2, name = "USA", plane = { group = { { name = "Strike",
+              groupId = 1, x = 0, y = 0, task = "CAP",
+              units = { { name = "S1", unitId = 1, type = "X-Test", x = 0, y = 0 } },
+              route = { points = { { x = 0, y = 0, alt = 6000, speed = 200, type = "Turning Point",
+                action = "Turning Point" } } } } } } } } },
+            red = { country = { { id = 0, name = "Russia", vehicle = { group = { { name = "Tanks",
+              groupId = 7, x = 9, y = 9,
+              units = { { name = "K1", unitId = 8, type = "T-72B", x = 9, y = 9 } },
+              route = { points = { { x = 9, y = 9, alt = 0, speed = 0, type = "Turning Point",
+                action = "Off Road" } } } } } } } } } } }"#;
+        let top = std::env::temp_dir().join(format!("dcsm-mcp-attack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("cache")).unwrap();
+        let mut m = dcs_miz::Miz::new();
+        m.set_lua("mission", &dcs_lua::parse_chunk(mission).unwrap());
+        let path = top.join("m.miz");
+        m.save(&path).unwrap();
+        let s = Server::new(Arc::new(AppState::new(Some(top.join("cache")))));
+        assert!(call(&s, "open_mission", json!({ "path": path })).0);
+        let attack = |args: Value| {
+            let mut a = json!({ "group": "Strike", "index": 0 });
+            let more = args.as_object().unwrap().clone();
+            a.as_object_mut().unwrap().extend(more);
+            call(&s, "set_attack", a)
+        };
+
+        let on_tanks = json!({ "kind": "attack_group", "target_group": "Tanks" });
+        let (ok, text) = attack(on_tanks.clone());
+        assert!(!ok && text.contains("CAS"), "{text}");
+        let task = json!({ "group": "Strike", "task": "CAS" });
+        assert!(call(&s, "set_group", task).0);
+        let own = json!({ "kind": "attack_unit", "target_unit": "S1" });
+        assert!(!attack(own).0, "its own side");
+        let (ok, text) = attack(on_tanks);
+        assert!(ok, "{text}");
+        // After the task DCS adds for CAS. What is not given stays.
+        let (ok, text) = attack(json!({ "entry": 1, "weapon": "bombs", "passes": 2 }));
+        assert!(ok, "{text}");
+        let (ok, text) = attack(json!({ "entry": 1, "direction": 90 }));
+        assert!(ok, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let a = &v["group"]["route"][0]["attacks"][0];
+        assert_eq!(
+            (&a["target_group"], &a["weapon"], &a["passes"]),
+            (&json!(7), &json!("bombs"), &json!(2)),
+            "{a}"
+        );
+        assert!(!attack(json!({ "entry": 0, "remove": true })).0);
+        assert!(attack(json!({ "entry": 1, "remove": true })).0);
+        let zone = json!({ "kind": "engage_in_zone", "east": 5, "north": 5, "targets": ["Tanks"] });
+        assert!(attack(zone).0);
+        let guns = json!({ "group": "Tanks", "index": 0, "kind": "fire_at_point", "east": 1,
+                           "north": 2, "rounds": 5 });
+        assert!(call(&s, "set_attack", guns).0);
+        let (ok, text) = call(&s, "attack_options", json!({ "group": "Tanks" }));
+        assert!(
+            ok && text.contains("fire_at_point") && !text.contains("bombing"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

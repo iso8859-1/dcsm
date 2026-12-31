@@ -57,6 +57,13 @@ commands! {
         entry: Option<usize>,
     ) -> R<EditResult>;
     fn set_orbit(file: String, index: usize, orbit: Option<api::orbit::Orbit>) -> R<EditResult>;
+    fn attack_options(file: String) -> R<api::attack::AttackOptions>;
+    fn set_attack(
+        file: String,
+        index: usize,
+        entry: Option<usize>,
+        attack: Option<api::attack::Attack>,
+    ) -> R<EditResult>;
     fn loadout_options(type_name: String) -> R<api::loadout::LoadoutOptions>;
     fn loadout_weight(file: String, index: usize) -> R<Option<api::loadout::Weight>>;
     fn set_payload(
@@ -321,6 +328,8 @@ pub fn run() {
             waypoint_options,
             set_waypoint_option,
             set_orbit,
+            attack_options,
+            set_attack,
             loadout_options,
             loadout_weight,
             set_payload,

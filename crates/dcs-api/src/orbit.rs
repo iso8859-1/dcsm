@@ -44,15 +44,15 @@ pub struct OrbitView {
     pub conditional: bool,
 }
 
-fn id(t: &Table) -> Option<&str> {
+pub(crate) fn id(t: &Table) -> Option<&str> {
     t.get("id").and_then(Value::as_str)
 }
 
-fn table<'a>(t: &'a Table, key: &str) -> Option<&'a Table> {
+pub(crate) fn table<'a>(t: &'a Table, key: &str) -> Option<&'a Table> {
     t.get(key).and_then(Value::as_table)
 }
 
-fn table_mut<'a>(t: &'a mut Table, key: &str) -> Option<&'a mut Table> {
+pub(crate) fn table_mut<'a>(t: &'a mut Table, key: &str) -> Option<&'a mut Table> {
     t.get_mut(key).and_then(Value::as_table_mut)
 }
 
@@ -67,7 +67,7 @@ fn inner(task: &Table) -> Option<&Table> {
     }
 }
 
-fn enabled(task: &Table) -> bool {
+pub(crate) fn enabled(task: &Table) -> bool {
     task.get("enabled").and_then(Value::as_bool) != Some(false)
 }
 

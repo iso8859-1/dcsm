@@ -126,5 +126,5 @@ Ask for example "send the convoy from Fulda to Hanau by road and tell me where
 an ambush would fit". DCS follows roads where both ends of a leg are set to On
 Road, and looks for its own way: it can differ from the one the LLM was shown.
 
-It cannot change other AI tasks (attack, escort, ...), fuzes and laser codes yet (the editor cannot either):
+It cannot change other AI tasks (escort, strafing, ...), fuzes and laser codes yet (the editor cannot either):
 set those in the DCS mission editor.

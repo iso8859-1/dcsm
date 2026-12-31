@@ -77,6 +77,14 @@ fn strings(t: &Table, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// DCS lists one main task under another name than missions have it.
+fn main_task(name: String) -> String {
+    if name == "Anti-ship Strike" {
+        return "Antiship Strike".to_owned();
+    }
+    name
+}
+
 impl Catalog {
     /// From the cache's `units` table (empty without one).
     pub fn from_table(units: &Table) -> Catalog {
@@ -94,8 +102,8 @@ impl Catalog {
                     fuel: num(e, "fuel"),
                     chaff: num(e, "chaff").map(|v| v as i64),
                     flare: num(e, "flare").map(|v| v as i64),
-                    tasks: strings(e, "tasks"),
-                    default_task: text(e, "default_task"),
+                    tasks: strings(e, "tasks").into_iter().map(main_task).collect(),
+                    default_task: text(e, "default_task").map(main_task),
                     speed: num(e, "speed"),
                     player: e.get("player").and_then(Value::as_bool).unwrap_or(false),
                     required: text(e, "required"),
@@ -149,7 +157,7 @@ mod tests {
         let t = dcs_lua::parse_value(
             r#"{ types = {
                    ["F-15C"] = { category = "plane", name = "F-15C", fuel = "6103", chaff = 120,
-                                 flare = 60, tasks = { "CAP", "Escort" }, default_task = "CAP",
+                                 flare = 60, tasks = { "CAP", "Anti-ship Strike" }, default_task = "CAP",
                                  speed = 220, player = true },
                    ["M-1 Abrams"] = { category = "vehicle", name = "MBT M1A2 Abrams", group = "Armor" } },
                  countries = { { id = 2, name = "USA", types = { "F-15C", "M-1 Abrams" } },
@@ -162,6 +170,7 @@ mod tests {
             (f15.fuel, f15.chaff, f15.player),
             (Some(6103.0), Some(120), true)
         );
+        assert_eq!(f15.tasks, ["CAP", "Antiship Strike"]);
         assert_eq!(c.types["M-1 Abrams"].group.as_deref(), Some("Armor"));
         assert_eq!(c.has("USA", "F-15C"), Some(true));
         assert_eq!(c.has("Russia", "F-15C"), Some(false));

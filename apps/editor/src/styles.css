@@ -391,3 +391,12 @@ button.link { background: none; border: none; color: #3b67a0; cursor: pointer; p
 .wp-orbit select { flex: 1; min-width: 0; }
 .orbit-fields { margin-left: 8px; padding-left: 8px; border-left: 2px solid #e3e6ea; }
 .orbit-fields .label { flex-basis: 74px; }
+.wp-attacks select { flex: 1; min-width: 0; }
+.wp-attacks > select { width: 100%; margin: 4px 0; }
+.attack { margin: 6px 0 6px 8px; padding-left: 8px; border-left: 2px solid #b00078; }
+.attack .label { flex-basis: 74px; }
+.attack-head { display: flex; justify-content: space-between; align-items: center; }
+.attack-head button { font: inherit; font-size: 11px; padding: 1px 7px; border: 1px solid #cdd3da; border-radius: 3px; background: #fff; cursor: pointer; }
+.classes { margin: 4px 0; font-size: 12px; }
+.classes summary { cursor: pointer; overflow-wrap: anywhere; }
+.classes label { display: block; }

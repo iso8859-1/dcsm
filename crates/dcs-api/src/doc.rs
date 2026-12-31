@@ -626,6 +626,9 @@ pub struct GroupProps {
     pub frequency: Option<f64>,
     /// 0 AM, 1 FM.
     pub modulation: Option<i64>,
+    /// Aircraft: main task, e.g. `Ground Attack`.
+    #[serde(default)]
+    pub task: Option<String>,
 }
 
 /// Unit properties to change.
@@ -1078,6 +1081,20 @@ impl Document {
                     }
                     set_extra(x, "modulation", Value::Int(v), Value::Int(0));
                 }
+                if let Some(task) = &props.task {
+                    let old = x.get("task").and_then(Value::as_str).map(str::to_owned);
+                    x.insert("task", Value::Str(task.clone()));
+                    if let Some(r) = &mut after.group.route {
+                        // DCS's own tasks for the old one go, those for the
+                        // new one come.
+                        if old.as_ref() != Some(task) {
+                            r.points.iter_mut().for_each(remove_auto_tasks);
+                        }
+                        crate::attack::add_role(Some(task), &mut r.points)?;
+                    }
+                }
+            } else if props.task.is_some() {
+                return Err("only aircraft have a main task".to_owned());
             }
             Ok((label, after))
         })
@@ -1244,6 +1261,67 @@ impl Document {
                     Some(v) => options::set(category, p, key, v, entry),
                     None => options::remove(p, key, entry),
                 }
+            },
+        )
+    }
+
+    /// Adds an attack to waypoint `index` (no `entry`), changes the one at
+    /// `entry` of its task list, or removes that (no `attack`).
+    pub fn set_attack(
+        &mut self,
+        file: &str,
+        index: usize,
+        entry: Option<usize>,
+        attack: Option<&crate::attack::Attack>,
+    ) -> Result<String, String> {
+        use crate::attack::Target;
+        let own = self
+            .groups
+            .get(file)
+            .ok_or_else(|| format!("no group in {file}"))?;
+        let task = own.group.extra.get("task").and_then(Value::as_str);
+        let task = task.map(str::to_owned);
+        let mut target = Target::Point;
+        if let Some(a) = attack {
+            let found = match a.kind.as_str() {
+                "bombing_runway" => {
+                    target = Target::Runway;
+                    None
+                }
+                "attack_group" => {
+                    let id = a.target_group.ok_or("the target group is missing")?;
+                    let g = self.groups.values().find(|g| g.group.group_id == id);
+                    Some(g.ok_or_else(|| format!("there is no group with id {id}"))?)
+                }
+                "attack_unit" => {
+                    let id = a.target_unit.ok_or("the target unit is missing")?;
+                    let has = |g: &&RepoGroup| g.group.units.iter().any(|u| u.unit_id == id);
+                    let g = self.groups.values().find(has);
+                    Some(g.ok_or_else(|| format!("there is no unit with id {id}"))?)
+                }
+                _ => None,
+            };
+            if let Some(g) = found {
+                if g.side == own.side {
+                    return Err(format!(
+                        "{} is on the same side as {}",
+                        g.group.name, own.group.name
+                    ));
+                }
+                if a.kind == "attack_group" && g.category == Category::Static {
+                    return Err("for a static object use attack_unit".to_owned());
+                }
+                target = Target::Of(g.category);
+            }
+        }
+        self.edit_route(
+            file,
+            |g| format!("Change the attacks at waypoint {index} of {}", g.name),
+            |category, points| {
+                let p = points
+                    .get_mut(index)
+                    .ok_or(format!("no waypoint {index}"))?;
+                crate::attack::set(category, task.as_deref(), p, entry, attack, target)
             },
         )
     }
@@ -1813,6 +1891,9 @@ impl Document {
                     {
                         remove_auto_tasks(p);
                     }
+                    if let Some(r) = &mut after.group.route {
+                        crate::attack::add_role(Some(default), &mut r.points)?;
+                    }
                 }
             }
             let what = if air {
@@ -2029,6 +2110,11 @@ impl Document {
         let mut group = Group::from_table(table).map_err(|e| format!("group template: {e}"))?;
         let name = self.unique_name(&format!("{prefix}-1"), |n| self.group_named(n));
         group.name = name.clone();
+        let task = group.extra.get("task").and_then(Value::as_str);
+        let task = task.map(str::to_owned);
+        if let Some(r) = &mut group.route {
+            crate::attack::add_role(task.as_deref(), &mut r.points)?;
+        }
         group.group_id = self.next_group_id();
         let u = &mut group.units[0];
         u.unit_id = self.next_unit_id();
@@ -3223,7 +3309,7 @@ mod tests {
                     .to_owned()
             })
             .collect();
-        assert_eq!(left, ["Orbit"]);
+        assert_eq!(left, ["EngageTargets", "Orbit"]);
         assert_eq!(
             tasks
                 .sequence()

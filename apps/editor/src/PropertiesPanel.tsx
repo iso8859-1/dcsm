@@ -2,12 +2,13 @@
 // waypoint. Values apply on Enter or when a field is left (one undo step
 // each); Esc reverts the input.
 import { useEffect, useState, type ReactNode } from "react";
-import type { Airbase, Group, GroupProps, OptionValue, Orbit, PayloadChange, Stand, Start, UnitProps, WaypointProps } from "./api";
+import type { Airbase, Attack, Group, GroupProps, MapPick, OptionValue, Orbit, PayloadChange, Stand, Start, UnitProps, WaypointProps } from "./api";
 import { fits, moveUnit, taken, type Sizes } from "./parking";
 import { TypePicker } from "./TypePicker";
 import { HeadingDial } from "./HeadingDial";
 import { WaypointOptions } from "./WaypointOptions";
 import { OrbitEditor } from "./OrbitEditor";
+import { AttackEditor, useAttackOptions } from "./AttackEditor";
 import { LoadoutSummary } from "./LoadoutPanel";
 
 export type Units = "metric" | "imperial";
@@ -174,6 +175,10 @@ export function PropertiesPanel(props: {
   setOption: (index: number, key: string, value: OptionValue | null, entry: number | null) => void;
   /// Sets the orbit at a waypoint; null removes it.
   setOrbit: (index: number, orbit: Orbit | null) => void;
+  /// Adds an attack at a waypoint (no entry), changes or removes it (null).
+  setAttack: (index: number, entry: number | null, attack: Attack | null) => void;
+  mapPick: MapPick | null;
+  onMapPick: (p: MapPick | null) => void;
   /// Changes the payload of some units; none: of all.
   setPayload: (units: number[], change: PayloadChange) => void;
   /// Opens the loadout of the selected unit.
@@ -187,6 +192,7 @@ export function PropertiesPanel(props: {
   const [picking, setPicking] = useState(false);
   useEffect(() => setPicking(false), [g.file, unitIndex]);
   const air = isAir(g);
+  const attacks = useAttackOptions(g);
   const wp = props.waypoint != null ? g.route[props.waypoint] : undefined;
   const airbase = g.airbase != null ? props.airbases.find((a) => a.id === g.airbase && a.parking.length > 0) : undefined;
   // Stands the selected unit can move to: its own and the free ones that suit it.
@@ -223,8 +229,29 @@ export function PropertiesPanel(props: {
       </Row>
       {g.task && (
         <Row label="Task">
-          <span className="value">{g.task}</span>
+          {air && attacks && attacks.main_tasks.length > 0 ? (
+            <select
+              value={g.task}
+              onChange={(e) => props.setGroup({ task: e.target.value })}
+              title="DCS's main task: it decides which attacks the group can have"
+            >
+              {!attacks.main_tasks.includes(g.task) && <option>{g.task}</option>}
+              {attacks.main_tasks.map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </select>
+          ) : (
+            <span className="value">{g.task}</span>
+          )}
         </Row>
+      )}
+      {g.task && g.task_incomplete && (
+        <p className="note hint warn">
+          The automatic task of {g.task} is missing: the group does not act on its own.{" "}
+          <button className="pick" onClick={() => props.setGroup({ task: g.task! })}>
+            Add it
+          </button>
+        </p>
       )}
       <Row label="Hidden on map">
         <input type="checkbox" checked={g.hidden} onChange={(e) => props.setGroup({ hidden: e.target.checked })} />
@@ -502,6 +529,18 @@ export function PropertiesPanel(props: {
                   onError={props.onError}
                 />
               )}
+              <AttackEditor
+                group={g}
+                waypoint={wp}
+                options={attacks}
+                groups={props.groups}
+                airbases={props.airbases}
+                metric={metric}
+                onSet={(entry, a) => props.setAttack(props.waypoint!, entry, a)}
+                pick={props.mapPick}
+                onPick={props.onMapPick}
+                onError={props.onError}
+              />
               <WaypointOptions
                 category={g.category}
                 waypoint={wp}

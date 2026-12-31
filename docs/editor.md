@@ -171,7 +171,7 @@ On the right, for the selected group:
   it; the group then keeps what an earlier waypoint set. "auto" marks
   options DCS added for the group's main task; changing one makes it yours.
   "if" marks options with start or stop conditions, which only the DCS
-  mission editor can change. The waypoint's other tasks (attack, escort, ...)
+  mission editor can change. The waypoint's other tasks (escort, follow, ...)
   are listed, but not editable yet.
 - **Orbit** of an aircraft waypoint: see [below](#orbits).
 - **Loadout** of an aircraft: see [below](#loadouts).
@@ -196,6 +196,36 @@ stop conditions set in the DCS mission editor are kept.
 An orbit comes after the waypoint's other tasks; tankers and AWACS keep
 their main task before it. The map shows the selected group's orbits as thin
 outlines. They are approximate: DCS does not say how exactly it flies them.
+
+### Attacks
+
+**Add attack...** at a waypoint gives the group a target. The attack begins
+when the group reaches the waypoint, so choose one some way before the
+target.
+
+- **Bomb a point**, and for ground units and ships **Fire at a point**
+  (artillery): click the target on the map.
+- **Bomb a runway**: the airfield nearest to the waypoint, until you choose
+  another one.
+- **Attack a group** or **a unit** (also a static object): click it on the
+  map or choose it from the list.
+- **Engage targets in a zone**: click the centre, then set the radius and the
+  kinds of targets.
+
+DCS allows each attack only with certain main tasks of an aircraft group: a
+CAP flight cannot bomb a runway. Choose the main task under **Task** in the
+group's properties; attacks that do not fit it say which one they need.
+Changing the main task replaces the automatic tasks DCS added for the old
+one. If the automatic task is missing (groups made with older versions of
+this editor), a CAP or CAS flight does not look for targets: **Add it** puts
+it in.
+
+For bombs and attacks you can also choose the weapon, how many to release per
+pass, the number of passes, the direction and altitude, and whether all
+aircraft attack the same target. The weapons themselves come from the
+loadout: a group without any only flies there. Attacks come before an orbit at
+the same waypoint. The map shows the selected group's attacks as purple
+lines to their targets.
 
 ### Loadouts
 

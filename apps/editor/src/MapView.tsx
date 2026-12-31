@@ -19,6 +19,7 @@ import {
 import * as api from "./api";
 import type { LosParams, Overlay } from "./los";
 import { orbitPaths } from "./orbits";
+import { attackMarks, circle, type AttackMark } from "./attacks";
 import { DOME, Glass, THREAT_COLORS, domesOf, ring, threatsOf, type Threat, type ThreatSettings } from "./threats";
 import { DRAG_TOOLS, POINT_TOOLS, dragged, make, type Handle, type Point, type Tool, type Values } from "./drawings";
 import { useDrawingLayers, type DrawingItem } from "./drawingLayers";
@@ -199,7 +200,7 @@ function preview(g: Group, d: Drag): Group {
     case "insert": {
       const [east, north] = add(d.position, d.offset);
       const route = [...g.route];
-      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false, alt_type: null, speed: null, action: null, options: [], orbit: null, other_tasks: [] });
+      route.splice(d.index, 0, { east, north, name: null, type: "Turning Point", alt: null, linked: false, alt_type: null, speed: null, action: null, options: [], orbit: null, attacks: [], other_tasks: [] });
       return { ...g, route };
     }
   }
@@ -233,6 +234,9 @@ const isBridge = (type: string) => type.startsWith("MOST") || type.startsWith("M
 /// A parked unit that can be dragged to another stand.
 const parkedUnit = (g: Group, u: Unit) => isAircraft(g) && g.airbase != null && u.parking != null;
 
+/// Lines to targets: dark magenta, unlike routes and threat ranges.
+const ATTACK_COLOR: [number, number, number, number] = [176, 0, 120, 230];
+
 export function MapView(props: {
   theatre: string;
   terrain: TerrainInfo | null;
@@ -256,6 +260,9 @@ export function MapView(props: {
   /// Choosing parking for the selected group: a click on a stand puts it there.
   parkingPick: boolean;
   onParkingPicked: () => void;
+  /// Choosing a target: the next click, with the unit there.
+  mapPick: api.MapPick | null;
+  onMapPick: (east: number, north: number, hit: { group: Group; unit: Unit } | null) => void;
   /// Placing a new group of this category: a click puts it there (aircraft
   /// on a stand: parked there).
   placing: string | null;
@@ -806,6 +813,7 @@ export function MapView(props: {
     ),
   ];
 
+  const attacks = selected ? attackMarks(selected, mission?.groups ?? [], terrain?.airbases ?? []) : [];
   const layers = [
     flatMap,
     // In 3D: the ground and what stands on it, then see-through forests.
@@ -978,6 +986,34 @@ export function MapView(props: {
       getColor: [...selColor, 200] as [number, number, number, number],
       getWidth: 1.5,
       widthUnits: "pixels",
+    }),
+    // What it attacks: a line from the waypoint, zones as circles.
+    new PathLayer<[number, number][]>({
+      id: "attacks",
+      data: attacks.flatMap((a) => [
+        [a.from, [a.east, a.north] as [number, number]],
+        ...(a.radius > 0 ? [circle(a.east, a.north, a.radius)] : []),
+      ]),
+      ...lines,
+      getPath: (l) => drape(l),
+      updateTriggers: { getPath: heights },
+      getColor: ATTACK_COLOR,
+      getWidth: 1.5,
+      widthUnits: "pixels",
+    }),
+    new ScatterplotLayer<AttackMark>({
+      id: "attack-targets",
+      data: attacks,
+      ...marks,
+      getPosition: (a) => pos(a.east, a.north),
+      updateTriggers: { getPosition: heights },
+      getRadius: 8,
+      radiusUnits: "pixels",
+      filled: false,
+      stroked: true,
+      getLineColor: ATTACK_COLOR,
+      lineWidthUnits: "pixels",
+      getLineWidth: 2,
     }),
     new ScatterplotLayer<InsertHandle>({
       id: "insert-handles",
@@ -1365,7 +1401,7 @@ export function MapView(props: {
       layers={layers}
       getTooltip={tooltip}
       getCursor={({ isDragging }) =>
-        props.drawTool || measuring ? "crosshair" : drag || drawDrag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.placing || props.losPick || standPick ? "crosshair" : "default"
+        props.drawTool || measuring ? "crosshair" : drag || drawDrag ? "grabbing" : hoverDraggable ? "grab" : isDragging ? "grabbing" : props.parkingPick || props.mapPick || props.placing || props.losPick || standPick ? "crosshair" : "default"
       }
       onHover={(raw) => {
         const info = real(raw);
@@ -1402,6 +1438,11 @@ export function MapView(props: {
           return updateDraft([...pts, at]);
         }
         const p = picked(info);
+        if (props.mapPick) {
+          const at = p?.kind === "unit" ? { group: p.u.group, unit: p.u.unit } : null;
+          if (info.coordinate) props.onMapPick(info.coordinate[0], info.coordinate[1], at);
+          return;
+        }
         const ctrl = (event.srcEvent as PointerEvent | undefined)?.ctrlKey;
         if (!p && ctrl && selected && info.coordinate) {
           // Ctrl+click: add a waypoint at the end of the selected group's route.
@@ -1465,7 +1506,7 @@ export function MapView(props: {
           return;
         }
         const p = picked(info);
-        if (!p || !info.coordinate || measuring) return;
+        if (!p || !info.coordinate || measuring || props.mapPick) return;
         const start: [number, number] = [info.coordinate[0], info.coordinate[1]];
         if (p.kind === "drawHandle" || p.kind === "drawing") {
           const at = props.selectedDrawing;

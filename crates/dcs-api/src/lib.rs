@@ -9,6 +9,7 @@
 //! [`tile_response`] for a path
 //! `/<theatre>/<west>/<south>/<east>/<north>/<width>/<height>`.
 
+pub mod attack;
 pub mod catalog;
 pub mod doc;
 pub mod drawings;
@@ -40,6 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use dcs_lua::{Table, Value};
+use dcs_model::Category;
 use dcs_repo::RepoGroup;
 use dcs_terrain::Terrain;
 use doc::{Document, Source};
@@ -395,8 +397,11 @@ pub struct GroupView {
     /// Radio frequency in MHz and modulation (0 AM, 1 FM), for aircraft.
     pub frequency: Option<f64>,
     pub modulation: Option<i64>,
-    /// Main task, e.g. `CAP` (read-only for now).
+    /// Main task, e.g. `CAP`.
     pub task: Option<String>,
+    /// The task DCS gives groups for it is missing: a CAP flight, for
+    /// example, does not look for targets.
+    pub task_incomplete: bool,
     /// Type of the first waypoint: how the group starts.
     pub start: Option<String>,
     /// The airfield it starts at.
@@ -421,7 +426,8 @@ pub struct WaypointView {
     /// ROE, alarm state, formation, ... set here.
     pub options: Vec<options::WaypointOption>,
     pub orbit: Option<orbit::OrbitView>,
-    /// Names of its other tasks, e.g. `Bombing` (changed in the DCS editor).
+    pub attacks: Vec<attack::AttackView>,
+    /// Names of its other tasks, e.g. `Escort` (changed in the DCS editor).
     pub other_tasks: Vec<String>,
 }
 
@@ -600,6 +606,11 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
                     action: p.action.clone(),
                     options,
                     orbit: orbit::at_waypoint(p),
+                    attacks: attack::at_waypoint(
+                        g.category,
+                        x.get("task").and_then(Value::as_str),
+                        p,
+                    ),
                     other_tasks,
                 }
             })
@@ -611,6 +622,10 @@ pub fn group_view(g: &RepoGroup) -> GroupView {
         frequency: x.get("frequency").and_then(Value::as_f64),
         modulation: x.get("modulation").and_then(Value::as_i64),
         task: x.get("task").and_then(Value::as_str).map(str::to_owned),
+        task_incomplete: matches!(g.category, Category::Plane | Category::Helicopter)
+            && g.group.route.as_ref().is_some_and(|r| {
+                !attack::has_role(x.get("task").and_then(Value::as_str), &r.points)
+            }),
         airbase: doc::airfield_of(&g.group),
         start: g
             .group
@@ -939,6 +954,15 @@ pub fn set_group_props(
     file: String,
     props: doc::GroupProps,
 ) -> Result<EditResult, String> {
+    if let Some(task) = &props.task {
+        let can = attack_options(state, file.clone())?.main_tasks;
+        if !can.is_empty() && !can.contains(task) {
+            return Err(format!(
+                "the aircraft cannot have main task {task}; it can: {}",
+                can.join(", ")
+            ));
+        }
+    }
     with_doc(state, |doc| {
         let files = doc.set_group_props(&file, &props)?;
         Ok(edit_result(doc, &files))
@@ -987,6 +1011,34 @@ pub fn set_waypoint_option(
 ) -> Result<EditResult, String> {
     with_doc(state, |doc| {
         let file = doc.set_waypoint_option(&file, index, &key, value.as_ref(), entry)?;
+        Ok(edit_result(doc, &[file]))
+    })
+}
+
+/// What can be chosen for the attacks of a group, and its main tasks.
+pub fn attack_options(state: &AppState, file: String) -> Result<attack::AttackOptions, String> {
+    let (category, task, type_name) = with_doc(state, |doc| {
+        let g = doc.group(&file).ok_or_else(|| format!("no group {file}"))?;
+        let task = g.group.extra.get("task").and_then(Value::as_str);
+        let unit = g.group.units.first().map(|u| u.type_name.clone());
+        Ok((g.category, task.map(str::to_owned), unit))
+    })?;
+    let known = type_name.and_then(|t| type_info(state, &t).ok());
+    let tasks = known.map(|i| i.tasks).unwrap_or_default();
+    Ok(attack::options(category, task.as_deref(), tasks))
+}
+
+/// Adds an attack to a waypoint (no `entry`), changes the one at `entry` of
+/// its task list, or removes that (no `attack`).
+pub fn set_attack(
+    state: &AppState,
+    file: String,
+    index: usize,
+    entry: Option<usize>,
+    attack: Option<attack::Attack>,
+) -> Result<EditResult, String> {
+    with_doc(state, |doc| {
+        let file = doc.set_attack(&file, index, entry, attack.as_ref())?;
         Ok(edit_result(doc, &[file]))
     })
 }

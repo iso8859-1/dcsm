@@ -114,6 +114,65 @@ export interface OrbitView extends Orbit {
   conditional: boolean;
 }
 
+export type AttackKind = "bombing" | "bombing_runway" | "attack_group" | "attack_unit" | "engage_in_zone" | "fire_at_point";
+
+export interface Attack {
+  kind: AttackKind;
+  /// Point and zone.
+  east: number | null;
+  north: number | null;
+  /// Zone; artillery: spread. Metres.
+  radius: number | null;
+  /// The airfield whose runway it is.
+  airbase: number | null;
+  /// DCS ids.
+  target_group: number | null;
+  target_unit: number | null;
+  /// Null: DCS chooses; "other": one the lists do not have.
+  weapon: string | null;
+  expend: string | null;
+  /// Null: no limit.
+  passes: number | null;
+  group_attack: boolean;
+  /// Degrees.
+  direction: number | null;
+  altitude: number | null;
+  dive: boolean;
+  /// Zone: classes of targets.
+  targets: string[];
+  /// Artillery; null: no limit.
+  rounds: number | null;
+}
+
+/// An attack as a waypoint has it.
+export interface AttackView extends Attack {
+  /// Position in the waypoint's task list.
+  entry: number;
+  enabled: boolean;
+  conditional: boolean;
+  /// DCS does not allow it with the group's main task.
+  unsuited: boolean;
+}
+
+/// What can be chosen for a group's attacks.
+export interface AttackOptions {
+  main_task: string | null;
+  /// Main tasks the aircraft can have; empty: unknown.
+  main_tasks: string[];
+  kinds: { key: AttackKind; label: string; allowed: boolean; needs: string[] }[];
+  /// Per target: point, runway, plane, helicopter, vehicle, ship, static.
+  weapons: Record<string, { key: string; label: string }[]>;
+  targets: { name: string; part_of: string }[];
+  default_targets: string[];
+}
+
+/// The next click on the map chooses something. `onClick` returns what is
+/// wrong with it, if anything.
+export interface MapPick {
+  text: string;
+  onClick: (east: number, north: number, hit: { group: Group; unit: Unit } | null) => string | null;
+}
+
 export interface Waypoint {
   east: number;
   north: number;
@@ -129,7 +188,8 @@ export interface Waypoint {
   /// ROE, alarm state, formation, ... set here.
   options: WaypointOption[];
   orbit: OrbitView | null;
-  /// Names of its other tasks, e.g. Bombing (changed in the DCS editor).
+  attacks: AttackView[];
+  /// Names of its other tasks, e.g. Escort (changed in the DCS editor).
   other_tasks: string[];
 }
 
@@ -183,6 +243,8 @@ export interface Group {
   /// 0 AM, 1 FM.
   modulation: number | null;
   task: string | null;
+  /// The task DCS gives groups for their main task is missing.
+  task_incomplete: boolean;
   /// Type of the first waypoint, e.g. TakeOffParking, Turning Point.
   start: string | null;
   /// The airfield it starts at.
@@ -196,6 +258,8 @@ export interface GroupProps {
   hidden?: boolean;
   late_activation?: boolean;
   uncontrolled?: boolean;
+  /// Aircraft: main task.
+  task?: string;
   frequency?: number;
   modulation?: number;
 }
@@ -438,6 +502,10 @@ export const setWaypointOption = (
 ) => invoke<EditResult>("set_waypoint_option", { file, index, key, value, entry });
 export const setOrbit = (file: string, index: number, orbit: Orbit | null) =>
   invoke<EditResult>("set_orbit", { file, index, orbit });
+export const attackOptions = (file: string) => invoke<AttackOptions>("attack_options", { file });
+/// Adds an attack (no entry), changes the one at `entry`, or removes it (null).
+export const setAttack = (file: string, index: number, entry: number | null, attack: Attack | null) =>
+  invoke<EditResult>("set_attack", { file, index, entry, attack });
 export const loadoutOptions = (typeName: string) => invoke<LoadoutOptions>("loadout_options", { typeName });
 /// Null if DCS's list lacks the type.
 export const loadoutWeight = (file: string, index: number) =>

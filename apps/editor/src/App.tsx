@@ -127,6 +127,8 @@ export function App() {
   const [tab, setTab] = useState<"groups" | "mission" | "triggers" | "templates" | "drawings" | "zones" | "scripts" | "changes">("groups");
   // Choosing parking on the map for the selected group.
   const [parkingPick, setParkingPick] = useState(false);
+  // Choosing a target on the map for the selected waypoint.
+  const [mapPick, setMapPick] = useState<api.MapPick | null>(null);
   // Placing a new group: the next click on the map.
   const [placing, setPlacing] = useState<NewGroupSpec | null>(null);
   // The template being placed with a click on the map.
@@ -1078,16 +1080,23 @@ export function App() {
 
   // Measuring distances: not together with other uses of a click on the map.
   const [measuring, setMeasuring] = useState(false);
-  const picking = !!(placing || templatePlacing || parkingPick || losPick || drawTool || zoneTool);
+  const picking = !!(placing || templatePlacing || parkingPick || mapPick || losPick || drawTool || zoneTool);
   useEffect(() => {
     if (picking) setMeasuring(false);
   }, [picking]);
+  // A pick is for one waypoint of one group.
+  useEffect(() => setMapPick(null), [selectedFile, selectedWaypoint?.index]);
+  const otherPick = !!(placing || templatePlacing || parkingPick || losPick || drawTool || zoneTool);
+  useEffect(() => {
+    if (otherPick) setMapPick(null);
+  }, [otherPick]);
   const toggleMeasuring = useCallback(() => {
     setZoneTool(null);
     setDrawTool(null);
     setPlacing(null);
     setTemplatePlacing(null);
     setParkingPick(false);
+    setMapPick(null);
     setLosPick(false);
     setMeasuring((x) => !x);
   }, []);
@@ -1098,12 +1107,13 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Esc cancels picking on the map even from a list or field.
-      if (e.key === "Escape" && (placing || templatePlacing || parkingPick || losPick || drawTool || zoneTool)) {
+      if (e.key === "Escape" && (placing || templatePlacing || parkingPick || mapPick || losPick || drawTool || zoneTool)) {
         setDrawTool(null);
         setZoneTool(null);
         setPlacing(null);
         setTemplatePlacing(null);
         setParkingPick(false);
+        setMapPick(null);
         setLosPick(false);
         return;
       }
@@ -1157,7 +1167,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick, losPick, drawTool, selectedDrawing, drawingChoice, editDrawings, measuring, toggleMeasuring, zoneTool, selectedZone, editZones]);
+  }, [undo, redo, save, deleteWaypoint, selectedWaypoint, selectedFile, selectedGroup, selectedUnit, groupActions, selectUnit, placing, templatePlacing, parkingPick, mapPick, losPick, drawTool, selectedDrawing, drawingChoice, editDrawings, measuring, toggleMeasuring, zoneTool, selectedZone, editZones]);
 
   // Terrain height under the cursor, at most one request at a time.
   const pending = useRef(false);
@@ -1747,6 +1757,12 @@ export function App() {
           }}
           onTurn={(d) => setTemplateTurn((t) => (((t + d) % 360) + 360) % 360)}
           parkingPick={parkingPick && selectedGroup != null}
+          mapPick={mapPick}
+          onMapPick={(e, n, hit) => {
+            const wrong = mapPick?.onClick(e, n, hit);
+            if (wrong != null) return setError(wrong);
+            setMapPick(null);
+          }}
           onParkingPicked={() => setParkingPick(false)}
           los={losOpen ? losView : null}
           threats={threatsOpen ? threats : null}
@@ -1866,6 +1882,9 @@ export function App() {
             setUnit={(i, p) => run(api.setUnitProps(selectedGroup.file, i, p))}
             setWaypoint={(i, p) => run(api.setWaypointProps(selectedGroup.file, i, p))}
             setOrbit={(i, o) => run(api.setOrbit(selectedGroup.file, i, o))}
+            setAttack={(i, entry, a) => run(api.setAttack(selectedGroup.file, i, entry, a))}
+            mapPick={mapPick}
+            onMapPick={setMapPick}
             setPayload={(list, change) => run(api.setPayload(selectedGroup.file, list, change))}
             onLoadout={() => setLoadoutOpen(!loadoutOpen)}
             setOption={(i, key, value, entry) => run(api.setWaypointOption(selectedGroup.file, i, key, value, entry))}
