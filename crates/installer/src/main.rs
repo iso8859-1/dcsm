@@ -1,6 +1,6 @@
 //! `cargo installer`: builds the Windows installer, with the editor, the
-//! command line tool `dcsm.exe` and the templates of `templates/` (see
-//! `hooks.nsh`).
+//! command line tool `dcsm.exe`, the guides of `docs/` and the templates of
+//! `templates/` (see `hooks.nsh`).
 //!
 //! What only the installer needs is configured here, not in
 //! `tauri.conf.json`: a plain `tauri dev` must not ask for `dcsm.exe`.
@@ -45,7 +45,11 @@ fn build() -> R<()> {
 
     step("Building the editor and the installer");
     let release = target_dir(&cargo, &root)?.join("release");
-    let config = config(&release.join("dcsm.exe"), &here.join("hooks.nsh"));
+    let config = config(
+        &release.join("dcsm.exe"),
+        &root.join("docs"),
+        &here.join("hooks.nsh"),
+    );
     run(Command::new("node")
         .arg("node_modules/@tauri-apps/cli/tauri.js")
         .args(["build", "--bundles", "nsis", "--config"])
@@ -55,9 +59,10 @@ fn build() -> R<()> {
 }
 
 /// What the installer adds to `tauri.conf.json`.
-fn config(dcsm: &Path, hooks: &Path) -> Value {
+fn config(dcsm: &Path, docs: &Path, hooks: &Path) -> Value {
     let mut resources = serde_json::Map::new();
     resources.insert(dcsm.display().to_string(), json!("dcsm.exe"));
+    resources.insert(docs.join("*.md").display().to_string(), json!("docs/"));
     json!({
         "bundle": {
             "active": true,

@@ -4,6 +4,9 @@ A mission editor for DCS World that stores missions as git-friendly text files.
 The `.miz` is a build output; the repository is the source of truth. Missions
 stay compatible with the DCS mission editor (import after editing there).
 
+**Installing it**: see the [installation instructions](docs/install.md): the
+setup program, and what to do once in DCS.
+
 **Using it**: see the [user guide](docs/README.md): [map data](docs/maps.md),
 [the editor](docs/editor.md), [scripting with VS Code](docs/scripting.md),
 [git and teamwork](docs/git.md), [LLM access (MCP)](docs/mcp.md). The rest of

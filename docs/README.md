@@ -7,13 +7,29 @@ always go back and forth.
 
 | Guide | What it covers |
 |---|---|
-| [Map data](maps.md) | Letting DCS export its maps once, so the editor can draw them |
+| [Installing the editor](install.md) | The setup program, what to do once in DCS, updating, uninstalling |
+| [Map data](maps.md) | Reading the maps of your DCS install, and what only DCS can export |
 | [The editor](editor.md) | Opening missions, placing and editing groups, settings, triggers, templates, drawings, line of sight |
 | [Scripting with VS Code](scripting.md) | Script files, frameworks (MOOSE, MIST, ...), live scripts while you develop |
 | [Git and teamwork](git.md) | Committing, sharing, merging, going back and forth with the DCS editor |
 | [LLM access (MCP)](mcp.md) | Letting Claude or another LLM read and edit missions |
 
 ## Getting started
+
+Install the editor: [Installing the editor](install.md) has every step, also
+those in DCS. Or [build it yourself](#building-it-yourself). Then:
+
+1. **Read the maps you fly on**: [Map data](maps.md). The editor works
+   without map data, but shows only the mission's units on a blank map and
+   cannot offer parking spots.
+2. **Open a mission**: "New mission…" starts an empty one. "Open .miz…" opens any `.miz`. "Save as repository…"
+   turns it into a mission folder; from then on, open that folder with
+   "Open repository…". See [The editor](editor.md).
+3. **Build and fly**: "Build .miz" writes the `.miz` for DCS. Changes you then make
+   to it in the DCS mission editor come back with "Import .miz"; the editor
+   offers that by itself when it sees the file was saved.
+
+## Building it yourself
 
 You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and
 [git](https://git-scm.com). In the dcsm folder:
@@ -43,30 +59,9 @@ cargo installer
 ```
 
 It ends with the path of the setup program,
-`target\release\bundle\nsis\dcsm editor_<version>_x64-setup.exe`. That
-program needs no administrator and installs, for the current user:
-
-- the editor, in `%LOCALAPPDATA%\dcsm editor` and the start menu,
-- the command line tool `dcsm.exe`, in the same folder,
-- the SAM templates, into the personal library
-  (`%LOCALAPPDATA%\dcsm\templates`). Templates that are already there stay as
-  they are. Uninstalling leaves the library and the map data alone.
-
-The computer it runs on needs neither Rust nor Node.js, only git for the
-mission history. The setup program is not signed, so Windows may warn before
-it runs. The version is the one in `Cargo.toml`.
-
-Then:
-
-1. **Export the maps you fly on**: [Map data](maps.md). The editor works
-   without map data, but shows only the mission's units on a blank map and
-   cannot offer parking spots.
-2. **Open a mission**: "New mission…" starts an empty one. "Open .miz…" opens any `.miz`. "Save as repository…"
-   turns it into a mission folder; from then on, open that folder with
-   "Open repository…". See [The editor](editor.md).
-3. **Build and fly**: "Build .miz" writes the `.miz` for DCS. Changes you then make
-   to it in the DCS mission editor come back with "Import .miz"; the editor
-   offers that by itself when it sees the file was saved.
+`target\release\bundle\nsis\dcsm editor_<version>_x64-setup.exe`. The version
+is the one in `Cargo.toml`. What the program does on a computer is in
+[Installing the editor](install.md); these guides are installed with it.
 
 ## Words used in the guides
 
