@@ -273,14 +273,15 @@ pub fn render_roads(
     Ok(rgba)
 }
 
-const FOREST: [u8; 3] = [30, 105, 40];
-const FOREST_OPACITY: f64 = 150.0;
+pub(crate) const FOREST: [u8; 3] = [30, 105, 40];
+pub(crate) const TOWN: [u8; 3] = [215, 135, 35];
+const OPACITY: f64 = 150.0;
 /// Ground under a single tree, square metres (a crown of 8 m).
 const CROWN: f64 = 50.0;
 
 /// Forest overlay: green by how much of the ground is under trees.
 pub fn render_forest(forest: &crate::Forest, bbox: [f64; 4], w: usize, h: usize) -> Vec<u8> {
-    overlay(bbox, w, h, FOREST, FOREST_OPACITY, |x, z, res| {
+    overlay(bbox, w, h, FOREST, OPACITY, |x, z, res| {
         forest_at(forest, x, z, res)
     })
 }
@@ -367,14 +368,28 @@ impl Mask {
         });
     }
 
-    /// The forest overlay of what was drawn.
-    pub fn forest(&self) -> Vec<u8> {
+    /// The overlay of what was drawn.
+    pub fn image(&self, rgb: [u8; 3]) -> Vec<u8> {
+        self.shaded(rgb, |_, _, _| 1.0)
+    }
+
+    /// The overlay, lighter where `amount(x, z, resolution)` is below 1.
+    pub fn shaded(&self, rgb: [u8; 3], amount: impl Fn(f64, f64, f64) -> f64) -> Vec<u8> {
+        let [west, south, east, north] = self.bbox;
+        let px = (east - west) / self.w as f64;
+        let py = (north - south) / self.h as f64;
         let full = (SUB * SUB) as f64;
         self.pixels
             .iter()
-            .flat_map(|p| {
-                let a = f64::from(p.count_ones()) / full * FOREST_OPACITY;
-                [FOREST[0], FOREST[1], FOREST[2], a as u8]
+            .enumerate()
+            .flat_map(|(k, p)| {
+                let mut a = f64::from(p.count_ones()) / full * OPACITY;
+                if a > 0.0 {
+                    let x = north - ((k / self.w) as f64 + 0.5) * py;
+                    let z = west + ((k % self.w) as f64 + 0.5) * px;
+                    a *= amount(x, z, px.max(py));
+                }
+                [rgb[0], rgb[1], rgb[2], a as u8]
             })
             .collect()
     }
@@ -387,9 +402,23 @@ pub fn render_towns(
     w: usize,
     h: usize,
 ) -> Vec<u8> {
-    overlay(bbox, w, h, [215, 135, 35], 150.0, |x, z, res| {
-        // Below a third of full, nothing: scattered houses are not a town.
-        ((towns.density(x, z, res) / FULL_TOWN - 0.33) * 1.5).clamp(0.0, 1.0)
+    overlay(bbox, w, h, TOWN, OPACITY, |x, z, res| {
+        built_up(towns, x, z, res)
+    })
+}
+
+/// How much of a town there is by its buildings, 0 to 1.
+fn built_up(towns: &dcs_terrain::objects::Density, x: f64, z: f64, resolution: f64) -> f64 {
+    // Below a third of full, nothing: scattered houses are not a town.
+    ((towns.density(x, z, resolution) / FULL_TOWN - 0.33) * 1.5).clamp(0.0, 1.0)
+}
+
+/// Town overlay of the map's own built-up ground, drawn in `outlines`. Some
+/// maps (Caucasus) have it far around the houses: lighter where few are.
+pub fn render_town_outlines(outlines: &Mask, towns: &dcs_terrain::objects::Density) -> Vec<u8> {
+    const EMPTY: f64 = 0.4;
+    outlines.shaded(TOWN, |x, z, res| {
+        EMPTY + (1.0 - EMPTY) * built_up(towns, x, z, res)
     })
 }
 
@@ -442,8 +471,8 @@ mod tests {
         // The south-west half, in two triangles that overlap.
         m.triangle([[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]]);
         m.triangle([[0.0, 0.0], [50.0, 0.0], [0.0, 50.0]]);
-        let alpha = |m: &Mask, r: usize, c: usize| m.forest()[(r * 10 + c) * 4 + 3];
-        assert_eq!(alpha(&m, 9, 0), FOREST_OPACITY as u8);
+        let alpha = |m: &Mask, r: usize, c: usize| m.image(FOREST)[(r * 10 + c) * 4 + 3];
+        assert_eq!(alpha(&m, 9, 0), OPACITY as u8);
         assert_eq!(alpha(&m, 0, 9), 0);
         // On the diagonal about half.
         assert!((40..110).contains(&alpha(&m, 5, 5)), "{}", alpha(&m, 5, 5));
@@ -454,6 +483,22 @@ mod tests {
         let places: u32 = m.pixels.iter().map(|p| p.count_ones()).sum();
         let area = f64::from(places) * 6.25;
         assert!((area - 2827.0 - 20.0).abs() < 60.0, "{area}");
+    }
+
+    #[test]
+    fn towns_keep_their_outline_and_are_lighter_without_houses() {
+        let houses = (0..3).flat_map(|i| (0..3).map(move |j| ((i, j), 1.0)));
+        let towns = dcs_terrain::objects::Density::new(100.0, houses.collect());
+        // 20 x 10 pixels of 100 m: the town has the lower half, its houses
+        // only the south-west.
+        let mut m = Mask::new([0.0, 0.0, 2000.0, 1000.0], 20, 10);
+        m.triangle([[0.0, 0.0], [500.0, 0.0], [0.0, 2000.0]]);
+        m.triangle([[500.0, 2000.0], [500.0, 0.0], [0.0, 2000.0]]);
+        let image = render_town_outlines(&m, &towns);
+        let alpha = |r: usize, c: usize| image[(r * 20 + c) * 4 + 3];
+        assert_eq!(alpha(8, 1), OPACITY as u8);
+        assert_eq!(alpha(8, 15), (OPACITY * 0.4) as u8);
+        assert_eq!(alpha(2, 1), 0);
     }
 
     #[test]

@@ -708,12 +708,12 @@ export function MapView(props: {
   const showStands = zoom > -4 || props.parkingPick || placingAir;
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
 
-  // Close up, the forests' exact outlines: the backend draws them once it has
+  // Close up, the exact outlines of forests and towns: the backend draws them once it has
   // opened the map's files (about a second), and until then, or without a DCS
   // install, the stored 50 m cells.
   const [outlines, setOutlines] = useState<string | null>(null);
   const filesKey = `${theatre}-${mapVersion}`;
-  const wantOutlines = !is3d && props.showForest && !!terrain?.own_forest && metresPerPixel < 40;
+  const wantOutlines = !is3d && (props.showForest || props.showTowns) && !!terrain?.own_forest && metresPerPixel < 40;
   // The backend has one map open at a time.
   useEffect(() => () => setOutlines(null), [filesKey]);
   useEffect(() => {
@@ -731,7 +731,7 @@ export function MapView(props: {
   // Map images in tiles: the terrain, and the overlays over it.
   const imageTiles = (layer: "terrain" | "forest" | "towns" | "roads" | "contours") =>
     new TileLayer<ImageBitmap | null>({
-      id: `${layer}-${theatre}-${mapVersion}${layer === "forest" && outlines === filesKey ? "-exact" : ""}`,
+      id: `${layer}-${theatre}-${mapVersion}${(layer === "forest" || layer === "towns") && outlines === filesKey ? "-exact" : ""}`,
       tileSize: 256,
       minZoom: -16,
       maxZoom: 4,

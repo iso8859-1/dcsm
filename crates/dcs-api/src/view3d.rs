@@ -28,6 +28,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use dcs_terrain::los::Solid;
+use dcs_terrain::mesh::Shape;
 use dcs_terrain::patch::{Corner, Ground, Patch, PatchBuilder};
 use dcs_terrain::scene::{Look, Scene, Things};
 use dcs_terrain::{Grid, Surface, Terrain};
@@ -169,8 +170,8 @@ pub(crate) fn response(state: &AppState, path: &str) -> Option<(u16, &'static st
     })
 }
 
-/// Largest pixel (metres) for which the forest overlay is drawn from the
-/// map's files. Farther out the stored 50 m cells show as much.
+/// Largest pixel (metres) for which the forest and town overlays are drawn
+/// from the map's files. Farther out the stored 50 m cells show as much.
 const EXACT_PIXEL: f64 = 40.0;
 /// Largest pixel for which single trees are drawn in their places.
 const TREE_PIXEL: f64 = 8.0;
@@ -206,7 +207,10 @@ fn exact_forest(
     const REACH: f64 = 15.0;
     let [west, south, east, north] = bbox;
     let mut mask = render::Mask::new(bbox, w, h);
-    for t in live.ground.forests([south, west, north, east])? {
+    for t in live
+        .ground
+        .shapes([south, west, north, east], Shape::Forest)?
+    {
         mask.triangle(t);
     }
     if trees {
@@ -218,7 +222,31 @@ fn exact_forest(
             mask.circle(o.x, o.z, radius.clamp(1.0, REACH));
         }
     }
-    Ok(mask.forest())
+    Ok(mask.image(render::FOREST))
+}
+
+/// The town overlay of the flat map, as [`forest_image`].
+pub(crate) fn town_image(
+    state: &AppState,
+    theatre: &str,
+    bbox: [f64; 4],
+    w: usize,
+    h: usize,
+) -> Result<Vec<u8>, String> {
+    let towns = state.towns(theatre)?;
+    let [west, south, east, north] = bbox;
+    let pixel = ((east - west) / w as f64).max((north - south) / h as f64);
+    if pixel <= EXACT_PIXEL
+        && let Some(l) = live(state, theatre)
+    {
+        let mut mask = render::Mask::new(bbox, w, h);
+        let shapes = l.ground.shapes([south, west, north, east], Shape::Town);
+        for t in shapes.map_err(|e| e.to_string())? {
+            mask.triangle(t);
+        }
+        return Ok(render::render_town_outlines(&mask, &towns));
+    }
+    Ok(render::render_towns(&towns, bbox, w, h))
 }
 
 /// The ground of an area (min x, min z, max x, max z) as a grid.

@@ -3382,9 +3382,7 @@ pub fn tile_response(state: &AppState, path: &str) -> (u16, &'static str, Vec<u8
             .roads(&theatre)
             .and_then(|r| render::render_roads(r.as_deref(), bbox, w, h).map_err(|e| e.to_string()))
     } else if layer == "towns" {
-        state
-            .towns(&theatre)
-            .map(|t| render::render_towns(&t, bbox, w, h))
+        view3d::town_image(state, &theatre, bbox, w, h)
     } else {
         state
             .terrain(&theatre)

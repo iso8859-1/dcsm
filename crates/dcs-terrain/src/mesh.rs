@@ -9,7 +9,7 @@
 //! In a tile, `Pbase` holds the vertices (about 50 m apart), the `Surface5.0`
 //! record the triangles (`TRI`) with their flags (`TRITYPE`), and further
 //! records surfaces that pick vertices with `baseIndex`. Forests are such
-//! records (`Forest`, on some maps `Trees`).
+//! records (`Forest`, on some maps `Trees`), and built-up ground (`Town`).
 //!
 //! Checked against `land.getHeight` and `land.getSurfaceType` on Caucasus,
 //! Cold War Germany, Syria and Afghanistan: heights on land agree within the
@@ -64,8 +64,19 @@ struct Layout {
     points: Stream,
     triangles: Stream,
     flags: Stream,
-    /// Triangles, and the vertices they pick.
-    forest: Vec<(Stream, Stream)>,
+    forest: Parts,
+    towns: Parts,
+}
+
+/// Triangles, and the vertices they pick.
+type Parts = Vec<(Stream, Stream)>;
+
+/// What [`Patches::shapes`] can give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Forest,
+    /// Built-up ground.
+    Town,
 }
 
 /// One tile's triangles, in map coordinates.
@@ -226,14 +237,9 @@ fn touched(t: [Point; 3], size: f64, mut hit: impl FnMut(i64, i64)) {
     }
 }
 
-/// A tile's forests: triangles by their vertices.
-struct Woods {
-    vertices: Vec<[f64; 3]>,
-    triangles: Vec<[u32; 3]>,
-}
-
-fn read_forest(file: &Landscape, l: &Layout, f: &mut File) -> Result<Woods> {
-    let vertices: Vec<[f64; 3]> = file
+/// A tile's vertices: x, height, z.
+fn read_vertices(file: &Landscape, l: &Layout, f: &mut File) -> Result<Vec<[f64; 3]>> {
+    Ok(file
         .read(f, &l.points)?
         .chunks_exact(12)
         .map(|c| {
@@ -242,33 +248,31 @@ fn read_forest(file: &Landscape, l: &Layout, f: &mut File) -> Result<Woods> {
                     + l.translation[k]
             })
         })
-        .collect();
-    let n = vertices.len() as u32;
+        .collect())
+}
+
+/// The triangles of `parts` by the tile's `n` vertices.
+fn read_parts(file: &Landscape, parts: &Parts, n: u32, f: &mut File) -> Result<Vec<[u32; 3]>> {
     let mut triangles = Vec::new();
-    for (tri, index) in &l.forest {
+    for (tri, index) in parts {
         let index: Vec<u32> = u32s(&file.read(f, index)?).collect();
         for t in triples(&file.read(f, tri)?) {
             let t = t.map(|i| index.get(i as usize).copied().unwrap_or(u32::MAX));
             if t.iter().any(|&i| i >= n) {
                 return Err(invalid(format!(
-                    "{}: forest triangles do not fit together",
+                    "{}: forest or town triangles do not fit together",
                     file.path.display()
                 )));
             }
             triangles.push(t);
         }
     }
-    Ok(Woods {
-        vertices,
-        triangles,
-    })
+    Ok(triangles)
 }
 
 fn read_tile(file: &Landscape, l: &Layout, f: &mut File) -> Result<Tile> {
-    let Woods {
-        vertices,
-        triangles: forest,
-    } = read_forest(file, l, f)?;
+    let vertices = read_vertices(file, l, f)?;
+    let forest = read_parts(file, &l.forest, vertices.len() as u32, f)?;
     let triangles = triples(&file.read(f, &l.triangles)?);
     let flags: Vec<u32> = u32s(&file.read(f, &l.flags)?).collect();
     let n = vertices.len() as u32;
@@ -307,24 +311,29 @@ impl Patches {
         Ok(patch.finish())
     }
 
-    /// The forests touching an area as triangles of (x, z). Neighbours can
-    /// overlap.
-    pub fn forests(&self, area: [f64; 4]) -> Result<Vec<[[f64; 2]; 3]>> {
+    /// The forests or towns touching an area as triangles of (x, z).
+    /// Neighbours can overlap.
+    pub fn shapes(&self, area: [f64; 4], shape: Shape) -> Result<Vec<[[f64; 2]; 3]>> {
         let mut out = Vec::new();
         let mut file = File::open(&self.file.path)?;
         for (a, layout) in &self.tiles {
             let near = a[0] <= area[2] && a[2] >= area[0] && a[1] <= area[3] && a[3] >= area[1];
-            if !near || layout.forest.is_empty() {
+            let parts = match shape {
+                Shape::Forest => &layout.forest,
+                Shape::Town => &layout.towns,
+            };
+            if !near || parts.is_empty() {
                 continue;
             }
-            let t = read_forest(&self.file, layout, &mut file)?;
+            let vertices = read_vertices(&self.file, layout, &mut file)?;
+            let triangles = read_parts(&self.file, parts, vertices.len() as u32, &mut file)?;
             out.extend(
-                t.triangles
+                triangles
                     .iter()
-                    .filter(|tri| !is_large(&t.vertices, tri))
+                    .filter(|tri| !is_large(&vertices, tri))
                     .map(|tri| {
                         tri.map(|i| {
-                            let [x, _, z] = t.vertices[i as usize];
+                            let [x, _, z] = vertices[i as usize];
                             [x, z]
                         })
                     })
@@ -479,16 +488,20 @@ impl Mesh {
         let points = rest
             .get("Pbase")
             .ok_or_else(|| bad("a tile without vertices"))?;
+        let parts = |names: &[&str]| -> Parts {
+            records
+                .iter()
+                .filter(|(name, _)| names.contains(name))
+                .filter_map(|(_, r)| Some((*r.get("TRI")?, *r.get("baseIndex")?)))
+                .collect()
+        };
         Ok(Layout {
             translation: node.translation,
             points: *points,
             triangles: base.1["TRI"],
             flags: base.1["TRITYPE"],
-            forest: records
-                .iter()
-                .filter(|(name, _)| matches!(*name, "Forest" | "Trees"))
-                .filter_map(|(_, r)| Some((*r.get("TRI")?, *r.get("baseIndex")?)))
-                .collect(),
+            forest: parts(&["Forest", "Trees"]),
+            towns: parts(&["Town"]),
         })
     }
 
@@ -796,6 +809,10 @@ mod tests {
         put_stream(&mut meta, &mut data, "baseIndex", 4, 4, &le_u32(&[1, 3, 2]));
         put_stream(&mut meta, &mut data, "TRI", 6, 12, &le_u32(&[0, 1, 2]));
         put_material(&mut meta, "Simple5.1", "Forest");
+        // The town: the other half of the ground.
+        put_stream(&mut meta, &mut data, "baseIndex", 4, 4, &le_u32(&[0, 1, 2]));
+        put_stream(&mut meta, &mut data, "TRI", 6, 12, &le_u32(&[0, 1, 2]));
+        put_material(&mut meta, "Simple5.1", "Town");
         put_stream(
             &mut meta,
             &mut data,
@@ -871,6 +888,17 @@ mod tests {
     #[test]
     fn patches() {
         let mesh = mesh().patches().unwrap();
+        let shapes = |area, shape| mesh.shapes(area, shape).unwrap();
+        let all = [1000.0, 2000.0, 1400.0, 2400.0];
+        let [forest] = shapes(all, Shape::Forest)[..] else {
+            panic!("one forest triangle")
+        };
+        assert!(forest.contains(&[1400.0, 2000.0]) && forest.contains(&[1000.0, 2400.0]));
+        let [town] = shapes(all, Shape::Town)[..] else {
+            panic!("one town triangle")
+        };
+        assert!(town.contains(&[1000.0, 2000.0]) && !town.contains(&[1400.0, 2400.0]));
+        assert!(shapes([5000.0, 2000.0, 5400.0, 2400.0], Shape::Town).is_empty());
         // North-west quarter: ground, forest, the bridge; no sea.
         let p = mesh.patch([1000.0, 2000.0, 1200.0, 2200.0]).unwrap();
         let area = |kind: Ground| -> f64 {

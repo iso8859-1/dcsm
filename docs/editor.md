@@ -69,6 +69,9 @@ The command line does the same: `dcsm import <file.miz> <folder>`.
 - **Forest** shows the map's own forests, as the 3D view does: close up their
   exact outlines and the single trees, straight from your DCS install, farther
   out how much of the ground they cover.
+- **Towns** shows built-up areas: close up with the exact outlines of the map's
+  town ground, lighter where few buildings stand in it, farther out where the
+  buildings are dense.
 - **Map** (toolbar, right): another DCS map. Opening a mission switches to
   its map.
 - **Read map** (toolbar, right): reads the map from your DCS install, in about
