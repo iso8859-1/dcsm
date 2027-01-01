@@ -491,8 +491,9 @@ export const newMission = (name: string, folder: string, theatre: string) =>
 export const openMission = (path: string) => invoke<Mission>("open_mission", { path });
 /// The open mission as it is now (after an LLM's edits over MCP).
 export const currentMission = () => invoke<Mission | null>("current_mission");
-/// The editor's MCP server address; rejects with why it is not running.
-export const mcpStatus = () => invoke<string>("mcp_status");
+/// Switches the editor's MCP server on or off: its address, or null when off;
+/// rejects with why it cannot run.
+export const setMcp = (on: boolean) => invoke<string | null>("set_mcp", { on });
 export const moveGroup = (file: string, east: number, north: number, wholeRoute: boolean) =>
   invoke<EditResult>("move_group", { file, east, north, wholeRoute });
 export const moveWaypoint = (file: string, index: number, east: number, north: number) =>

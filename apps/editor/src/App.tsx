@@ -31,6 +31,7 @@ import { MapView, SIDE_COLORS, type MapEdits, type ViewState, type WaypointRef }
 const LAST_PATH = "dcsm.lastPath";
 const LOS_COLORS = "dcsm.losColors";
 const LOS_FOREST = "dcsm.losForest";
+const MCP_ON = "dcsm.mcp";
 const LAST_THEATRE = "dcsm.lastTheatre";
 /// The folder the last new mission was made in.
 const NEW_FOLDER = "dcsm.newFolder";
@@ -330,13 +331,16 @@ export function App() {
   }, [discardChanges]);
 
   // The editor's MCP server: LLM clients edit the open mission through it.
-  const [mcp, setMcp] = useState<{ url: string } | { error: string } | null>(null);
-  useEffect(() => {
-    api.mcpStatus().then(
+  // It runs unless switched off, also the next time the editor starts.
+  const [mcp, setMcp] = useState<{ url: string | null } | { error: string } | null>(null);
+  const switchMcp = useCallback((on: boolean) => {
+    localStorage.setItem(MCP_ON, on ? "1" : "0");
+    api.setMcp(on).then(
       (url) => setMcp({ url }),
       (e) => setMcp({ error: String(e) }),
     );
   }, []);
+  useEffect(() => switchMcp(localStorage.getItem(MCP_ON) !== "0"), [switchMcp]);
   // After an LLM's edit: the mission as it is now. Another mission it
   // opened replaces this one, as if opened here.
   useEffect(() => {
@@ -1936,13 +1940,28 @@ export function App() {
           <span
             className="mcp-status"
             title={
-              "url" in mcp
-                ? `LLM clients can edit the open mission here (MCP). Claude Code: claude mcp add --transport http dcsm-editor ${mcp.url}`
-                : mcp.error
+              "error" in mcp
+                ? mcp.error
+                : mcp.url
+                  ? `LLM clients can edit the open mission here (MCP). Claude Code: claude mcp add --transport http dcsm-editor ${mcp.url}`
+                  : "LLM clients cannot reach the editor"
             }
           >
-            {"url" in mcp ? `MCP ${mcp.url}` : "MCP off"}
+            {"error" in mcp ? "MCP not running" : mcp.url ? `MCP ${mcp.url}` : "MCP off"}
           </span>
+        )}
+        {mcp && (
+          <button
+            className="mcp-switch"
+            onClick={() => switchMcp(!("url" in mcp && mcp.url))}
+            title={
+              "url" in mcp && mcp.url
+                ? "Refuse LLM clients (MCP), until you switch it on again"
+                : "Let LLM clients edit the open mission (MCP)"
+            }
+          >
+            {"error" in mcp ? "Try again" : mcp.url ? "Turn off" : "Turn on"}
+          </button>
         )}
       </footer>
     </div>

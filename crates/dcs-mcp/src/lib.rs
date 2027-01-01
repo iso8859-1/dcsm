@@ -14,6 +14,7 @@ mod zones;
 use std::io::{BufRead, Write};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dcs_api::AppState;
 use serde_json::{Value, json};
@@ -69,6 +70,8 @@ pub struct Server {
     on_edit: Option<OnEdit>,
     /// Runs inside the editor, on the mission the user has open.
     live: bool,
+    /// Requests over HTTP are refused.
+    paused: AtomicBool,
 }
 
 impl Server {
@@ -77,6 +80,7 @@ impl Server {
             state,
             tools: tools::all(),
             on_edit: None,
+            paused: AtomicBool::new(false),
             live: false,
         }
     }
@@ -93,6 +97,12 @@ impl Server {
     pub fn on_edit(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Server {
         self.on_edit = Some(Box::new(f));
         self
+    }
+
+    /// Refuses all requests over HTTP, or answers them again. The port stays
+    /// open: clients keep connections, and would wait for an answer forever.
+    pub fn pause(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 
     pub fn tools(&self) -> &[Tool] {
@@ -217,6 +227,11 @@ fn answer_http(server: &Server, mut request: tiny_http::Request) {
     let path = request.url().split('?').next().unwrap_or("").to_owned();
     let reply = if origin.as_deref().is_some_and(|o| !local(o)) {
         Response::from_string("forbidden origin").with_status_code(403)
+    } else if server.paused.load(Ordering::Relaxed) {
+        Response::from_string(
+            "MCP is switched off in the dcsm editor: the user can switch it on in the status bar",
+        )
+        .with_status_code(503)
     } else if path != "/mcp" && path != "/" {
         Response::from_string("not found: the MCP endpoint is /mcp").with_status_code(404)
     } else if *request.method() != Method::Post {
@@ -466,6 +481,45 @@ mod tests {
         assert!(!way("Strike", json!({ "airbase": "Batumi" })).0);
         assert!(!way("Strike", json!({ "type": "landing" })).0);
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn http_can_be_paused() {
+        use std::io::{Read, Write};
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let addr = format!("127.0.0.1:{port}");
+        let server = Arc::new(Server::new(Arc::new(AppState::new(None))));
+        let (s, at) = (server.clone(), addr.clone());
+        std::thread::spawn(move || serve_http(s, &at));
+        let mut c = (0..100)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::net::TcpStream::connect(&addr).ok()
+            })
+            .unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        // One connection throughout, as clients keep theirs.
+        let mut ping = || {
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+            write!(
+                c,
+                "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let mut buf = [0; 2000];
+            let n = c.read(&mut buf).unwrap();
+            String::from_utf8_lossy(&buf[..n])[9..12].to_owned()
+        };
+        assert_eq!(ping(), "200");
+        server.pause(true);
+        assert_eq!(ping(), "503");
+        server.pause(false);
+        assert_eq!(ping(), "200");
     }
 
     #[test]

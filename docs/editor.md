@@ -73,7 +73,7 @@ The command line does the same: `dcsm import <file.miz> <folder>`.
   yet or has changed in DCS.
 - **Status bar**: the position under the pointer (DCS x and y), the ground
   height and surface there. On the right, the address of the editor's MCP
-  server.
+  server and a button to turn it off or on ([LLM access](mcp.md)).
 - Hover over units, waypoints, airfields and parking spots for details.
 
 "Contours" draws contour lines, in the 3D view too: every 10 m close up,

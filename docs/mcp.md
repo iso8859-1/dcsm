@@ -31,9 +31,13 @@ called "streamable HTTP"). Programs that only start servers themselves
 (such as Claude Desktop's configuration file) use the stand-alone server
 below.
 
-The address is shown in the editor's status bar, bottom right. "MCP off"
-there means the port is used by another program (hover over it for
-details); start the editor with the environment variable `DCSM_MCP_PORT`
+The address is shown in the editor's status bar, bottom right. **Turn off**
+beside it refuses all LLM clients at once, until you press **Turn on**; the
+editor remembers it for the next start. A client that gave up in the meantime
+has to reconnect (Claude Code: `/mcp`).
+
+"MCP not running" means the port is used by another program (hover over it for
+details): press **Try again** when that has ended, or start the editor with the environment variable `DCSM_MCP_PORT`
 set to another port and use that in the address.
 
 Only programs on your computer can reach it. Web pages cannot.

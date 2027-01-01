@@ -221,8 +221,9 @@ mission, the editor switches to it. Register it, for Claude Code:
 claude mcp add --scope user --transport http dcsm-editor http://127.0.0.1:7457/mcp
 ```
 
-The address is in the editor's status bar (bottom right); "MCP off" there
-means the port is taken (hover for why). Only programs on this computer can
+The address is in the editor's status bar (bottom right), with a button to
+turn the server off or on; "MCP not running" there means the port is taken
+(hover for why). Only programs on this computer can
 reach it; requests from web pages are refused. `dcsm mcp --http <address>`
 serves the standalone server the same way.
 

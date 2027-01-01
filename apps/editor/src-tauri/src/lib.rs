@@ -172,8 +172,9 @@ commands! {
     fn terrain_height(theatre: String, east: f64, north: f64) -> R<Option<HeightView>>;
 }
 
-/// Where LLM clients reach the editor's MCP server, or why they cannot.
-struct McpStatus(Mutex<Result<String, String>>);
+/// The editor's MCP server, once started.
+#[derive(Default)]
+struct Mcp(Mutex<Option<Arc<dcs_mcp::Server>>>);
 
 /// The address of the editor's MCP server: `DCSM_MCP_PORT` or 7457.
 fn mcp_addr() -> String {
@@ -209,14 +210,28 @@ fn file_modified(path: String) -> Option<u64> {
     api::file_modified(path)
 }
 
+/// Switches the MCP server on or off: its address, or `None` when off. It
+/// starts when first switched on, which the UI does unless the user
+/// switched it off.
 #[tauri::command(async)]
-fn mcp_status(status: tauri::State<'_, McpStatus>) -> Result<String, String> {
-    status.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+fn set_mcp(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    mcp: tauri::State<'_, Mcp>,
+    on: bool,
+) -> Result<Option<String>, String> {
+    let mut server = mcp.0.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = &*server {
+        s.pause(!on);
+    } else if on {
+        *server = Some(start_mcp(&app, state.inner().clone())?);
+    }
+    Ok(on.then(|| format!("http://{}/mcp", mcp_addr())))
 }
 
 /// Starts the MCP server on the editor's open mission. After each edit an
 /// LLM makes, the UI gets `mcp-edit` (the tool's name) and reloads.
-fn start_mcp(app: &tauri::AppHandle, state: Arc<AppState>) -> Result<String, String> {
+fn start_mcp(app: &tauri::AppHandle, state: Arc<AppState>) -> Result<Arc<dcs_mcp::Server>, String> {
     use tauri::Emitter;
     let addr = mcp_addr();
     // Bind first, to report a taken port.
@@ -226,13 +241,13 @@ fn start_mcp(app: &tauri::AppHandle, state: Arc<AppState>) -> Result<String, Str
     let server = Arc::new(dcs_mcp::Server::new(state).live().on_edit(move |tool| {
         let _ = emitter.emit("mcp-edit", tool.to_owned());
     }));
-    let at = addr.clone();
+    let serving = server.clone();
     std::thread::spawn(move || {
-        if let Err(e) = dcs_mcp::serve_http(server, &at) {
+        if let Err(e) = dcs_mcp::serve_http(serving, &addr) {
             eprintln!("MCP server stopped: {e}");
         }
     });
-    Ok(format!("http://{addr}/mcp"))
+    Ok(server)
 }
 
 #[tauri::command(async)]
@@ -285,6 +300,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(AppState::new(dcs_terrain::cache::default_root())))
+        .manage(Mcp::default())
         .setup(|app| {
             let state = app.state::<Arc<AppState>>().inner().clone();
             // The button's and an LLM's.
@@ -293,11 +309,6 @@ pub fn run() {
                 use tauri::Emitter;
                 let _ = emitter.emit("read-map", view);
             });
-            let status = start_mcp(app.handle(), state);
-            if let Err(e) = &status {
-                eprintln!("{e}");
-            }
-            app.manage(McpStatus(Mutex::new(status)));
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("terrain", |ctx, request, responder| {
@@ -328,7 +339,7 @@ pub fn run() {
             undo_import,
             discard_changes,
             file_modified,
-            mcp_status,
+            set_mcp,
             open_mission,
             new_mission,
             move_group,
