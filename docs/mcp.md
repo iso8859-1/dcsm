@@ -46,7 +46,9 @@ Only programs on your computer can reach it. Web pages cannot.
 
 `dcsm mcp` runs the same tools without the editor, on the mission folders
 on disk. Use it to let an LLM work on missions in the background, or with
-programs that start their MCP servers themselves.
+programs that start their MCP servers themselves. The installer puts
+`dcsm.exe` beside the editor, in `%LOCALAPPDATA%\dcsm editor`; use that path
+below if you installed it.
 
 Claude Code:
 

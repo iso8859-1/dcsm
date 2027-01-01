@@ -1,8 +1,9 @@
 # Templates that come with the editor
 
-SAM sites that need several vehicles, one group per site. An installer is to
-put them into the personal library (`%LOCALAPPDATA%\dcsm\templates`); until
-there is one, copy the `.lua` files there.
+SAM sites that need several vehicles, one group per site. The installer
+(`cargo installer`) puts them into the personal library
+(`%LOCALAPPDATA%\dcsm\templates`) and keeps files that are already there. To
+use them without the installer, copy the `.lua` files there.
 
 - The description in each file says where its layout is from: a battery
   template of the DCS Mission Editor, or our own.

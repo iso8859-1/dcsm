@@ -1,0 +1,3 @@
+[alias]
+# Builds the Windows installer of the editor (crates/installer).
+installer = "run --quiet --package installer"

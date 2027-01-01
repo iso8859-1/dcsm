@@ -33,7 +33,28 @@ npm install
 npx tauri dev
 ```
 
-(`npx tauri build` makes a stand-alone editor program instead.)
+### Making an installer
+
+To install the editor like other programs, or to give it to others, build an
+installer (on Windows, in the dcsm folder):
+
+```
+cargo installer
+```
+
+It ends with the path of the setup program,
+`target\release\bundle\nsis\dcsm editor_<version>_x64-setup.exe`. That
+program needs no administrator and installs, for the current user:
+
+- the editor, in `%LOCALAPPDATA%\dcsm editor` and the start menu,
+- the command line tool `dcsm.exe`, in the same folder,
+- the SAM templates, into the personal library
+  (`%LOCALAPPDATA%\dcsm\templates`). Templates that are already there stay as
+  they are. Uninstalling leaves the library and the map data alone.
+
+The computer it runs on needs neither Rust nor Node.js, only git for the
+mission history. The setup program is not signed, so Windows may warn before
+it runs. The version is the one in `Cargo.toml`.
 
 Then:
 

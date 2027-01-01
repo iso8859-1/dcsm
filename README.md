@@ -21,6 +21,7 @@ this file is the technical reference.
 | `crates/dcs-frameworks` | Scripting frameworks (MIST, MOOSE, CTLD, CSAR, Skynet): download and add to a mission | working |
 | `crates/dcs-git` | Protection against importing a stale `.miz` (records what each `.miz` was built from) | working |
 | `crates/dcs-api` | The mission editing operations, shared by the editor and the MCP server | working |
+| `crates/installer` | `cargo installer`: builds the Windows installer ([how](docs/README.md#making-an-installer)) | working |
 | `crates/dcs-mcp` | MCP server: LLM clients read and edit missions with the editor's operations | working |
 | `crates/dcsm-cli` | `dcsm` command line tool | working |
 | `apps/editor` | Tauri app (Rust backend, TypeScript + deck.gl UI): map viewer for missions and terrain | started |
