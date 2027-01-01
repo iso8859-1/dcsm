@@ -30,12 +30,8 @@ What it puts where:
 | A start menu entry "dcsm editor" | the start menu |
 | SAM site templates | your personal library, `%LOCALAPPDATA%\dcsm\templates` |
 
-Setup changes nothing in DCS. The guides write `dcsm` for the command line
-tool; it is not on the `PATH`, so call it with its full path, in PowerShell:
-
-```
-& "$env:LOCALAPPDATA\dcsm editor\dcsm.exe" --help
-```
+Setup changes nothing in DCS. You don't need `dcsm.exe` for the editor; how to
+call it and what it can do is in [The command line tool](dcsm.md).
 
 ## 2. Read your maps
 

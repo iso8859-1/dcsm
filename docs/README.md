@@ -13,6 +13,7 @@ always go back and forth.
 | [Scripting with VS Code](scripting.md) | Script files, frameworks (MOOSE, MIST, ...), live scripts while you develop |
 | [Git and teamwork](git.md) | Committing, sharing, merging, going back and forth with the DCS editor |
 | [LLM access (MCP)](mcp.md) | Letting Claude or another LLM read and edit missions |
+| [The command line tool](dcsm.md) | All commands of `dcsm.exe` |
 
 ## Getting started
 

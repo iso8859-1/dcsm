@@ -9,8 +9,8 @@ setup program, and what to do once in DCS.
 
 **Using it**: see the [user guide](docs/README.md): [map data](docs/maps.md),
 [the editor](docs/editor.md), [scripting with VS Code](docs/scripting.md),
-[git and teamwork](docs/git.md), [LLM access (MCP)](docs/mcp.md). The rest of
-this file is the technical reference.
+[git and teamwork](docs/git.md), [LLM access (MCP)](docs/mcp.md),
+[the command line tool](docs/dcsm.md). The rest of this file is the technical reference.
 
 ## Layout
 
