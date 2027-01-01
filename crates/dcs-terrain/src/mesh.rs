@@ -226,8 +226,13 @@ fn touched(t: [Point; 3], size: f64, mut hit: impl FnMut(i64, i64)) {
     }
 }
 
-fn read_tile(file: &Landscape, l: &Layout, f: &mut File) -> Result<Tile> {
-    let bad = |m: &str| invalid(format!("{}: {m}", file.path.display()));
+/// A tile's forests: triangles by their vertices.
+struct Woods {
+    vertices: Vec<[f64; 3]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+fn read_forest(file: &Landscape, l: &Layout, f: &mut File) -> Result<Woods> {
     let vertices: Vec<[f64; 3]> = file
         .read(f, &l.points)?
         .chunks_exact(12)
@@ -238,22 +243,40 @@ fn read_tile(file: &Landscape, l: &Layout, f: &mut File) -> Result<Tile> {
             })
         })
         .collect();
-    let triangles = triples(&file.read(f, &l.triangles)?);
-    let flags: Vec<u32> = u32s(&file.read(f, &l.flags)?).collect();
     let n = vertices.len() as u32;
-    if flags.len() != triangles.len() || triangles.iter().flatten().any(|&i| i >= n) {
-        return Err(bad("ground triangles do not fit together"));
-    }
-    let mut forest = Vec::new();
+    let mut triangles = Vec::new();
     for (tri, index) in &l.forest {
         let index: Vec<u32> = u32s(&file.read(f, index)?).collect();
         for t in triples(&file.read(f, tri)?) {
             let t = t.map(|i| index.get(i as usize).copied().unwrap_or(u32::MAX));
             if t.iter().any(|&i| i >= n) {
-                return Err(bad("forest triangles do not fit together"));
+                return Err(invalid(format!(
+                    "{}: forest triangles do not fit together",
+                    file.path.display()
+                )));
             }
-            forest.push(t);
+            triangles.push(t);
         }
+    }
+    Ok(Woods {
+        vertices,
+        triangles,
+    })
+}
+
+fn read_tile(file: &Landscape, l: &Layout, f: &mut File) -> Result<Tile> {
+    let Woods {
+        vertices,
+        triangles: forest,
+    } = read_forest(file, l, f)?;
+    let triangles = triples(&file.read(f, &l.triangles)?);
+    let flags: Vec<u32> = u32s(&file.read(f, &l.flags)?).collect();
+    let n = vertices.len() as u32;
+    if flags.len() != triangles.len() || triangles.iter().flatten().any(|&i| i >= n) {
+        return Err(invalid(format!(
+            "{}: ground triangles do not fit together",
+            file.path.display()
+        )));
     }
     Ok(Tile {
         vertices,
@@ -283,6 +306,46 @@ impl Patches {
         }
         Ok(patch.finish())
     }
+
+    /// The forests touching an area as triangles of (x, z). Neighbours can
+    /// overlap.
+    pub fn forests(&self, area: [f64; 4]) -> Result<Vec<[[f64; 2]; 3]>> {
+        let mut out = Vec::new();
+        let mut file = File::open(&self.file.path)?;
+        for (a, layout) in &self.tiles {
+            let near = a[0] <= area[2] && a[2] >= area[0] && a[1] <= area[3] && a[3] >= area[1];
+            if !near || layout.forest.is_empty() {
+                continue;
+            }
+            let t = read_forest(&self.file, layout, &mut file)?;
+            out.extend(
+                t.triangles
+                    .iter()
+                    .filter(|tri| !is_large(&t.vertices, tri))
+                    .map(|tri| {
+                        tri.map(|i| {
+                            let [x, _, z] = t.vertices[i as usize];
+                            [x, z]
+                        })
+                    })
+                    .filter(|t| {
+                        (0..2).all(|k| {
+                            t.iter().any(|p| p[k] > area[k]) && t.iter().any(|p| p[k] < area[k + 2])
+                        })
+                    }),
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// Whether a triangle is too large for a road or forest.
+fn is_large(vertices: &[[f64; 3]], tri: &[u32; 3]) -> bool {
+    let p = tri.map(|i| vertices[i as usize]);
+    (0..3).any(|k| {
+        let q = p[(k + 1) % 3];
+        (p[k][0] - q[0]).hypot(p[k][2] - q[2]) > MAX_FEATURE_EDGE
+    })
 }
 
 /// Adds a tile's triangles to a patch.
@@ -320,13 +383,7 @@ fn add_tile(patch: &mut PatchBuilder, t: &Tile) {
             normal: [n[0] / len, n[2] / len],
         }
     };
-    let large = |tri: &[u32; 3]| {
-        let p = tri.map(|i| t.vertices[i as usize]);
-        (0..3).any(|k| {
-            let q = p[(k + 1) % 3];
-            (p[k][0] - q[0]).hypot(p[k][2] - q[2]) > MAX_FEATURE_EDGE
-        })
-    };
+    let large = |tri: &[u32; 3]| is_large(&t.vertices, tri);
     for (tri, &flag) in t.triangles.iter().zip(&t.flags) {
         let mut c = tri.map(corner);
         if !patch.touches(&c) {

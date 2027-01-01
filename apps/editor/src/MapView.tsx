@@ -23,6 +23,7 @@ import { attackMarks, circle, type AttackMark } from "./attacks";
 import { DOME, Glass, THREAT_COLORS, domesOf, ring, threatsOf, type Threat, type ThreatSettings } from "./threats";
 import { DRAG_TOOLS, POINT_TOOLS, dragged, make, type Handle, type Point, type Tool, type Values } from "./drawings";
 import { useDrawingLayers, type DrawingItem } from "./drawingLayers";
+import { DCS_FOLDER } from "./drawingFiles";
 import { isZone } from "./zones";
 import { View3dPanel } from "./View3dPanel";
 import { OnGround, SKY } from "./groundLayer";
@@ -707,10 +708,30 @@ export function MapView(props: {
   const showStands = zoom > -4 || props.parkingPick || placingAir;
   const isSelWp = (w: WaypointPoint) => selectedWaypoint?.file === selectedFile && selectedWaypoint?.index === w.index;
 
+  // Close up, the forests' exact outlines: the backend draws them once it has
+  // opened the map's files (about a second), and until then, or without a DCS
+  // install, the stored 50 m cells.
+  const [outlines, setOutlines] = useState<string | null>(null);
+  const filesKey = `${theatre}-${mapVersion}`;
+  const wantOutlines = !is3d && props.showForest && !!terrain?.own_forest && metresPerPixel < 40;
+  // The backend has one map open at a time.
+  useEffect(() => () => setOutlines(null), [filesKey]);
+  useEffect(() => {
+    if (!wantOutlines || outlines === filesKey) return;
+    let live = true;
+    api.open3d(theatre, localStorage.getItem(DCS_FOLDER)).then(
+      (r) => live && r.detailed && setOutlines(filesKey),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [wantOutlines, outlines, filesKey, theatre]);
+
   // Map images in tiles: the terrain, and the overlays over it.
   const imageTiles = (layer: "terrain" | "forest" | "towns" | "roads" | "contours") =>
     new TileLayer<ImageBitmap | null>({
-      id: `${layer}-${theatre}-${mapVersion}`,
+      id: `${layer}-${theatre}-${mapVersion}${layer === "forest" && outlines === filesKey ? "-exact" : ""}`,
       tileSize: 256,
       minZoom: -16,
       maxZoom: 4,

@@ -316,6 +316,33 @@ impl LandCover {
             + (v(i + 1, j) * (1.0 - tj) + v(i + 1, j + 1) * tj) * ti
     }
 
+    /// The mean tree cover of the square of `size` metres around `(x, z)`, 0
+    /// to 1: sharper than [`Self::forest`] when zoomed out.
+    pub fn share(&self, x: f64, z: f64, size: f64) -> f64 {
+        if size <= CELL {
+            return self.forest(x, z, size);
+        }
+        // The coarsest level with cells no larger than the square, and up to
+        // 4 x 4 places in it.
+        let mut level = 0;
+        let mut cell = CELL;
+        while level + 1 < LEVELS && cell * 4.0 <= size {
+            level += 1;
+            cell *= 4.0;
+        }
+        let n = (size / cell).ceil().min(4.0) as usize;
+        let at = |v: f64, k: usize| {
+            ((v + ((k as f64 + 0.5) / n as f64 - 0.5) * size) / cell).floor() as i32
+        };
+        let mut sum = 0.0;
+        for a in 0..n {
+            for b in 0..n {
+                sum += f64::from(self.value(level, at(x, a), at(z, b)));
+            }
+        }
+        sum / (n * n) as f64
+    }
+
     /// Cells with any tree cover.
     pub fn cells(&self) -> usize {
         self.blocks
@@ -428,6 +455,8 @@ mod tests {
         assert!((c.forest(1000.0, 4800.0, 10.0) - 128.0 / 255.0).abs() < 1e-6);
         // Outside.
         assert_eq!(c.forest(-5000.0, 1000.0, 10.0), 0.0);
+        assert!((c.share(1000.0, 1000.0, 100.0) - 1.0).abs() < 1e-6);
+        assert_eq!(c.share(-5000.0, 1000.0, 300.0), 0.0);
         assert_eq!(c.cells(), 8192);
     }
 

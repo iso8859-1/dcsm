@@ -85,6 +85,8 @@ pub struct AppState {
 /// What the forest overlay draws.
 #[derive(Default)]
 pub struct Forest {
+    /// `cover` is the map's own.
+    pub own: bool,
     /// DCS's single trees per 100 m cell (map objects).
     pub trees: dcs_terrain::objects::Density,
     /// Tree cover: the map's own forests if read (`dcsm terrain read`), else
@@ -251,11 +253,13 @@ impl AppState {
             Some(root) => {
                 let cache = dcs_terrain::cache::Cache::new(root);
                 let counts = cache.objects(theatre).map_err(|e| e.to_string())?;
+                let own = cache.dcs_forest(theatre).map_err(|e| e.to_string())?;
                 Forest {
+                    own: own.is_some(),
                     trees: counts
                         .map(|c| dcs_terrain::objects::Density::trees(&c))
                         .unwrap_or_default(),
-                    cover: match cache.dcs_forest(theatre).map_err(|e| e.to_string())? {
+                    cover: match own {
                         Some(own) => Some(own),
                         None => cache.landcover(theatre).map_err(|e| e.to_string())?,
                     },
@@ -3368,7 +3372,7 @@ pub fn tile_response(state: &AppState, path: &str) -> (u16, &'static str, Vec<u8
     let result = if layer == "forest" {
         state
             .forest(&theatre)
-            .map(|f| render::render_forest(&f.trees, f.cover.as_ref(), bbox, w, h))
+            .and_then(|f| view3d::forest_image(state, &theatre, &f, bbox, w, h))
     } else if layer == "contours" {
         state
             .terrain(&theatre)

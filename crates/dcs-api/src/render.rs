@@ -273,32 +273,111 @@ pub fn render_roads(
     Ok(rgba)
 }
 
-/// Forest overlay: green where there is tree cover (the map's own or ESA WorldCover) or
-/// where DCS has single trees (map objects), whichever is more.
-pub fn render_forest(
-    trees: &dcs_terrain::objects::Density,
-    cover: Option<&dcs_terrain::landcover::LandCover>,
-    bbox: [f64; 4],
-    w: usize,
-    h: usize,
-) -> Vec<u8> {
-    overlay(bbox, w, h, [30, 105, 40], 150.0, |x, z, res| {
-        forest_at(trees, cover, x, z, res)
+const FOREST: [u8; 3] = [30, 105, 40];
+const FOREST_OPACITY: f64 = 150.0;
+/// Ground under a single tree, square metres (a crown of 8 m).
+const CROWN: f64 = 50.0;
+
+/// Forest overlay: green by how much of the ground is under trees.
+pub fn render_forest(forest: &crate::Forest, bbox: [f64; 4], w: usize, h: usize) -> Vec<u8> {
+    overlay(bbox, w, h, FOREST, FOREST_OPACITY, |x, z, res| {
+        forest_at(forest, x, z, res)
     })
 }
 
-/// How much forest there is, 0 to 1.
-pub fn forest_at(
-    trees: &dcs_terrain::objects::Density,
-    cover: Option<&dcs_terrain::landcover::LandCover>,
-    x: f64,
-    z: f64,
-    resolution: f64,
-) -> f64 {
-    let single = (trees.density(x, z, resolution) / FULL_TREES)
-        .clamp(0.0, 1.0)
-        .powf(0.7);
-    single.max(cover.map_or(0.0, |c| c.forest(x, z, resolution)))
+/// How much forest there is, 0 to 1. On a map whose own forests are known,
+/// its single trees count with the ground they cover; else, where the land
+/// cover misses them, by their number.
+pub fn forest_at(forest: &crate::Forest, x: f64, z: f64, resolution: f64) -> f64 {
+    let single = forest.trees.density(x, z, resolution);
+    let cover = forest
+        .cover
+        .as_ref()
+        .map_or(0.0, |c| c.share(x, z, resolution));
+    if forest.own {
+        (cover + single * CROWN / forest.trees.cell.powi(2).max(CROWN)).min(1.0)
+    } else {
+        (single / FULL_TREES).clamp(0.0, 1.0).powf(0.7).max(cover)
+    }
+}
+
+/// Places per side of a pixel at which [`Mask`] looks.
+const SUB: usize = 4;
+
+/// Shapes drawn as the share of each pixel under them; overlapping ones
+/// count once.
+pub struct Mask {
+    bbox: [f64; 4],
+    w: usize,
+    h: usize,
+    /// A bit per place.
+    pixels: Vec<u16>,
+}
+
+impl Mask {
+    pub fn new(bbox: [f64; 4], w: usize, h: usize) -> Mask {
+        Mask {
+            bbox,
+            w,
+            h,
+            pixels: vec![0; w * h],
+        }
+    }
+
+    /// Fills, in every row of places from `low` to `high` (x, north), what
+    /// `span` gives for its x: from and to (z, east).
+    fn fill(&mut self, low: f64, high: f64, span: impl Fn(f64) -> Option<(f64, f64)>) {
+        let [west, south, east, north] = self.bbox;
+        let (cols, rows) = (self.w * SUB, self.h * SUB);
+        let (dx, dz) = ((north - south) / rows as f64, (east - west) / cols as f64);
+        // The first place at or after `v`, in places.
+        let first = |v: f64, n: usize| (v - 0.5).ceil().clamp(0.0, n as f64) as usize;
+        for r in first((north - high) / dx, rows)..first((north - low) / dx, rows) {
+            let Some((from, to)) = span(north - (r as f64 + 0.5) * dx) else {
+                continue;
+            };
+            for c in first((from - west) / dz, cols)..first((to - west) / dz, cols) {
+                self.pixels[r / SUB * self.w + c / SUB] |= 1 << (r % SUB * SUB + c % SUB);
+            }
+        }
+    }
+
+    /// A triangle of (x, z).
+    pub fn triangle(&mut self, t: [[f64; 2]; 3]) {
+        let xs = t.map(|p| p[0]);
+        let low = xs[0].min(xs[1]).min(xs[2]);
+        let high = xs[0].max(xs[1]).max(xs[2]);
+        self.fill(low, high, |x| {
+            let mut span: Option<(f64, f64)> = None;
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                if (a[0] <= x) != (b[0] <= x) {
+                    let z = a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]);
+                    span = Some(span.map_or((z, z), |(l, h)| (l.min(z), h.max(z))));
+                }
+            }
+            span
+        });
+    }
+
+    pub fn circle(&mut self, x: f64, z: f64, radius: f64) {
+        self.fill(x - radius, x + radius, |at| {
+            let half = (radius * radius - (at - x).powi(2)).max(0.0).sqrt();
+            Some((z - half, z + half))
+        });
+    }
+
+    /// The forest overlay of what was drawn.
+    pub fn forest(&self) -> Vec<u8> {
+        let full = (SUB * SUB) as f64;
+        self.pixels
+            .iter()
+            .flat_map(|p| {
+                let a = f64::from(p.count_ones()) / full * FOREST_OPACITY;
+                [FOREST[0], FOREST[1], FOREST[2], a as u8]
+            })
+            .collect()
+    }
 }
 
 /// Town overlay: orange where buildings cover the ground.
@@ -355,6 +434,41 @@ pub fn png(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
 mod tests {
     use super::*;
     use dcs_terrain::GridSpec;
+
+    #[test]
+    fn mask_has_the_share_of_a_pixel() {
+        // 10 x 10 pixels of 10 m.
+        let mut m = Mask::new([0.0, 0.0, 100.0, 100.0], 10, 10);
+        // The south-west half, in two triangles that overlap.
+        m.triangle([[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]]);
+        m.triangle([[0.0, 0.0], [50.0, 0.0], [0.0, 50.0]]);
+        let alpha = |m: &Mask, r: usize, c: usize| m.forest()[(r * 10 + c) * 4 + 3];
+        assert_eq!(alpha(&m, 9, 0), FOREST_OPACITY as u8);
+        assert_eq!(alpha(&m, 0, 9), 0);
+        // On the diagonal about half.
+        assert!((40..110).contains(&alpha(&m, 5, 5)), "{}", alpha(&m, 5, 5));
+        // A circle has its area, also partly outside.
+        let mut m = Mask::new([0.0, 0.0, 100.0, 100.0], 10, 10);
+        m.circle(50.0, 50.0, 30.0);
+        m.circle(100.0, 0.0, 5.0);
+        let places: u32 = m.pixels.iter().map(|p| p.count_ones()).sum();
+        let area = f64::from(places) * 6.25;
+        assert!((area - 2827.0 - 20.0).abs() < 60.0, "{area}");
+    }
+
+    #[test]
+    fn single_trees_count_with_their_ground() {
+        let mut f = crate::Forest {
+            trees: dcs_terrain::objects::Density::new(
+                100.0,
+                (0..9).map(|k| ((k / 3, k % 3), 15.0)).collect(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(forest_at(&f, 150.0, 150.0, 10.0), 1.0);
+        f.own = true;
+        assert!((forest_at(&f, 150.0, 150.0, 10.0) - 0.075).abs() < 1e-6);
+    }
 
     #[test]
     fn renders_a_slope_and_leaves_gaps_transparent() {

@@ -169,6 +169,58 @@ pub(crate) fn response(state: &AppState, path: &str) -> Option<(u16, &'static st
     })
 }
 
+/// Largest pixel (metres) for which the forest overlay is drawn from the
+/// map's files. Farther out the stored 50 m cells show as much.
+const EXACT_PIXEL: f64 = 40.0;
+/// Largest pixel for which single trees are drawn in their places.
+const TREE_PIXEL: f64 = 8.0;
+
+/// The forest overlay of the flat map. Close up, with the map's files open,
+/// it has the forests' exact outlines and the single trees.
+pub(crate) fn forest_image(
+    state: &AppState,
+    theatre: &str,
+    forest: &Forest,
+    bbox: [f64; 4],
+    w: usize,
+    h: usize,
+) -> Result<Vec<u8>, String> {
+    let [west, south, east, north] = bbox;
+    let pixel = ((east - west) / w as f64).max((north - south) / h as f64);
+    if pixel <= EXACT_PIXEL
+        && let Some(l) = live(state, theatre)
+    {
+        return exact_forest(&l, bbox, w, h, pixel <= TREE_PIXEL).map_err(|e| e.to_string());
+    }
+    Ok(render::render_forest(forest, bbox, w, h))
+}
+
+fn exact_forest(
+    live: &Live,
+    bbox: [f64; 4],
+    w: usize,
+    h: usize,
+    trees: bool,
+) -> dcs_terrain::Result<Vec<u8>> {
+    /// No tree's crown is wider.
+    const REACH: f64 = 15.0;
+    let [west, south, east, north] = bbox;
+    let mut mask = render::Mask::new(bbox, w, h);
+    for t in live.ground.forests([south, west, north, east])? {
+        mask.triangle(t);
+    }
+    if trees {
+        let area = [south - REACH, west - REACH, north + REACH, east + REACH];
+        let types = live.things.types();
+        for o in live.things.near(area, |l| l == Look::Tree)? {
+            let [x0, _, z0, x1, _, z1] = types[o.kind].bounds.map(f64::from);
+            let radius = ((x1 - x0) + (z1 - z0)) / 4.0;
+            mask.circle(o.x, o.z, radius.clamp(1.0, REACH));
+        }
+    }
+    Ok(mask.forest())
+}
+
 /// The ground of an area (min x, min z, max x, max z) as a grid.
 fn coarse(
     terrain: &Terrain,
@@ -221,7 +273,7 @@ fn coarse(
         let len = (dx * dx + dz * dz + 1.0).sqrt();
         let (x, z) = at(i, j);
         let resolution = step[0].max(step[1]);
-        let trees = render::forest_at(&forest.trees, forest.cover.as_ref(), x, z, resolution);
+        let trees = render::forest_at(forest, x, z, resolution);
         let c = Corner {
             x,
             z,

@@ -66,6 +66,9 @@ The command line does the same: `dcsm import <file.miz> <folder>`.
 - **Pan**: drag the map. **Zoom**: the mouse wheel.
 - **Layers** (toolbar): Roads, Buildings (when zoomed in), Towns, Forest.
   They need the [map data](maps.md).
+- **Forest** shows the map's own forests, as the 3D view does: close up their
+  exact outlines and the single trees, straight from your DCS install, farther
+  out how much of the ground they cover.
 - **Map** (toolbar, right): another DCS map. Opening a mission switches to
   its map.
 - **Read map** (toolbar, right): reads the map from your DCS install, in about
