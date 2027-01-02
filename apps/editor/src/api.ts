@@ -796,7 +796,7 @@ export const terrainHeight = (theatre: string, east: number, north: number) =>
 
 /// Opens the map's files in the DCS install for the 3D view.
 export const open3d = (theatre: string, dcs: string | null) =>
-  invoke<{ detailed: boolean; problem: string | null }>("open_3d", { theatre, dcs });
+  invoke<{ detailed: boolean; satellite: boolean; problem: string | null }>("open_3d", { theatre, dcs });
 
 /// URL of a terrain image (the `terrain` URI scheme of the backend).
 /// `version` changes when the map was read again: no image from before.

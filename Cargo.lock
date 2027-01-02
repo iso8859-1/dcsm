@@ -732,6 +732,7 @@ dependencies = [
  "flate2",
  "memchr",
  "tiff",
+ "zip",
 ]
 
 [[package]]

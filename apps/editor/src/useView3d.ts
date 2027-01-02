@@ -33,10 +33,20 @@ export interface Settings3d {
   fences: boolean;
   masts: boolean;
   small: boolean;
+  /// The ground as in the map's satellite image.
+  satellite: boolean;
   /// Eye height for standing on the ground, metres.
   eye: number;
 }
-const DEFAULTS: Settings3d = { exaggeration: 1, forestOpacity: 1, fences: true, masts: true, small: false, eye: 2 };
+const DEFAULTS: Settings3d = {
+  exaggeration: 1,
+  forestOpacity: 1,
+  fences: true,
+  masts: true,
+  small: false,
+  satellite: false,
+  eye: 2,
+};
 const KEY = "dcsm.3d";
 
 export function useSettings3d() {
@@ -81,6 +91,8 @@ export interface View3d {
   visibleLabels: <L extends { text: string; dy: number }>(labels: L[], place: (l: L) => Vec3) => L[];
   busy: boolean;
   problem: string | null;
+  /// The map has a satellite image to show.
+  hasSatellite: boolean;
 }
 
 export function useView3d(props: {
@@ -119,6 +131,7 @@ export function useView3d(props: {
   // The map's files, and the tiles from them.
   const [ground, setGround] = useState<Ground3d | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [hasSatellite, setHasSatellite] = useState(false);
   const [opening, setOpening] = useState(false);
   const [count, setCount] = useState(0);
   const box = extent?.join();
@@ -143,7 +156,10 @@ export function useView3d(props: {
     };
     setOpening(true);
     api.open3d(theatre, localStorage.getItem(DCS_FOLDER)).then(
-      (r) => start(r.detailed, r.problem),
+      (r) => {
+        if (live) setHasSatellite(r.satellite);
+        start(r.detailed, r.problem);
+      },
       (e) => start(false, String(e)),
     );
     return () => {
@@ -153,6 +169,7 @@ export function useView3d(props: {
       setGround(null);
       setOpening(false);
       setProblem(null);
+      setHasSatellite(false);
     };
   }, [on, theatre, mapVersion, box]);
 
@@ -244,7 +261,8 @@ export function useView3d(props: {
     ],
     [props.buildings, props.style.forest, settings.masts, settings.fences, settings.small],
   );
-  const [shown, setShown] = useState<Ground3d["shown"]>({ ground: [], things: [] });
+  const [shown, setShown] = useState<Ground3d["shown"]>({ ground: [], things: [], images: new Map() });
+  const satellite = settings.satellite && hasSatellite;
   const waiting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     if (!on || !ground) return;
@@ -252,15 +270,15 @@ export function useView3d(props: {
       waiting.current = undefined;
       const { camera, size } = ref.current;
       const eye = eyeOf(camera, size[1]);
-      ground.update([eye[0], eye[1], eye[2] / ex], direction(camera), looks);
+      ground.update([eye[0], eye[1], eye[2] / ex], direction(camera), looks, satellite);
       setShown(ground.shown);
     }, 80);
-  }, [on, ground, camera, size, ex, looks, count]);
+  }, [on, ground, camera, size, ex, looks, satellite, count]);
   useEffect(
     () => () => {
       clearTimeout(waiting.current);
       waiting.current = undefined;
-      setShown({ ground: [], things: [] });
+      setShown({ ground: [], things: [], images: new Map() });
     },
     [on, ground],
   );
@@ -483,7 +501,16 @@ export function useView3d(props: {
   // must not be used by two drawing contexts.
   const below: Layer[] = on
     ? [
-        ...shown.ground.map((tile) => new GroundLayer({ id: `ground-${tile.key}`, tile, part: "ground", style })),
+        ...shown.ground.map(
+          (tile) =>
+            new GroundLayer({
+              id: `ground-${tile.key}`,
+              tile,
+              part: "ground",
+              style,
+              satellite: shown.images.get(tile.key) ?? null,
+            }),
+        ),
         ...thingsLayers(shown.things, ex, []),
       ]
     : [];
@@ -491,7 +518,16 @@ export function useView3d(props: {
     on && forest
       ? shown.ground
           .filter((t) => t.forest)
-          .map((tile) => new GroundLayer({ id: `forest-${tile.key}`, tile, part: "forest", style }))
+          .map(
+            (tile) =>
+              new GroundLayer({
+                id: `forest-${tile.key}`,
+                tile,
+                part: "forest",
+                style,
+                satellite: shown.images.get(tile.key) ?? null,
+              }),
+          )
       : [];
   const eye = eyeOf(camera, size[1]);
   const above = on ? eye[2] - heightAt(eye[0], eye[1]) : 0;
@@ -512,5 +548,6 @@ export function useView3d(props: {
     visibleLabels,
     busy: on && (opening || !!ground?.busy),
     problem: on ? problem : null,
+    hasSatellite,
   };
 }

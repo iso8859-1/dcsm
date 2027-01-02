@@ -104,6 +104,9 @@ their altitude above a line to the ground.
   fast.
 - **Stand on the ground**: press it, then click a place; the eye height is
   in the field beside it.
+- **Satellite image** in the panel puts the map's own satellite image on the
+  ground, with its fields, roads and runways. Forests, buildings, contours
+  and the line of sight stay visible on it.
 - The panel also switches the kinds of objects on and off, makes the forest
   see-through and exaggerates heights.
 
@@ -111,6 +114,11 @@ The details come straight from the map in your DCS install; nothing needs to
 be read or exported for them. Without DCS only the rough ground is shown, and
 the panel says so. DCS gives no height for its forest areas: they are drawn
 15 m high. Filled drawings show only their outline in 3D.
+
+The satellite image is as sharp as DCS has it: 4 m per pixel, coarser in the
+outer parts of some maps, and 39 m in the Caucasus, where it is blurred close
+up. It is the one for summer. Closer to the ground DCS adds further textures,
+which the editor does not show.
 
 ## The Groups tab
 

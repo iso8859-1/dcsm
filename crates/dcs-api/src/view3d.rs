@@ -22,14 +22,20 @@
 //!   type per object;
 //! - the types as JSON: `[name, hit points, look, box]`, the box as
 //!   [`dcs_terrain::features::ObjectType::bounds`].
+//!
+//! `/satellite/<theatre>/<west>/<south>/<east>/<north>/<size>/1`, a square:
+//! - header: `u32` pixels along a side (`size`, a power of two, or fewer if
+//!   there is no more to see), `f32` metres per pixel of the image in DCS;
+//! - the texture as [`dcs_terrain::satellite::Image::blocks`].
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use dcs_terrain::los::Solid;
 use dcs_terrain::mesh::Shape;
 use dcs_terrain::patch::{Corner, Ground, Patch, PatchBuilder};
+use dcs_terrain::satellite::{self, Satellite};
 use dcs_terrain::scene::{Look, Scene, Things};
 use dcs_terrain::{Grid, Surface, Terrain};
 use serde::Serialize;
@@ -41,6 +47,9 @@ pub struct Live {
     theatre: String,
     ground: dcs_terrain::mesh::Patches,
     things: Things,
+    dir: PathBuf,
+    /// Opened when first wanted.
+    satellite: OnceLock<Result<Satellite, String>>,
 }
 
 /// Whether the 3D view has the map's own files.
@@ -48,7 +57,9 @@ pub struct Live {
 pub struct View3d {
     /// Forests, roads, buildings and exact ground can be shown.
     pub detailed: bool,
-    /// Why not.
+    /// The map has a satellite image.
+    pub satellite: bool,
+    /// Why there are no details.
     pub problem: Option<String>,
 }
 
@@ -60,14 +71,17 @@ pub fn open_3d(state: &AppState, theatre: String, dcs: Option<String>) -> Result
     *live = None;
     Ok(match open(theatre, dcs) {
         Ok(l) => {
+            let satellite = satellite::available(&l.dir);
             *live = Some(Arc::new(l));
             View3d {
                 detailed: true,
+                satellite,
                 problem: None,
             }
         }
         Err(e) => View3d {
             detailed: false,
+            satellite: false,
             problem: Some(e.to_string()),
         },
     })
@@ -80,6 +94,8 @@ fn open(theatre: String, dcs: Option<String>) -> dcs_terrain::Result<Live> {
         theatre,
         ground: dcs_terrain::mesh::Mesh::open(&dir)?.patches()?,
         things: Scene::open(&dir)?.things(&models),
+        dir,
+        satellite: OnceLock::new(),
     })
 }
 
@@ -137,37 +153,54 @@ fn live(state: &AppState, theatre: &str) -> Option<Arc<Live>> {
 /// Most cells along a side of a coarse tile.
 const MAX_CELLS: usize = 256;
 
-/// The answer to a `/ground` or `/things` path; none for others.
+/// The answer to a `/ground`, `/things` or `/satellite` path; none for others.
 pub(crate) fn response(state: &AppState, path: &str) -> Option<(u16, &'static str, Vec<u8>)> {
-    let (ground, rest) = match (path.strip_prefix("/ground/"), path.strip_prefix("/things/")) {
-        (Some(rest), _) => (true, rest),
-        (_, Some(rest)) => (false, rest),
-        _ => return None,
-    };
+    let (kind, rest) = path.strip_prefix('/')?.split_once('/')?;
+    if !["ground", "things", "satellite"].contains(&kind) {
+        return None;
+    }
     let Some((theatre, [west, south, east, north], a, b)) = parse_tile_path(rest) else {
         return Some((400, "text/plain", b"bad tile path".to_vec()));
     };
     let live = live(state, &theatre);
     let area = [south, west, north, east];
-    let result = match (&live, ground) {
-        (Some(l), true) if b == 2 => l
+    let result = match (&live, kind) {
+        (Some(l), "ground") if b == 2 => l
             .ground
             .patch(area)
             .map(|p| encode_ground(&p))
             .map_err(|e| e.to_string()),
-        (_, true) => state.terrain(&theatre).and_then(|t| {
+        (_, "ground") => state.terrain(&theatre).and_then(|t| {
             let forest = state.forest(&theatre)?;
             coarse(&t, &forest, area, a.min(MAX_CELLS))
                 .map(|p| encode_ground(&p))
                 .map_err(|e| e.to_string())
         }),
-        (Some(l), false) => things(l, area, a as u32).map_err(|e| e.to_string()),
-        (None, false) => Err("the map's files are not open".to_owned()),
+        (Some(l), "things") => things(l, area, a as u32).map_err(|e| e.to_string()),
+        (Some(l), _) => satellite(l, area, a),
+        (None, _) => Err("the map's files are not open".to_owned()),
     };
     Some(match result {
         Ok(body) => (200, "application/octet-stream", body),
         Err(e) => (500, "text/plain", e.into_bytes()),
     })
+}
+
+fn satellite(live: &Live, area: [f64; 4], size: usize) -> Result<Vec<u8>, String> {
+    let all = live
+        .satellite
+        .get_or_init(|| Satellite::open(&live.dir).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let size = size.next_power_of_two();
+    let image = all
+        .image(area[0], area[1], area[2] - area[0], size)
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(8 + image.blocks.len());
+    out.extend_from_slice(&(image.size as u32).to_le_bytes());
+    out.extend_from_slice(&(image.pixel as f32).to_le_bytes());
+    out.extend_from_slice(&image.blocks);
+    Ok(out)
 }
 
 /// Largest pixel (metres) for which the forest and town overlays are drawn
@@ -463,6 +496,8 @@ mod tests {
         assert!(response(&state, "/Test/0/0/1/1/8/1").is_none());
         assert_eq!(response(&state, "/ground/Test/0/0").unwrap().0, 400);
         assert_eq!(response(&state, "/things/Test/0/0/9/9/1/1").unwrap().0, 500);
+        let (status, _, _) = response(&state, "/satellite/Test/0/0/9/9/8/1").unwrap();
+        assert_eq!(status, 500);
         // No terrain: an empty tile.
         let (status, _, body) = response(&state, "/ground/Test/0/0/900/900/8/1").unwrap();
         assert_eq!((status, body), (200, vec![0; 16]));

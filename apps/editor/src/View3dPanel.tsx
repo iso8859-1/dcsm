@@ -88,6 +88,21 @@ export function View3dPanel(props: {
         )}
         {open && (
           <>
+            <label
+              title={
+                view.hasSatellite
+                  ? "The ground as in the map's satellite image in DCS"
+                  : "There is no satellite image of this map to read in the DCS install"
+              }
+            >
+              <input
+                type="checkbox"
+                disabled={!view.hasSatellite}
+                checked={s.satellite && view.hasSatellite}
+                onChange={(e) => props.onChange({ satellite: e.target.checked })}
+              />{" "}
+              Satellite image
+            </label>
             {box("masts", "Masts, lamps, signs", "Shown up to 4 km away")}
             {box("fences", "Fences, walls, hedges", "Shown up to 3 km away")}
             {box("small", "Small things", "Cars, benches, crates, ... of the map, up to 1.5 km away")}

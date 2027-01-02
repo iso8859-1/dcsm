@@ -16,6 +16,10 @@ const MAX_REQUESTS = 6;
 /// Tiles kept that are not shown.
 const KEEP_GROUND = 200;
 const KEEP_THINGS = 300;
+const KEEP_IMAGES = 100;
+/// Most pixels along a side of a tile's satellite image: 4 m each for the
+/// finest tiles, as fine as DCS has it with roads and fields.
+const IMAGE = 1024;
 
 /// Side of the object tiles, and how far away each kind is shown.
 const THINGS_TILE = 2000;
@@ -116,6 +120,34 @@ export class GroundTile implements Tile {
   }
 }
 
+/// The satellite image of a ground tile, a BC1 texture with its halves.
+export class Satellite implements Tile {
+  used = 0;
+  /// Pixels along a side.
+  readonly size: number;
+  /// Metres per pixel of the image in DCS.
+  readonly pixel: number;
+  /// From the whole image down to one pixel.
+  readonly levels: Uint8Array[] = [];
+  constructor(
+    readonly key: string,
+    readonly west: number,
+    readonly south: number,
+    /// Metres along a side.
+    readonly side: number,
+    buffer: ArrayBuffer,
+  ) {
+    this.size = new Uint32Array(buffer, 0, 1)[0];
+    this.pixel = new Float32Array(buffer, 4, 1)[0];
+    let at = 8;
+    for (let n = this.size; n >= 1; n /= 2) {
+      const bytes = Math.ceil(n / 4) ** 2 * 8;
+      this.levels.push(new Uint8Array(buffer, at, bytes));
+      at += bytes;
+    }
+  }
+}
+
 /// An object type: name, hit points, look, box (x forward, y up, z right:
 /// min x, y, z, max x, y, z).
 export type ThingType = [string, number, number, [number, number, number, number, number, number]];
@@ -155,18 +187,22 @@ interface Job {
 export interface Shown {
   ground: GroundTile[];
   things: ThingsTile[];
+  /// The satellite image to put on a ground tile, by its key: its own, or
+  /// until that is there one of a larger tile.
+  images: Map<string, Satellite>;
 }
 
 export class Ground3d {
   private readonly tiles = new Map<string, GroundTile>();
   private readonly things = new Map<string, ThingsTile>();
+  private readonly images = new Map<string, Satellite>();
   private readonly failed = new Map<string, number>();
   private readonly running = new Map<string, AbortController>();
   private wanted: Job[] = [];
   private tick = 0;
   private last: GroundTile | null = null;
   private closed = false;
-  shown: Shown = { ground: [], things: [] };
+  shown: Shown = { ground: [], things: [], images: new Map() };
   /// Counts the ground tiles that came: heights may be others.
   heights = 0;
   /// Something is still being fetched.
@@ -193,7 +229,7 @@ export class Ground3d {
 
   /// Chooses the tiles for a camera and fetches the missing ones.
   /// `eye` is in metres as they are, not exaggerated.
-  update(eye: Vec3, ahead: Vec3, looks: Look[]) {
+  update(eye: Vec3, ahead: Vec3, looks: Look[], satellite: boolean) {
     this.tick++;
     const jobs: Job[] = [];
     // What the camera looks at first: the middle of the near view.
@@ -254,6 +290,32 @@ export class Ground3d {
     for (let i = Math.floor(west / top); i * top < east; i++)
       for (let j = Math.floor(south / top); j * top < north; j++) ground.push(...(choose(LEVELS - 1, i, j) ?? []));
 
+    const images = new Map<string, Satellite>();
+    if (satellite && this.detailed)
+      for (const { key, west: w, south: s, size } of ground) {
+        const [level, i, j] = key.split("/").map(Number);
+        const own = this.images.get(key);
+        if (!own)
+          jobs.push({
+            key: `s${key}`,
+            url: this.url("satellite", w, s, size, IMAGE, 1),
+            near: rank(w, s, size) - (level > 2 ? 1e7 * level : 0),
+            done: (b) => {
+              const t = new Satellite(key, w, s, size, b);
+              this.images.set(key, t);
+              return t;
+            },
+          });
+        let image = own;
+        for (let l = level + 1; !image && l < LEVELS; l++) {
+          const up = 2 ** (l - level);
+          image = this.images.get(`${l}/${Math.floor(i / up)}/${Math.floor(j / up)}`);
+        }
+        if (!image) continue;
+        image.used = this.tick;
+        images.set(key, image);
+      }
+
     const things: ThingsTile[] = [];
     if (this.detailed)
       for (const look of looks) {
@@ -293,9 +355,17 @@ export class Ground3d {
       }
     this.pump();
     const same = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((x, k) => x === b[k]);
-    if (!same(ground, this.shown.ground) || !same(things, this.shown.things)) this.shown = { ground, things };
+    const old = this.shown;
+    if (
+      !same(ground, old.ground) ||
+      !same(things, old.things) ||
+      !same([...images.values()], [...old.images.values()]) ||
+      !same([...images.keys()], [...old.images.keys()])
+    )
+      this.shown = { ground, things, images };
     this.tidy(this.tiles, KEEP_GROUND);
     this.tidy(this.things, KEEP_THINGS);
+    this.tidy(this.images, satellite ? KEEP_IMAGES : 0);
   }
 
   /// Drops the tiles unused for longest.

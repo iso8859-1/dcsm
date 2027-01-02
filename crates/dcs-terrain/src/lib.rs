@@ -20,6 +20,7 @@
 //! - [`landscape`]: the container of DCS's terrain files, and where they are;
 //! - [`mesh`]: heights, road surfaces and forests from the ground mesh;
 //! - [`roads`]: road and railway surfaces at 10 m;
+//! - [`satellite`]: the satellite image, for the 3D view;
 //! - [`scene`]: sizes of map objects;
 //! - [`read`]: all of that from the map's files into the cache, when needed;
 //! - [`Terrain`]: height and surface at a point, from the finest grid there.
@@ -45,6 +46,7 @@ pub mod read;
 pub mod roadnet;
 pub mod roads;
 pub mod routes;
+pub mod satellite;
 pub mod scene;
 mod terrain;
 pub mod water;
