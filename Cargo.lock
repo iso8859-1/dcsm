@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "dcs-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dcs-frameworks",
  "dcs-git",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "dcs-frameworks"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dcs-repo",
  "serde_json",
@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "dcs-git"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "dcs-repo",
@@ -682,11 +682,11 @@ dependencies = [
 
 [[package]]
 name = "dcs-lua"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "dcs-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dcs-api",
  "dcs-lua",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "dcs-miz"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dcs-lua",
  "zip",
@@ -707,14 +707,14 @@ dependencies = [
 
 [[package]]
 name = "dcs-model"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dcs-lua",
 ]
 
 [[package]]
 name = "dcs-repo"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dcs-lua",
  "dcs-miz",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "dcs-terrain"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dcs-lua",
  "dcs-miz",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "dcsm-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "dcsm-editor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dcs-api",
  "dcs-mcp",
@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
 ]
