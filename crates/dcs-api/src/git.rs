@@ -5,8 +5,8 @@
 //! shows only the mission's files, and a commit contains only those.
 
 use std::path::Path;
-use std::process::Command;
 
+use dcs_git::quiet;
 use serde::Serialize;
 
 #[derive(Serialize, Debug, Default, Clone)]
@@ -44,11 +44,13 @@ pub struct GitCommit {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = quiet("git")
         .arg("-C")
         .arg(dir)
         .args(args)
+        // Nobody could answer on a console: ask in a window, or fail.
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "force")
         .output()
         .map_err(|e| format!("running git: {e} (is git installed and on PATH?)"))?;
     if !out.status.success() {
@@ -62,7 +64,7 @@ fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn git_available() -> bool {
-    Command::new("git")
+    quiet("git")
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())

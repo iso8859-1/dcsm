@@ -24,6 +24,19 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use dcs_repo::{MANAGED_DIRS, RepoFiles};
 
+/// A command to run another program without a console window: the editor has
+/// no console, so Windows would open one for each.
+pub fn quiet(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 /// Runs git in `dir`; returns trimmed stdout, or an error with git's stderr.
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = run(dir, args)?;
@@ -38,7 +51,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
-    Command::new("git")
+    quiet("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -104,7 +117,7 @@ pub fn managed_changes(root: &Path) -> Result<String> {
 
 /// Runs git with extra environment variables.
 fn git_env(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = quiet("git");
     cmd.arg("-C").arg(dir).args(args);
     for (k, v) in env {
         cmd.env(k, v);
@@ -285,7 +298,7 @@ fn merge_text(root: &Path, ours: &[u8], base: &[u8], theirs: &[u8]) -> Result<(V
     std::fs::write(&o, ours)?;
     std::fs::write(&b, base)?;
     std::fs::write(&t, theirs)?;
-    let out = Command::new("git")
+    let out = quiet("git")
         .args([
             "merge-file",
             "-p",

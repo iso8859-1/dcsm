@@ -2047,20 +2047,20 @@ pub fn open_in_vscode(state: &AppState, file: Option<String>) -> Result<(), Stri
     }
     // `code` is a .cmd script on Windows: run it through cmd, if it exists.
     let found = if cfg!(windows) {
-        std::process::Command::new("where").arg("code").output()
+        dcs_git::quiet("where").arg("code").output()
     } else {
-        std::process::Command::new("which").arg("code").output()
+        dcs_git::quiet("which").arg("code").output()
     }
     .is_ok_and(|o| o.status.success());
     let spawned = if !found {
         Err(std::io::Error::other("VS Code not found"))
     } else if cfg!(windows) {
-        std::process::Command::new("cmd")
+        dcs_git::quiet("cmd")
             .args(["/C", "code"])
             .args(&args)
             .spawn()
     } else {
-        std::process::Command::new("code").args(&args).spawn()
+        dcs_git::quiet("code").args(&args).spawn()
     };
     match spawned {
         Ok(_) => Ok(()),
