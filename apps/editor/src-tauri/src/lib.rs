@@ -122,6 +122,7 @@ commands! {
         changes: Vec<SettingChange>,
         texts: Option<HashMap<String, String>>,
     ) -> R<SettingsView>;
+    fn move_countries(moves: Vec<api::CountryMove>) -> R<EditResult>;
     fn mission_triggers() -> R<TriggersView>;
     fn mission_drawings() -> R<api::DrawingsView>;
     fn edit_drawings(label: String, ops: Vec<api::DrawingOp>) -> R<api::DrawingsView>;
@@ -381,6 +382,7 @@ pub fn run() {
             drawing_file,
             set_triggers,
             set_mission_settings,
+            move_countries,
             line_of_sight,
             add_framework,
             remove_framework,

@@ -2228,10 +2228,23 @@ pub struct SettingsView {
     pub ground_control: GroundControl,
     /// Texts from the dictionary, by field.
     pub texts: HashMap<String, String>,
-    /// Country names per side.
-    pub coalitions: HashMap<String, Vec<String>>,
+    /// The countries of each side, by name.
+    pub coalitions: HashMap<String, Vec<SideCountry>>,
     pub version: serde_json::Value,
     pub state: DocState,
+}
+
+/// A country on a side.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct SideCountry {
+    pub id: i64,
+    pub name: String,
+    pub groups: usize,
+}
+
+fn country_name(catalog: &catalog::Catalog, id: i64) -> String {
+    let known = catalog.countries.iter().find(|c| c.id == id);
+    known.map_or_else(|| format!("country {id}"), |c| c.name.clone())
 }
 
 fn settings_view(doc: &Document, catalog: &catalog::Catalog) -> Result<SettingsView, String> {
@@ -2255,23 +2268,40 @@ fn settings_view(doc: &Document, catalog: &catalog::Catalog) -> Result<SettingsV
         {
             bullseye.insert(side.to_owned(), lua_to_json(b));
         }
-        let ids: Vec<i64> = m
-            .get("coalitions")
-            .and_then(Value::as_table)
-            .and_then(|c| c.get(side)?.as_table().cloned())
-            .map(|t| t.sequence().filter_map(Value::as_i64).collect())
-            .unwrap_or_default();
-        let mut names: Vec<String> = ids
+        let list = |path: &[&str]| -> Vec<Value> {
+            let mut t = Some(&m);
+            for k in path {
+                t = t.and_then(|t| t.get(*k)?.as_table());
+            }
+            t.map_or_else(Vec::new, |t| t.sequence().cloned().collect())
+        };
+        // Those with groups carry their name; the others are only ids.
+        let mut names: Vec<SideCountry> = list(&["coalition", side, "country"])
             .iter()
-            .map(|id| {
-                catalog
-                    .countries
-                    .iter()
-                    .find(|c| c.id == *id)
-                    .map_or_else(|| format!("country {id}"), |c| c.name.clone())
+            .filter_map(|c| {
+                let c = c.as_table()?;
+                let name = c.get("name")?.as_str()?.to_owned();
+                let key = dcs_repo::collision_key(&dcs_repo::sanitize(&name));
+                let own = doc
+                    .groups()
+                    .filter(|g| g.side == side && dcs_repo::collision_key(&g.country) == key);
+                Some(SideCountry {
+                    id: c.get("id")?.as_i64()?,
+                    groups: own.count(),
+                    name,
+                })
             })
             .collect();
-        names.sort();
+        for id in list(&["coalitions", side]).iter().filter_map(Value::as_i64) {
+            if !names.iter().any(|c| c.id == id) {
+                names.push(SideCountry {
+                    id,
+                    name: country_name(catalog, id),
+                    groups: 0,
+                });
+            }
+        }
+        names.sort_by(|a, b| a.name.cmp(&b.name));
         coalitions.insert(side.to_owned(), names);
     }
     Ok(SettingsView {
@@ -2293,6 +2323,23 @@ fn settings_view(doc: &Document, catalog: &catalog::Catalog) -> Result<SettingsV
 pub fn mission_settings(state: &AppState) -> Result<SettingsView, String> {
     let catalog = state.catalog()?;
     with_doc(state, |doc| settings_view(doc, &catalog))
+}
+
+#[derive(Deserialize, Debug)]
+pub struct CountryMove {
+    pub id: i64,
+    /// `blue`, `red` or `neutrals`.
+    pub side: String,
+}
+
+/// Moves countries with their groups to another side, as one undoable edit.
+pub fn move_countries(state: &AppState, moves: Vec<CountryMove>) -> Result<EditResult, String> {
+    let catalog = state.catalog()?;
+    with_doc(state, |doc| {
+        let moves: Vec<(i64, String)> = moves.into_iter().map(|m| (m.id, m.side)).collect();
+        let files = doc.move_countries(&moves, |id| country_name(&catalog, id))?;
+        Ok(edit_result(doc, &files))
+    })
 }
 
 #[derive(Deserialize, Debug)]

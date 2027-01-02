@@ -313,8 +313,12 @@ cold…" from the air works the same way.
 The mission's settings, as in the DCS editor: name, situation and task
 texts per side, date and start time, weather (temperature, pressure, wind
 at three heights, turbulence, clouds with DCS's presets, visibility, fog,
-dust, halo), the options the mission enforces on players, and the
-bullseyes. Coalitions are shown but cannot be changed yet.
+dust, halo), the options the mission enforces on players (point at one to
+see what it does), and the bullseyes. The icon beside a long text copies it.
+
+**Coalitions** lists the countries of each side. Choose another side for a
+country to move it there with all its groups, as in the DCS editor. Airfields
+keep their side: change it in the DCS editor if needed.
 
 **Commander slots** are the places in multiplayer without an aircraft: how
 many tactical commanders, game masters, forward observers and observers each

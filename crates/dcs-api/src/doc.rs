@@ -2235,6 +2235,128 @@ impl Document {
         Ok((text.as_bytes().to_vec(), after.into_bytes()))
     }
 
+    /// Moves countries (by id, `name` for the edit's label) to another side,
+    /// with their groups and the warehouses of those, as the DCS editor does.
+    /// Airfields keep their side: they belong to no country. Returns the
+    /// affected files.
+    pub fn move_countries(
+        &mut self,
+        moves: &[(i64, String)],
+        name: impl Fn(i64) -> String,
+    ) -> Result<Vec<String>, String> {
+        const SIDES: [&str; 3] = ["blue", "red", "neutrals"];
+        let text = self.repo.text(MISSION).map_err(|e| e.to_string())?;
+        let mut chunk = dcs_lua::parse_chunk(text).map_err(|e| e.to_string())?;
+        let mission = chunk
+            .iter_mut()
+            .find_map(|(_, v)| v.as_table_mut().filter(|t| t.get("coalition").is_some()))
+            .ok_or("data/mission.lua has no coalitions")?;
+        let mut groups: Vec<Change> = Vec::new();
+        let mut units: HashMap<i64, &str> = HashMap::new();
+        let mut names = Vec::new();
+        for (id, side) in moves {
+            let side = SIDES
+                .into_iter()
+                .find(|s| s == side)
+                .ok_or_else(|| format!("no side {side}"))?;
+            let of = |c: &Value| c.as_table()?.get("id")?.as_i64();
+            // The ids of each side's countries, and those it has used.
+            let old = mission.clone();
+            let ids = take_from_lists(mission, &["coalitions"], &[], |v| v.as_i64() == Some(*id));
+            let entries = take_from_lists(mission, &["coalition"], &["country"], |v| {
+                of(v) == Some(*id)
+            });
+            if ids.is_empty() && entries.is_empty() {
+                return Err(format!("{} is not in this mission", name(*id)));
+            }
+            if entries.len() > 1 {
+                return Err(format!("{} is on several sides in this mission", name(*id)));
+            }
+            if ids.iter().chain(&entries).all(|(from, _)| *from == side) {
+                *mission = old; // there already
+                continue;
+            }
+            add_to_list(mission, &["coalitions", side], Value::Int(*id))?;
+            for (from, entry) in entries {
+                let country = entry
+                    .as_table()
+                    .and_then(|c| c.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let key = dcs_repo::collision_key(&dcs_repo::sanitize(country));
+                for g in self.groups.values() {
+                    if g.side != from || from == side || dcs_repo::collision_key(&g.country) != key
+                    {
+                        continue;
+                    }
+                    let mut to = g.clone();
+                    to.side = side.to_owned();
+                    let rest = g.path.strip_prefix(&format!("groups/{from}/"));
+                    let rest = rest.ok_or_else(|| format!("{}: unexpected place", g.path))?;
+                    to.path = format!("groups/{side}/{rest}");
+                    units.extend(g.group.units.iter().map(|u| (u.unit_id, side)));
+                    groups.push((Some(g.clone()), Some(to)));
+                }
+                add_to_list(mission, &["coalition", side, "country"], entry)?;
+            }
+            names.push(format!("{} to {side}", name(*id)));
+        }
+        let empty = |side: &str| {
+            let list = mission.get("coalitions").and_then(Value::as_table);
+            let list = list.and_then(|c| c.get(side)?.as_table());
+            list.is_none_or(Table::is_empty)
+        };
+        if empty("blue") && empty("red") {
+            return Err("blue and red cannot both be without a country".to_owned());
+        }
+        let after = dcs_lua::write_chunk_repo(chunk.iter().map(|(n, v)| (n.as_str(), v)));
+        let mut data = Vec::new();
+        if after != text {
+            let before = text.as_bytes().to_vec();
+            data.push((MISSION.to_owned(), Some(before), Some(after.into_bytes())));
+        }
+        if let Some((before, after)) = self.warehouses_to_sides(&units)? {
+            data.push((WAREHOUSES.to_owned(), Some(before), Some(after)));
+        }
+        if data.is_empty() && groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self.record_with_data(format!("Move {}", names.join(", ")), groups, data))
+    }
+
+    /// `data/warehouses.lua`, before and after the warehouses of units
+    /// (ships, helipads) go to the unit's new side; none if unchanged.
+    #[allow(clippy::type_complexity)]
+    fn warehouses_to_sides(
+        &self,
+        units: &HashMap<i64, &str>,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, String> {
+        let Ok(text) = self.repo.text(WAREHOUSES) else {
+            return Ok(None);
+        };
+        let mut chunk = dcs_lua::parse_chunk(text).map_err(|e| e.to_string())?;
+        let list = chunk
+            .iter_mut()
+            .find(|(n, _)| n == "warehouses")
+            .and_then(|(_, v)| v.as_table_mut()?.get_mut("warehouses")?.as_table_mut());
+        let mut changed = false;
+        if let Some(list) = list {
+            for (id, side) in units {
+                let w = list.get_mut(*id).and_then(Value::as_table_mut);
+                let Some(w) = w else { continue };
+                if w.get("coalition").and_then(Value::as_str).is_some() {
+                    w.insert("coalition", Value::Str((*side).to_owned()));
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return Ok(None);
+        }
+        let after = dcs_lua::write_chunk_repo(chunk.iter().map(|(n, v)| (n.as_str(), v)));
+        Ok(Some((text.as_bytes().to_vec(), after.into_bytes())))
+    }
+
     /// Countries of the mission by side (`blue`, `red`, `neutrals`), as
     /// `data/mission.lua` lists them: new groups can use these.
     pub fn countries(&self) -> Vec<(String, String)> {
@@ -2798,6 +2920,47 @@ impl Document {
         self.local = None;
         Ok(written)
     }
+}
+
+/// Takes the values for which `f` holds out of the list of each side, at
+/// `top`, side, `below` in the mission; returns them with their side.
+fn take_from_lists(
+    mission: &mut Table,
+    top: &[&str],
+    below: &[&str],
+    f: impl Fn(&Value) -> bool,
+) -> Vec<(&'static str, Value)> {
+    let mut out = Vec::new();
+    for side in ["blue", "red", "neutrals"] {
+        let mut t = Some(&mut *mission);
+        for k in top.iter().chain(&[side]).chain(below) {
+            t = t.and_then(|t| t.get_mut(*k)?.as_table_mut());
+        }
+        let Some(list) = t.filter(|t| t.sequence().any(&f)) else {
+            continue;
+        };
+        let (taken, kept): (Vec<Value>, Vec<Value>) = list.sequence().cloned().partition(&f);
+        *list = Table::from_sequence(kept);
+        out.extend(taken.into_iter().map(|v| (side, v)));
+    }
+    out
+}
+
+/// Adds a value to the list at a path in the mission, made if missing.
+fn add_to_list(mission: &mut Table, path: &[&str], value: Value) -> Result<(), String> {
+    let mut t = mission;
+    for k in path {
+        if t.get(*k).is_none() {
+            t.insert(*k, Value::Table(Table::new()));
+        }
+        t = t
+            .get_mut(*k)
+            .and_then(Value::as_table_mut)
+            .ok_or_else(|| format!("{k} in data/mission.lua is not a table"))?;
+    }
+    let next = t.sequence().count() as i64 + 1;
+    t.insert(next, value);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4028,6 +4191,50 @@ mod tests {
         doc.save(None).unwrap();
         let saved = std::fs::read_to_string(dir.join(MISSION)).unwrap();
         assert!(saved.contains("name = \"Georgia\""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn countries_change_sides_with_their_groups() {
+        let dir = repo_dir("sides");
+        let mission = "mission = {\n    coalition = {\n        blue = {\n            country = {\n                {\n                    id = 2,\n                    name = \"USA\",\n                    plane = {},\n                },\n            },\n        },\n        neutrals = {\n            country = {},\n        },\n        red = {\n            country = {},\n        },\n    },\n    coalitions = {\n        blue = {\n            2,\n            16,\n        },\n        neutrals = {},\n        red = {},\n    },\n}\n";
+        let stores = "warehouses = {\n    airports = {},\n    warehouses = {\n        [2] = {\n            coalition = \"blue\",\n        },\n        [7] = {\n            coalition = \"blue\",\n        },\n    },\n}\n";
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join(MISSION), mission).unwrap();
+        std::fs::write(dir.join(WAREHOUSES), stores).unwrap();
+        // The folder of the country, as import names it.
+        std::fs::rename(dir.join("groups/blue/usa"), dir.join("groups/blue/USA")).unwrap();
+        let mut doc = Document::open(&dir).unwrap();
+        let name = |id: i64| format!("C{id}");
+        let to = |id: i64, side: &str| vec![(id, side.to_owned())];
+        assert!(doc.move_countries(&to(99, "red"), name).is_err());
+        assert!(doc.move_countries(&to(2, "green"), name).is_err());
+        // Nothing to do is no edit.
+        assert!(doc.move_countries(&to(2, "blue"), name).unwrap().is_empty());
+        assert!(doc.undo().is_empty());
+        // Blue and red both empty: DCS cannot use that.
+        let all = [to(2, "neutrals"), to(16, "neutrals")].concat();
+        assert!(doc.move_countries(&all, name).is_err());
+
+        let files = doc.move_countries(&to(2, "red"), name).unwrap();
+        assert_eq!(files.len(), 4, "{files:?}");
+        assert!(doc.groups().all(|g| g.side == "red"));
+        assert!(doc.group("groups/red/USA/plane/Air.lua").is_some());
+        let ids = [("blue".to_owned(), 16), ("red".to_owned(), 2)];
+        assert_eq!(doc.coalition_ids(), ids);
+        assert_eq!(doc.countries(), [("red".to_owned(), "USA".to_owned())]);
+        let w = doc.repo.text(WAREHOUSES).unwrap();
+        assert!(w.contains("coalition = \"red\"") && w.contains("coalition = \"blue\""));
+        doc.save(None).unwrap();
+        assert!(dir.join("groups/red/USA/plane/Air.lua").is_file());
+        assert!(!dir.join("groups/blue/USA/plane/Air.lua").exists());
+        // Undo puts everything back, byte for byte.
+        doc.undo();
+        assert_eq!(doc.repo.text(MISSION).unwrap(), mission);
+        assert_eq!(doc.repo.text(WAREHOUSES).unwrap(), stores);
+        assert!(doc.groups().all(|g| g.side == "blue"));
+        doc.save(None).unwrap();
+        assert!(dir.join("groups/blue/USA/plane/Air.lua").is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

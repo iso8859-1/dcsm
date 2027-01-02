@@ -1461,7 +1461,7 @@ export function App() {
           </button>
         </nav>
         {tab === "mission" ? (
-          <SettingsPanel doc={doc} onState={setDoc} onError={setError} />
+          <SettingsPanel doc={doc} onState={setDoc} onEdit={run} onError={setError} />
         ) : tab === "triggers" ? (
           <TriggersPanel doc={doc} airbases={terrain?.airbases ?? []} onState={setDoc} onError={setError} />
         ) : tab === "templates" ? (

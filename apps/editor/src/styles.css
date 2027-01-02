@@ -231,6 +231,11 @@ footer .notice { color: #1d6b35; cursor: pointer; }
   color: #555e69; padding: 4px 0;
 }
 .settings .text-row { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+.settings .text-head { display: flex; align-items: center; gap: 4px; }
+.settings .copy-text { display: flex; border: 0; padding: 2px; background: none; color: #7b8590; cursor: pointer; }
+.settings .copy-text:hover { color: #2b6fd6; }
+.settings .copy-text.done { color: #2e8b57; }
+.settings .copy-text.failed { color: #c62828; }
 .settings .text-row .label { flex: none; width: auto; color: #555e69; }
 .settings textarea {
   width: 100%; font: inherit; padding: 4px 6px; resize: vertical; border: 1px solid #cdd3da; border-radius: 3px;
@@ -244,6 +249,14 @@ footer .notice { color: #1d6b35; cursor: pointer; }
 .settings .slots .field { flex: 1; min-width: 0; }
 .settings .slots button { border: 0; padding: 0; background: none; font-size: 11px; cursor: pointer; }
 .settings .coalition { margin: 4px 0; line-height: 1.4; }
+.settings .coalition summary { cursor: pointer; padding: 2px 0; }
+.settings .coalition summary .blue { color: #2b6fd6; }
+.settings .coalition summary .red { color: #c62828; }
+.settings .country .label.wide { flex: 1; width: auto; }
+.settings .country .label.used { color: #1d2228; }
+.settings .country .count { color: #7b8590; font-size: 11px; white-space: nowrap; margin-right: 6px; }
+.settings .country select { width: 78px; flex: none; }
+.settings .country-filter { width: 100%; box-sizing: border-box; font: inherit; padding: 2px 6px; border: 1px solid #cdd3da; border-radius: 3px; }
 .settings input[type="date"], .settings input[type="time"] { font: inherit; padding: 1px 4px; border: 1px solid #cdd3da; border-radius: 3px; }
 
 .triggers .buttons { display: flex; gap: 3px; }

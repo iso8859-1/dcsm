@@ -2,7 +2,7 @@
 // enforced options, bullseyes and coalitions, as in the DCS editor.
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import * as api from "./api";
-import type { DocState, SettingChange, SettingsView } from "./api";
+import type { DocState, EditResult, SettingChange, SettingsView } from "./api";
 import { Field, Row } from "./PropertiesPanel";
 
 const KN = 1852 / 3600;
@@ -77,30 +77,103 @@ const ROLES: [string, string, string][] = [
 const PRECIPITATION = ["None", "Rain", "Thunderstorm", "Snow", "Snowstorm"];
 
 /// Options a mission can enforce (Options/optionsDb.lua, setEnforceable),
-/// with the DCS editor's labels.
-type OptionDef = { key: string; label: string; values?: [unknown, string][]; range?: [number, number] };
+/// with the DCS editor's labels. `help` says what it does when on.
+type OptionDef = { key: string; label: string; help: string; values?: [unknown, string][]; range?: [number, number] };
 const OPTIONS: OptionDef[] = [
-  { key: "permitCrash", label: "Permit crash recovery" },
-  { key: "externalViews", label: "External views" },
-  { key: "padlock", label: "Padlock" },
-  { key: "fuel", label: "Unlimited fuel" },
-  { key: "weapons", label: "Unlimited weapons" },
-  { key: "radio", label: "Radio assist" },
-  { key: "immortal", label: "Immortal" },
-  { key: "easyFlight", label: "Easy flight" },
-  { key: "easyCommunication", label: "Easy communication" },
-  { key: "miniHUD", label: "Mini HUD" },
-  { key: "cockpitVisualRM", label: "Cockpit visual recon mode" },
-  { key: "accidental_failures", label: "Random system failures" },
-  { key: "unrestrictedSATNAV", label: "Unrestricted SATNAV" },
-  { key: "gWarmUp", label: "G warm-up in air" },
-  { key: "userMarks", label: "F10 map user marks" },
-  { key: "RBDAI", label: "Battle damage assessment" },
-  { key: "cockpitStatusBarAllowed", label: "Cockpit status bar" },
-  { key: "wakeTurbulence", label: "Wake turbulence" },
+  {
+    key: "permitCrash",
+    label: "Permit crash recovery",
+    help: "Players whose aircraft is destroyed, or who eject, may go on in a new, undamaged one.",
+  },
+  {
+    key: "externalViews",
+    label: "External views",
+    help: "Players may look at their own aircraft and others from outside during the flight.",
+  },
+  {
+    key: "padlock",
+    label: "Padlock",
+    help: "Players may lock their view on a vehicle or a point on the ground, so that it stays in sight.",
+  },
+  {
+    key: "fuel",
+    label: "Unlimited fuel",
+    help: "Fuel is never used up. The aircraft stays as heavy as it is, though.",
+  },
+  {
+    key: "weapons",
+    label: "Unlimited weapons",
+    help: "Weapons are replaced as soon as they are fired or dropped.",
+  },
+  {
+    key: "radio",
+    label: "Radio assist",
+    help: "Voice calls warn of approaching threats and launches, and tell when a weapon is within its launch limits.",
+  },
+  {
+    key: "immortal",
+    label: "Immortal",
+    help: "The player's aircraft or vehicle takes no damage.",
+  },
+  {
+    key: "easyFlight",
+    label: "Easy flight",
+    help: "Simplified flight model. Not all aircraft modules have one.",
+  },
+  {
+    key: "easyCommunication",
+    label: "Easy communication",
+    help: "Radios tune themselves to whoever is called, and the radio menu lists only those within reach. Off: players set the frequencies by hand.",
+  },
+  {
+    key: "miniHUD",
+    label: "Mini HUD",
+    help: "The basic HUD symbols are always on the screen, wherever the pilot looks. For Flaming Cliffs aircraft.",
+  },
+  {
+    key: "cockpitVisualRM",
+    label: "Cockpit visual recon mode",
+    help: "Players may mark an object on the ground from the cockpit, which shows it on the maps of their side: the right mouse button shows a cross, the left one selects.",
+  },
+  {
+    key: "accidental_failures",
+    label: "Random system failures",
+    help: "Engines and systems of the players' aircraft may fail at random.",
+  },
+  {
+    key: "unrestrictedSATNAV",
+    label: "Unrestricted SATNAV",
+    help: "Satellite navigation works for every aircraft that has it, whatever its country and the date of the mission.",
+  },
+  {
+    key: "gWarmUp",
+    label: "G warm-up in air",
+    help: "Players who start in the air count as having done their G warm-up already. No effect on other starts.",
+  },
+  {
+    key: "userMarks",
+    label: "F10 map user marks",
+    help: "Players may place marks on the F10 map and name them.",
+  },
+  {
+    key: "RBDAI",
+    label: "Battle damage assessment",
+    help: "Hits by the player are listed at the left edge of the screen with the damage done, in percent. Destroyed targets are red, damaged ones yellow.",
+  },
+  {
+    key: "cockpitStatusBarAllowed",
+    label: "Cockpit status bar",
+    help: "A bar in the cockpit view shows coordinates and flight data such as speed and altitude.",
+  },
+  {
+    key: "wakeTurbulence",
+    label: "Wake turbulence",
+    help: "Aircraft leave turbulent air behind them: noticeable in formation, when refuelling in the air and close behind an opponent.",
+  },
   {
     key: "labels",
     label: "Labels",
+    help: "Text or symbols next to units in the world, which make them easy to spot.\nFrom the most to the least help: Full, Abbreviated, Symbol only, Dot neutral (does not tell the sides apart), No labels.",
     values: [
       [1, "Full"],
       [2, "Abbreviated"],
@@ -112,6 +185,7 @@ const OPTIONS: OptionDef[] = [
   {
     key: "spottingDot",
     label: "Spotting dot",
+    help: "Dots that make distant units easier to see. Unlike labels, the cockpit and the landscape cover them.\nAuto: the size suits each player's screen or VR headset. 1 or 2 pixels: the same for all.",
     values: [
       [0, "Off"],
       [3, "Auto"],
@@ -122,6 +196,7 @@ const OPTIONS: OptionDef[] = [
   {
     key: "optionsView",
     label: "F10 view",
+    help: "What players see on the F10 map in flight.\nMap only: no units\nMy aircraft: only the player's own\nFog of war: their own side, and enemies it has detected\nAllies only: their own side\nAll: every unit\nExtended: set for each role. The details can only be changed in the DCS editor.",
     values: [
       ["optview_onlymap", "Map only"],
       ["optview_myaircraft", "My aircraft"],
@@ -134,6 +209,7 @@ const OPTIONS: OptionDef[] = [
   {
     key: "civTraffic",
     label: "Civil traffic",
+    help: "How dense the traffic on roads and railways is.",
     values: [
       ["", "Off"],
       ["low", "Low"],
@@ -144,13 +220,19 @@ const OPTIONS: OptionDef[] = [
   {
     key: "geffect",
     label: "G-effect",
+    help: "How strongly G forces act on the pilot, such as blackouts in tight turns.",
     values: [
       ["none", "None"],
       ["reduced", "Reduced"],
       ["realistic", "Realistic"],
     ],
   },
-  { key: "birds", label: "Birds", range: [0, 1000] },
+  {
+    key: "birds",
+    label: "Birds",
+    help: "How likely bird strikes are at low altitude, in percent: 0 none, 100 realistic, 1000 ten times as many.",
+    range: [0, 1000],
+  },
 ];
 
 const TEXTS: [string, string, number][] = [
@@ -183,6 +265,95 @@ function TextBox(props: { value: string; rows: number; onApply: (v: string) => v
   );
 }
 
+const SIDES: [string, string][] = [
+  ["blue", "Blue"],
+  ["red", "Red"],
+  ["neutrals", "Neutral"],
+];
+
+/// The countries of each side; those with groups first.
+function Coalitions(props: { sides: SettingsView["coalitions"]; onMove: (id: number, side: string) => void }) {
+  const [filter, setFilter] = useState("");
+  const wanted = filter.trim().toLowerCase();
+  return (
+    <>
+      <p className="note">
+        A country moves with all its groups. Airfields keep their side. Undo takes it back.
+      </p>
+      <input className="country-filter" placeholder="Find a country" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      {SIDES.map(([side, title]) => {
+        const all = props.sides[side] ?? [];
+        const shown = all
+          .filter((c) => c.name.toLowerCase().includes(wanted))
+          .sort((a, b) => Number(b.groups > 0) - Number(a.groups > 0));
+        return (
+          <details key={side} className="coalition" open={side !== "neutrals" || !!wanted}>
+            <summary>
+              <strong className={side}>{title}</strong> ({wanted ? `${shown.length} of ${all.length}` : all.length})
+            </summary>
+            {shown.map((c) => (
+              <div key={c.id} className="row country">
+                <span className={c.groups ? "label wide used" : "label wide"}>{c.name}</span>
+                {c.groups > 0 && <span className="count">{c.groups === 1 ? "1 group" : `${c.groups} groups`}</span>}
+                <select
+                  value={side}
+                  title={c.groups ? `Move ${c.name} and its groups to another side` : `Move ${c.name} to another side`}
+                  aria-label={`Side of ${c.name}`}
+                  onChange={(e) => props.onMove(c.id, e.target.value)}
+                >
+                  {SIDES.map(([s, t]) => (
+                    <option key={s} value={s}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </details>
+        );
+      })}
+    </>
+  );
+}
+
+/// Copies what is in the text box of its row, also if not applied yet.
+function CopyText({ what }: { what: string }) {
+  const [state, setState] = useState<"idle" | "done" | "failed">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const t = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  const title = { idle: `Copy text: ${what}`, done: "Copied", failed: "Could not copy" }[state];
+  return (
+    <button
+      className={`copy-text ${state}`}
+      title={title}
+      aria-label={title}
+      onClick={(e) => {
+        const text = e.currentTarget.closest(".text-row")?.querySelector("textarea")?.value ?? "";
+        navigator.clipboard.writeText(text).then(
+          () => setState("done"),
+          () => setState("failed"),
+        );
+      }}
+    >
+      <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4">
+        {state === "done" ? (
+          <path d="M3 8.5 6.5 12 13 4.5" strokeWidth="2" />
+        ) : state === "failed" ? (
+          <path d="M4 4l8 8M12 4l-8 8" strokeWidth="2" />
+        ) : (
+          <>
+            <rect x="5.5" y="5.5" width="8" height="9" rx="1.5" />
+            <path d="M3.5 10.5h-1v-8a1 1 0 0 1 1-1h7v1.5" />
+          </>
+        )}
+      </svg>
+    </button>
+  );
+}
+
 function Section(props: { title: string; children: ReactNode; open?: boolean }) {
   return (
     <details className="settings-section" open={props.open}>
@@ -195,6 +366,8 @@ function Section(props: { title: string; children: ReactNode; open?: boolean }) 
 export function SettingsPanel(props: {
   doc: DocState | null;
   onState: (state: DocState) => void;
+  /// An edit that changes groups.
+  onEdit: (edit: Promise<EditResult>) => void;
   onError: (message: string | null) => void;
 }) {
   const { doc } = props;
@@ -273,7 +446,10 @@ export function SettingsPanel(props: {
       <Section title="Mission" open>
         {TEXTS.map(([field, label, rows]) => (
           <div key={field} className="text-row">
-            <span className="label">{label}</span>
+            <span className="text-head">
+              <span className="label">{label}</span>
+              {rows > 1 && <CopyText what={label} />}
+            </span>
             <TextBox value={view.texts[field] ?? ""} rows={rows} onApply={(t) => change(`Mission ${label.toLowerCase()}`, [], { [field]: t })} />
           </div>
         ))}
@@ -501,17 +677,17 @@ export function SettingsPanel(props: {
       </Section>
 
       <Section title="Enforced options">
-        <p className="note">Options ticked here are the same for every player; the others are each player's own.</p>
+        <p className="note">Options ticked here are the same for every player; the others are each player's own. Point at one to see what it does.</p>
         {OPTIONS.map((o) => {
           const on = o.key in forced;
           const value = forced[o.key];
           const fallback = o.values ? o.values[0][0] : o.range ? 0 : true;
           return (
-            <div key={o.key} className="row option-row">
+            <div key={o.key} className="row option-row" title={o.help}>
               <input
                 type="checkbox"
                 checked={on}
-                title="Enforce"
+                aria-label={`Enforce ${o.label}`}
                 onChange={(e) => set(`${e.target.checked ? "Enforce" : "Release"} ${o.label}`, ["forcedOptions", o.key], e.target.checked ? fallback : null)}
               />
               <span className="label wide">{o.label}</span>
@@ -619,12 +795,7 @@ export function SettingsPanel(props: {
       </Section>
 
       <Section title="Coalitions">
-        <p className="note">Which countries are on which side. Moving countries between sides is not supported yet: use the DCS editor.</p>
-        {(["blue", "red", "neutrals"] as const).map((s) => (
-          <div key={s} className="coalition">
-            <strong>{s}</strong> ({view.coalitions[s]?.length ?? 0}): {view.coalitions[s]?.join(", ") || "none"}
-          </div>
-        ))}
+        <Coalitions sides={view.coalitions} onMove={(id, side) => props.onEdit(api.moveCountries([{ id, side }]))} />
       </Section>
     </div>
   );

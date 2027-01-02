@@ -833,7 +833,8 @@ export interface SettingsView {
   };
   /// sortie, descriptionText, descriptionBlueTask, ...
   texts: Record<string, string>;
-  coalitions: Record<string, string[]>;
+  /// The countries of each side, by name, with their number of groups.
+  coalitions: Record<string, { id: number; name: string; groups: number }[]>;
   version: number | null;
   state: DocState;
 }
@@ -842,6 +843,8 @@ export interface SettingChange {
   /// null removes the value.
   value: unknown;
 }
+/// Moves countries with their groups to another side.
+export const moveCountries = (moves: { id: number; side: string }[]) => invoke<EditResult>("move_countries", { moves });
 export const missionSettings = () => invoke<SettingsView>("mission_settings");
 export const setMissionSettings = (label: string, changes: SettingChange[], texts?: Record<string, string>) =>
   invoke<SettingsView>("set_mission_settings", { label, changes, texts: texts ?? null });
